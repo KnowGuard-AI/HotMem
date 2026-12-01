@@ -23,9 +23,20 @@ from typing import Any
 
 from hotmem.annotations import validate_metadata
 from hotmem.bundle_index import index_bundles
+from hotmem.corrections import (
+    CorrectionConflictError,
+    assert_correction_metadata_is_managed,
+    write_correction,
+)
 from hotmem.db import MemoryDB
 from hotmem.embed import DEFAULT_EMBEDDER, Embedder, pack_embedding
-from hotmem.events import EventType, append_event, emit_import_event, query_events
+from hotmem.events import (
+    EventType,
+    _build_memory_created_payload,
+    append_event,
+    emit_import_event,
+    query_events,
+)
 from hotmem.handoff.hydrate import hydrate_handoff
 from hotmem.handoff.package import prepare_handoff
 from hotmem.handoff.verify import inspect_handoff, verify_handoff
@@ -799,6 +810,7 @@ class HotMemRuntime:
         validate_metadata(meta_dict)
         try:
             assert_user_metadata(meta_dict)
+            assert_correction_metadata_is_managed(meta_dict)
             times = normalize_temporal(valid_from, valid_until, recorded_at)
         except ValueError as err:
             raise PolicyError(400, "invalid_temporal", str(err)) from err
@@ -814,8 +826,6 @@ class HotMemRuntime:
         )
         provenance_dict = envelope.to_provenance_dict() if envelope is not None else None
         provenance_json = json.dumps(provenance_dict, sort_keys=True) if provenance_dict else None
-
-        from hotmem.events import _build_memory_created_payload
 
         req_canonical_dict: dict[str, Any] = {
             "identifier": identifier,
@@ -1034,6 +1044,82 @@ class HotMemRuntime:
             response["deduplicated"] = True
         return response
 
+    def correct(
+        self,
+        ctx: CallerContext,
+        *,
+        version_id: str,
+        supersedes: str,
+        identifier: str,
+        fact: str,
+        recorded_at: str,
+        valid_from: str | None = None,
+        valid_until: str | None = None,
+    ) -> dict[str, Any]:
+        ctx.require_operation("write")
+        ctx.require_operation("read")
+        namespace = ctx.effective_write_namespace
+        session, harness, version_tag = self.policy.validate_write_session_and_harness(
+            ctx, session_id=None, harness_id=None, envelope_version=None, caller_id_claim=None
+        )
+        if ctx.policy_enforced and not session:
+            raise PolicyError(400, "session_required", "corrections require X-HotMem-Session-Id")
+        envelope = ctx.build_session_envelope(
+            namespace=namespace,
+            request_source=ctx.source,
+            request_harness_id=harness,
+            request_session_id=session,
+            request_envelope_version=version_tag,
+        )
+        with self._write_slot() as db:
+            prior = db.get_memory(supersedes)
+            if (
+                prior is None
+                or prior["namespace"] != namespace
+                or not ctx.can_access_row(prior, operation="write")
+                or not ctx.can_access_row(prior, operation="read")
+                or ctx.apply_disclosure_to_row(prior, operation="read") is None
+            ):
+                raise PolicyError(404, "predecessor_not_found", "correction predecessor not found")
+            existing = db.get_memory(version_id)
+            active = self.embedder
+            try:
+                version = write_correction(
+                    db,
+                    version_id=version_id,
+                    supersedes=supersedes,
+                    namespace=namespace,
+                    identifier=identifier,
+                    fact=fact,
+                    recorded_at=recorded_at,
+                    valid_from=valid_from,
+                    valid_until=valid_until,
+                    source=ctx.source,
+                    provenance_json=json.dumps(envelope.to_provenance_dict()) if envelope else None,
+                    embedding=pack_embedding(active.embed(fact)) if existing is None else b"",
+                    embedding_dim=active.descriptor.dimension,
+                    embedding_model=active.descriptor.key,
+                )
+            except CorrectionConflictError as err:
+                raise PolicyError(409, "correction_conflict", str(err)) from err
+            except ValueError as err:
+                raise PolicyError(400, "invalid_correction", str(err)) from err
+            if existing is None:
+                append_event(
+                    db,
+                    event_type=EventType.MEMORY_CREATED,
+                    memory_id=version_id,
+                    namespace=namespace,
+                    payload=_build_memory_created_payload(version),
+                    _commit=False,
+                )
+            db.commit()
+        return {
+            "memory_id": version_id,
+            "supersedes": supersedes,
+            "deduplicated": existing is not None,
+        }
+
     def search(
         self,
         ctx: CallerContext,
@@ -1054,6 +1140,11 @@ class HotMemRuntime:
             if (ctx.policy_enforced or ctx.namespace is not None)
             else None
         )
+
+        if correction_view and ctx.namespace is not None and not ctx.policy_enforced:
+
+            def row_filter(row):
+                return row["namespace"] == ctx.namespace
 
         def disclosure_visible(row):
             return (
@@ -1238,6 +1329,8 @@ class HotMemRuntime:
                 scope_filter = row_filter
 
                 def visible(row):
+                    if not ctx.policy_enforced and ctx.namespace is not None:
+                        return row["namespace"] == ctx.namespace
                     return (scope_filter is None or scope_filter(row)) and (
                         not ctx.policy_enforced
                         or ctx.apply_disclosure_to_row(

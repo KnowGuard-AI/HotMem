@@ -11,6 +11,15 @@ from hotmem.temporal import normalize_temporal, temporal_values
 CORRECTION_KEY = "hotmem.correction.v1"
 
 
+class CorrectionConflictError(ValueError):
+    """The supplied version ID is already bound to another write."""
+
+
+def assert_correction_metadata_is_managed(metadata: dict[str, Any]) -> None:
+    if CORRECTION_KEY in metadata:
+        raise ValueError("use the correction operation to write supersession relationships")
+
+
 def predecessor(metadata: dict[str, Any]) -> str | None:
     if CORRECTION_KEY not in metadata:
         return None
@@ -36,6 +45,15 @@ def validate_edge(prior: dict | None, version: dict) -> None:
         raise ValueError("correction recorded_at must follow its predecessor")
 
 
+def correction_content_hash(
+    version_id: str, supersedes: str, identifier: str, fact: str, times: dict[str, str]
+) -> str:
+    identity = [version_id, supersedes, identifier, fact, times]
+    return hashlib.sha256(
+        ("hotmem-correction-v1:" + json.dumps(identity, sort_keys=True)).encode()
+    ).hexdigest()
+
+
 def write_correction(
     db,
     *,
@@ -47,6 +65,8 @@ def write_correction(
     recorded_at: str,
     valid_from: str | None = None,
     valid_until: str | None = None,
+    source: str = "",
+    provenance_json: str | None = None,
     embedding: bytes = b"",
     embedding_dim: int | None = None,
     embedding_model: str = "",
@@ -61,18 +81,19 @@ def write_correction(
     version = {"id": version_id, "identifier": identifier, "namespace": namespace, **times}
     validate_edge(prior, version)
     metadata = {CORRECTION_KEY: {"supersedes": supersedes}}
-    identity = [version_id, supersedes, identifier, fact, times]
-    digest = hashlib.sha256(
-        ("hotmem-correction-v1:" + json.dumps(identity, sort_keys=True)).encode()
-    ).hexdigest()
+    digest = correction_content_hash(version_id, supersedes, identifier, fact, times)
     existing = db.get_memory(version_id)
     if existing is not None:
         if existing["namespace"] != namespace or existing["content_hash"] != digest:
-            raise ValueError("correction version ID already exists with different content")
+            raise CorrectionConflictError(
+                "correction version ID already exists with different content"
+            )
         return existing
     db.insert(
         **version,
         fact_text=fact,
+        source=source,
+        provenance_json=provenance_json,
         embedding=embedding,
         embedding_dim=embedding_dim,
         embedding_model=embedding_model,

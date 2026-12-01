@@ -186,6 +186,58 @@ temporal assertion that differs from one already stored for the same record
 identity returns `409 temporal_conflict`. Writes without temporal assertions
 deduplicate as before.
 
+### Correction history (#143)
+
+Create an original claim with `POST /v1/add`. Use the returned `memory_id`
+as `supersedes` when you record a correction.
+
+```http
+POST /v1/corrections
+Content-Type: application/json
+
+{
+  "version_id": "d47a9046-fc3e-4128-9e80-56dc184ebca2",
+  "supersedes": "<original memory_id>",
+  "identifier": "contract",
+  "fact": "The revised terms apply from February.",
+  "recorded_at": "2026-03-01T00:00:00Z",
+  "valid_from": "2026-02-01T00:00:00Z"
+}
+```
+
+Generate a fresh `version_id` for each correction and reuse that ID on retries.
+A retry with equivalent normalized inputs returns the same ID with
+`deduplicated: true`. Different inputs using the same ID return
+`409 correction_conflict`. The predecessor must be readable and writable
+under the caller's policy, in the same namespace, and filed under the same
+identifier. The correction's recorded time must be later than the
+predecessor's known recorded time. Omit both validity fields to inherit the
+predecessor's interval. Supply a start by itself to replace the interval
+with an open-ended one.
+
+Use `correction_view=true` on `GET /v1/memories` or in the JSON body of
+`POST /v1/search`. HotMem applies caller visibility and any inclusive
+`known_as_of` cutoff, selects versions with no eligible successor, and then
+applies `valid_as_of`. For an original claim recorded in January, a February
+knowledge cutoff still sees the original at a February valid time. A March 1
+knowledge cutoff sees the example correction. If the correction excludes the
+requested valid time, HotMem returns no result from that branch. Competing
+visible successors are eligible together. Authority and approval remain with
+the caller or EMOS.
+
+For history, use `GET /v1/memories?identifier=contract` and inspect a
+particular version with `GET /v1/memory/{memory_id}`. The correction link is
+stored in `metadata["hotmem.correction.v1"].supersedes`. Normal retention
+and disclosure rules still apply. Legacy records without a link remain
+independent claims, and legacy queries keep their existing behavior.
+
+Snapshot v2, interchange v1, and JSONL or JSONL.GZ swaps carry the link in
+portable metadata. Restore validates the link using the full staged artifact
+and existing destination records before committing. A scoped export can omit
+a predecessor, so restoring that export requires the matching predecessor
+already present in the destination. Older readers can carry the link as
+metadata. Use a correction-aware reader to apply supersession during recall.
+
 ## 6. Hydrate
 
 ```http

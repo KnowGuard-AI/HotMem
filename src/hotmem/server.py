@@ -56,6 +56,7 @@ except PackageNotFoundError:
 DAEMON_ROUTE_INVENTORY: tuple[tuple[str, str, str], ...] = (
     ("GET", "/v1/health", "read"),
     ("POST", "/v1/add", "write"),
+    ("POST", "/v1/corrections", "write"),
     ("POST", "/v1/search", "read"),
     ("GET", "/v1/memories", "read"),
     ("GET", "/v1/memory/{memory_id}", "read"),
@@ -131,6 +132,16 @@ class AddRequest(BaseModel):
         return self
 
 
+class CorrectionRequest(BaseModel):
+    version_id: str
+    supersedes: str
+    identifier: str
+    fact: str
+    recorded_at: str
+    valid_from: str | None = None
+    valid_until: str | None = None
+
+
 class SearchRequest(BaseModel):
     query: str
     top_k: int = Field(default=5, ge=1, le=100)
@@ -138,6 +149,7 @@ class SearchRequest(BaseModel):
     namespace: str | None = None
     valid_as_of: str | None = None
     known_as_of: str | None = None
+    correction_view: bool = False
     min_score: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
@@ -415,6 +427,13 @@ def create_app(
                 },
             )
 
+    @app.post("/v1/corrections")
+    async def correct(req: CorrectionRequest, request: Request):
+        import asyncio
+
+        ctx = _resolve_caller(owned_runtime, request)
+        return await asyncio.to_thread(owned_runtime.correct, ctx, **req.model_dump())
+
     @app.post("/v1/search")
     async def search(req: SearchRequest, request: Request):
         ctx = _resolve_caller(owned_runtime, request)
@@ -427,6 +446,7 @@ def create_app(
             min_score=req.min_score,
             valid_as_of=req.valid_as_of,
             known_as_of=req.known_as_of,
+            correction_view=req.correction_view,
         )
 
     @app.get("/v1/memories")
@@ -437,6 +457,7 @@ def create_app(
         limit: int = 100,
         valid_as_of: str | None = None,
         known_as_of: str | None = None,
+        correction_view: bool = False,
     ):
         ctx = _resolve_caller(owned_runtime, request)
         if order not in ("asc", "desc"):
@@ -450,6 +471,7 @@ def create_app(
             limit=limit,
             valid_as_of=valid_as_of,
             known_as_of=known_as_of,
+            correction_view=correction_view,
         )
 
     @app.get("/v1/memory/{memory_id}")

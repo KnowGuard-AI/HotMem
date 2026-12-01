@@ -510,6 +510,7 @@ Every route on the daemon is registered in `DAEMON_ROUTE_INVENTORY` (`src/hotmem
 | :--- | :--- | :--- | :--- |
 | `GET` | `/v1/health` | `read` | Scoped health, `store_id`, `store_state` (`verified_empty` / `ready`), `runtime_generation` |
 | `POST` | `/v1/add` | `write` | Add inline fact or file-backed reference with session attribution & optional `X-HotMem-Idempotency-Key` |
+| `POST` | `/v1/corrections` | `write` and `read` | Record a new version of a readable claim with session attribution |
 | `POST` | `/v1/search` | `read` | Hybrid search filtered to caller's permitted namespaces and share approvals prior to ranking |
 | `GET` | `/v1/memories` | `read` | Chronological list by identifier within caller's permitted scope |
 | `GET` | `/v1/memory/{memory_id}` | `read` | Metadata & provenance lookup by memory ID |

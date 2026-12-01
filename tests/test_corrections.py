@@ -137,3 +137,83 @@ def test_correction_portability(tmp_db, tmp_path, name, write, restore):
         assert db.current_claim_ids(known_as_of=CORRECTED) == {"0"}
         assert db.get_memory("a")["fact_text"] == "Original"
         assert db.get_memory("0")["fact_text"] == "Corrected"
+
+
+def test_http_correction_history_snapshot_and_restart(app_client, tmp_path):
+    from contextlib import closing
+
+    from fastapi.testclient import TestClient
+
+    from hotmem.db import MemoryDB
+    from hotmem.events import replay_into
+    from hotmem.server import create_app
+
+    original = (
+        app_client.post(
+            "/v1/add",
+            json={
+                "identifier": "claim",
+                "fact": "Original",
+                "valid_from": START,
+                "recorded_at": RECORDED,
+            },
+        )
+        .raise_for_status()
+        .json()["memory_id"]
+    )
+    request = {
+        "version_id": "correction-1",
+        "supersedes": original,
+        "identifier": "claim",
+        "fact": "Corrected",
+        "recorded_at": CORRECTED,
+        "valid_from": RECORDED,
+    }
+    assert (
+        not app_client.post("/v1/corrections", json=request)
+        .raise_for_status()
+        .json()["deduplicated"]
+    )
+    assert (
+        app_client.post("/v1/corrections", json=request).raise_for_status().json()["deduplicated"]
+    )
+    assert app_client.post("/v1/corrections", json={**request, "fact": "Other"}).status_code == 409
+    assert (
+        app_client.post("/v1/corrections", json={**request, "supersedes": "unknown"}).status_code
+        == 404
+    )
+
+    def check(client):
+        for cutoff, expected in ((RECORDED, original), (CORRECTED, "correction-1")):
+            selectors = {"correction_view": True, "valid_as_of": RECORDED, "known_as_of": cutoff}
+            recall = client.get("/v1/memories", params={"identifier": "claim", **selectors})
+            assert [row["id"] for row in recall.raise_for_status().json()["memories"]] == [expected]
+            search = client.post("/v1/search", json={"query": "claim", **selectors})
+            assert [row["memory_id"] for row in search.raise_for_status().json()["memories"]] == [
+                expected
+            ]
+        history = client.get("/v1/memories", params={"identifier": "claim"})
+        assert {row["id"] for row in history.raise_for_status().json()["memories"]} == {
+            original,
+            "correction-1",
+        }
+        version = client.get("/v1/memory/correction-1").raise_for_status().json()
+        assert version["metadata"]["hotmem.correction.v1"]["supersedes"] == original
+
+    check(app_client)
+    with (
+        closing(MemoryDB(app_client.mount_dir / "hotmem.sqlite", read_only=True)) as source,
+        closing(MemoryDB(tmp_path / "replay.sqlite")) as replayed,
+    ):
+        assert replay_into(source, replayed) == 2
+        assert replayed.current_claim_ids(known_as_of=RECORDED) == {original}
+        assert replayed.current_claim_ids(known_as_of=CORRECTED) == {"correction-1"}
+    base_dir = app_client.mount_dir
+    snapshot_path = str(base_dir / "correction-snapshot")
+    app_client.post("/v1/snapshot", json={"path": snapshot_path}).raise_for_status()
+    restored = tmp_path / "restored.sqlite"
+    with TestClient(create_app(db_path=restored, base_dir=base_dir)) as client:
+        client.post("/v1/hydrate", json={"path": snapshot_path}).raise_for_status()
+        check(client)
+    with TestClient(create_app(db_path=restored, base_dir=base_dir)) as client:
+        check(client)
