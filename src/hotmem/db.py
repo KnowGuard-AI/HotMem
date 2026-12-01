@@ -132,8 +132,8 @@ def _insert_placeholders() -> str:
 
 
 _INSERT_OR_REPLACE_SQL = f"""
-    WITH incoming ({", ".join(_MEMORY_COLUMNS)}) AS (VALUES ({_insert_placeholders()}))
     INSERT OR REPLACE INTO memories ({", ".join(_MEMORY_COLUMNS)})
+    WITH incoming ({", ".join(_MEMORY_COLUMNS)}) AS (VALUES ({_insert_placeholders()}))
     SELECT incoming.* FROM incoming
     WHERE NOT EXISTS (
         SELECT 1 FROM memories AS stored
