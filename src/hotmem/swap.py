@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import TextIO
 
 from hotmem.annotations import AnnotationValidationError, merge_duplicate_annotations
+from hotmem.corrections import collect_correction, validate_restored_corrections
 from hotmem.db import MemoryDB, MemoryRecord
 from hotmem.embed import DEFAULT_EMBEDDER, Embedder, pack_embedding
 from hotmem.interchange.canonical import compute_content_hash
@@ -218,7 +219,7 @@ def _flush_batch(
         counters[f"embedding_{status}"] += 1
         records.append(record_to_memory_record(rec, blob, embedding_model=model, embedding_dim=dim))
 
-    loaded = db.insert_many_ignore(records)
+    loaded = db.insert_many_ignore(records, _commit=False)
     counters["loaded"] += loaded
     counters["skipped"] += len(records) - loaded
 
@@ -226,9 +227,7 @@ def _flush_batch(
         db,
         db_dups + (intra_batch_dups or []),
         counters,
-        # Per-batch autocommit path: no later commit exists to carry an
-        # all-duplicate batch's merge (durability, #79 review).
-        commit=True,
+        commit=False,
     )
 
 
@@ -280,6 +279,7 @@ def hydrate(
             "annotations_merged": 0,
             "annotation_conflicts": 0,
         }
+        corrections = {}
         pending: list[dict] = []
         intra_batch_dups: list[dict] = []
         batch_seen: dict[tuple[str, str], dict[str, str]] = {}
@@ -331,6 +331,7 @@ def hydrate(
                         counters["invalid"] += 1
                         continue
 
+                    collect_correction(corrections, rec)
                     dedup_key = db.record_identity_key(rec)
                     if dedup_key[1] and dedup_key in batch_seen:
                         _, times = unpack_portable_times(rec["metadata"])
@@ -346,12 +347,19 @@ def hydrate(
                     pending.append(rec)
                     if len(pending) >= HYDRATE_BATCH:
                         flush()
+            flush()
+            validate_restored_corrections(db, corrections)
+            db.commit()
         except (EOFError, OSError) as err:
+            db.rollback()
             if _swap_format(swap_path) == "jsonl.gz":
                 raise ValueError(f"malformed compressed swap file: {swap_path}") from err
             raise
 
-        flush()
+        except BaseException:
+            db.rollback()
+            raise
+
         loaded = counters["loaded"]
         skipped = counters["skipped"]
         invalid = counters["invalid"]

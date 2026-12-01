@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from hotmem.corrections import predecessor
+from hotmem.corrections import collect_correction, predecessor, validate_restored_corrections
 from hotmem.embed import EMBEDDING_DIM, EMBEDDING_MODEL, cosine
 from hotmem.interchange.canonical import compute_file_reference_hash, normalize_source_uri
 from hotmem.temporal import (
@@ -2993,6 +2993,7 @@ class MemoryDB:
         src_conn.row_factory = sqlite3.Row
         loaded = 0
         skipped = 0
+        corrections = {}
         try:
             tables = {
                 row["name"]
@@ -3042,6 +3043,14 @@ class MemoryDB:
                 for row in rows_dicts:
                     if temporal_values(row):
                         row.update(normalize_temporal(*(row.get(name) for name in TIME_FIELDS)))
+                for row in rows_dicts:
+                    raw_metadata = row.get("metadata_json") or "{}"
+                    try:
+                        metadata = json.loads(raw_metadata)
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(metadata, dict):
+                        collect_correction(corrections, {**row, "metadata": metadata})
                 existing = self.batch_existing_record_identities(rows_dicts)
                 records: list[MemoryRecord] = []
                 for d in rows_dicts:
@@ -3062,9 +3071,14 @@ class MemoryDB:
                         record_fields["namespace"] = str(d["namespace"])
                     records.append(MemoryRecord(**record_fields))
                 if records:
-                    inserted = self.insert_many_ignore(records)
+                    inserted = self.insert_many_ignore(records, _commit=False)
                     loaded += inserted
                     skipped += len(records) - inserted
+            validate_restored_corrections(self, corrections)
+            self.commit()
+        except BaseException:
+            self.rollback()
+            raise
         finally:
             src_conn.close()
 

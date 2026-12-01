@@ -48,7 +48,7 @@ def write_correction(
     valid_from: str | None = None,
     valid_until: str | None = None,
     embedding: bytes = b"",
-    embedding_dim: int = 0,
+    embedding_dim: int | None = None,
     embedding_model: str = "",
 ) -> dict:
     """Write within the caller's transaction, using the supplied version ID for retries."""
@@ -81,3 +81,28 @@ def write_correction(
         _commit=False,
     )
     return db.get_memory(version_id)
+
+
+def collect_correction(records: dict, record: dict) -> None:
+    """Track only correction identities while streaming a portable artifact."""
+    prior = predecessor(record["metadata"])
+    if prior is None:
+        return
+    version_id = record["id"]
+    details = (prior, record["content_hash"], record["namespace"])
+    if records.setdefault(version_id, details) != details:
+        raise ValueError("conflicting correction versions in artifact")
+
+
+def validate_restored_corrections(db, records: dict) -> None:
+    """Check links once the entire artifact is staged, before committing it."""
+    for version_id, (prior_id, digest, namespace) in records.items():
+        version = db.get_memory(version_id)
+        if (
+            version is None
+            or version["content_hash"] != digest
+            or version["namespace"] != namespace
+            or predecessor(json.loads(version["metadata_json"])) != prior_id
+        ):
+            raise ValueError("restored correction identity does not match artifact")
+        validate_edge(db.get_memory(prior_id), version)

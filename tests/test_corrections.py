@@ -1,6 +1,7 @@
 import pytest
 
 from hotmem.corrections import write_correction
+from hotmem.interchange.canonical import compute_content_hash
 
 START = "2026-01-01T00:00:00Z"
 RECORDED = "2026-02-01T00:00:00Z"
@@ -14,6 +15,7 @@ def seed(db):
         "Original",
         b"",
         namespace="team",
+        content_hash=compute_content_hash("claim", "Original"),
         valid_from=START,
         recorded_at=RECORDED,
     )
@@ -93,3 +95,45 @@ def test_competing_corrections_and_hidden_successors(tmp_db):
     assert tmp_db.current_claim_ids() == {"c", "d"}
     assert tmp_db.current_claim_ids(visible=lambda row: row["id"] != "d") == {"b", "c"}
     assert tmp_db.current_claim_ids(visible=lambda row: row["id"] == "a") == {"a"}
+
+
+def portable_formats():
+    from hotmem.interchange.hydrate import hydrate_package
+    from hotmem.interchange.package import write_package
+    from hotmem.snapshot.reader import hydrate_v2
+    from hotmem.snapshot.writer import write_snapshot_v2
+    from hotmem.swap import hydrate, snapshot
+
+    return [
+        ("v2", write_snapshot_v2, hydrate_v2),
+        ("interchange", write_package, hydrate_package),
+        ("swap.jsonl", snapshot, hydrate),
+        ("swap.jsonl.gz", snapshot, hydrate),
+    ]
+
+
+@pytest.mark.parametrize(("name", "write", "restore"), portable_formats())
+def test_correction_portability(tmp_db, tmp_path, name, write, restore):
+    from contextlib import closing
+
+    from hotmem.db import MemoryDB
+
+    # Writers sort IDs, so the child appears before its predecessor.
+    seed(tmp_db)
+    correct(tmp_db, version_id="0")
+    complete = tmp_path / "complete" / name
+    complete.parent.mkdir()
+    write(tmp_db, complete)
+    orphan = tmp_path / "orphan" / name
+    orphan.parent.mkdir()
+    write(tmp_db, orphan, row_filter=lambda row: row["id"] != "a")
+    with closing(MemoryDB(tmp_path / "restore.db")) as db:
+        with pytest.raises(ValueError, match="existing predecessor"):
+            restore(db, orphan)
+        assert db.count() == 0
+        assert restore(db, complete).loaded == 2
+        assert restore(db, complete).loaded == 0
+        assert db.current_claim_ids(known_as_of=RECORDED) == {"a"}
+        assert db.current_claim_ids(known_as_of=CORRECTED) == {"0"}
+        assert db.get_memory("a")["fact_text"] == "Original"
+        assert db.get_memory("0")["fact_text"] == "Corrected"
