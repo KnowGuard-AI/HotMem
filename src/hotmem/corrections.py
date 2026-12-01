@@ -1,0 +1,83 @@
+"""Portable supersession edges for immutable claim versions."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Any
+
+from hotmem.temporal import normalize_temporal, temporal_values
+
+CORRECTION_KEY = "hotmem.correction.v1"
+
+
+def predecessor(metadata: dict[str, Any]) -> str | None:
+    if CORRECTION_KEY not in metadata:
+        return None
+    edge = metadata[CORRECTION_KEY]
+    if (
+        not isinstance(edge, dict)
+        or set(edge) != {"supersedes"}
+        or not isinstance(edge["supersedes"], str)
+        or not edge["supersedes"].strip()
+    ):
+        raise ValueError("invalid correction link")
+    return edge["supersedes"]
+
+
+def validate_edge(prior: dict | None, version: dict) -> None:
+    if prior is None or prior["id"] == version["id"]:
+        raise ValueError("correction requires an existing predecessor")
+    if (prior["namespace"], prior["identifier"]) != (version["namespace"], version["identifier"]):
+        raise ValueError("correction predecessor must match namespace and identifier")
+    recorded = version.get("recorded_at")
+    prior_recorded = prior.get("recorded_at")
+    if not recorded or (prior_recorded and recorded <= prior_recorded):
+        raise ValueError("correction recorded_at must follow its predecessor")
+
+
+def write_correction(
+    db,
+    *,
+    version_id: str,
+    supersedes: str,
+    namespace: str,
+    identifier: str,
+    fact: str,
+    recorded_at: str,
+    valid_from: str | None = None,
+    valid_until: str | None = None,
+    embedding: bytes = b"",
+    embedding_dim: int = 0,
+    embedding_model: str = "",
+) -> dict:
+    """Write within the caller's transaction, using the supplied version ID for retries."""
+    if not version_id.strip() or not fact.strip():
+        raise ValueError("correction requires a version ID and fact")
+    prior = db.get_memory(supersedes)
+    times = normalize_temporal(valid_from, valid_until, recorded_at)
+    if prior and valid_from is None and valid_until is None:
+        times.update({k: v for k, v in temporal_values(prior).items() if k != "recorded_at"})
+    version = {"id": version_id, "identifier": identifier, "namespace": namespace, **times}
+    validate_edge(prior, version)
+    metadata = {CORRECTION_KEY: {"supersedes": supersedes}}
+    identity = [version_id, supersedes, identifier, fact, times]
+    digest = hashlib.sha256(
+        ("hotmem-correction-v1:" + json.dumps(identity, sort_keys=True)).encode()
+    ).hexdigest()
+    existing = db.get_memory(version_id)
+    if existing is not None:
+        if existing["namespace"] != namespace or existing["content_hash"] != digest:
+            raise ValueError("correction version ID already exists with different content")
+        return existing
+    db.insert(
+        **version,
+        fact_text=fact,
+        embedding=embedding,
+        embedding_dim=embedding_dim,
+        embedding_model=embedding_model,
+        metadata_json=json.dumps(metadata),
+        content_hash=digest,
+        _commit=False,
+    )
+    return db.get_memory(version_id)
