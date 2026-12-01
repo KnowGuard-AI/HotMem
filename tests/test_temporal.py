@@ -132,6 +132,21 @@ def test_same_identity_timed_retry_and_conflict(tmp_db):
     assert tmp_db.get_memory("claim-a")["recorded_at"] == "2026-01-05T00:00:00.000000Z"
 
 
+@pytest.mark.parametrize("retry_id,retry_hash", [("claim-a", "other-hash"), ("retry", "same-hash")])
+def test_untimed_low_level_insert_preserves_timed_record(tmp_db, retry_id, retry_hash):
+    claim = CLAIMS[0]
+    tmp_db.insert(embedding=b"", content_hash="same-hash", **claim)
+    tmp_db.insert(
+        id=retry_id,
+        identifier="contract",
+        fact_text="Legacy write",
+        embedding=b"",
+        content_hash=retry_hash,
+    )
+    assert tmp_db.count() == 1
+    assert tmp_db.get_memory("claim-a")["recorded_at"] == "2026-01-05T00:00:00.000000Z"
+
+
 def test_normalization_and_invalid_times():
     assert normalize_timestamp("2026-02-01T01:00:00.1+01:00", "cutoff") == (
         "2026-02-01T00:00:00.100000Z"

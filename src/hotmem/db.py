@@ -131,10 +131,19 @@ def _insert_placeholders() -> str:
     )
 
 
-_INSERT_OR_REPLACE_SQL = (
-    f"INSERT OR REPLACE INTO memories ({', '.join(_MEMORY_COLUMNS)}) "
-    f"VALUES ({_insert_placeholders()})"
-)
+_INSERT_OR_REPLACE_SQL = f"""
+    WITH incoming ({", ".join(_MEMORY_COLUMNS)}) AS (VALUES ({_insert_placeholders()}))
+    INSERT OR REPLACE INTO memories ({", ".join(_MEMORY_COLUMNS)})
+    SELECT incoming.* FROM incoming
+    WHERE NOT EXISTS (
+        SELECT 1 FROM memories AS stored
+        WHERE (stored.id = incoming.id OR (
+            stored.content_hash != '' AND stored.content_hash = incoming.content_hash
+            AND stored.namespace = incoming.namespace
+        ))
+        AND (stored.valid_from IS NOT NULL OR stored.recorded_at IS NOT NULL)
+    )
+"""
 _INSERT_OR_IGNORE_SQL = (
     f"INSERT OR IGNORE INTO memories ({', '.join(_MEMORY_COLUMNS)}) "
     f"VALUES ({_insert_placeholders()})"
