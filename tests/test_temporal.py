@@ -147,6 +147,33 @@ def test_untimed_low_level_insert_preserves_timed_record(tmp_db, retry_id, retry
     assert tmp_db.get_memory("claim-a")["recorded_at"] == "2026-01-05T00:00:00.000000Z"
 
 
+def test_sqlite_import_rejects_conflicting_times_after_namespace_remap(tmp_db, tmp_path):
+    source = tmp_path / "source.sqlite"
+    claim = CLAIMS[0]
+    with closing(MemoryDB(source)) as db:
+        db.insert(embedding=b"", content_hash="same-hash", **claim)
+        db.insert(
+            embedding=b"",
+            namespace="target",
+            content_hash="same-hash",
+            **{**claim, "id": "other", "recorded_at": "2026-02-01T00:00:00Z"},
+        )
+    with pytest.raises(TemporalConflictError):
+        tmp_db.import_sqlite(source, target_namespace="target")
+    assert tmp_db.count() == 0
+
+
+def test_sqlite_import_deduplicates_equivalent_timestamp_encodings(tmp_db, tmp_path):
+    source = tmp_path / "source.sqlite"
+    claim = CLAIMS[0]
+    with closing(MemoryDB(source)) as db:
+        db.insert(embedding=b"", content_hash="same-hash", **claim)
+    with closing(sqlite3.connect(source)) as connection, connection:
+        connection.execute("UPDATE memories SET recorded_at = '2026-01-05T01:00:00+01:00'")
+    tmp_db.insert(embedding=b"", content_hash="same-hash", **claim)
+    assert tmp_db.import_sqlite(source) == (0, 1)
+
+
 def test_normalization_and_invalid_times():
     assert normalize_timestamp("2026-02-01T01:00:00.1+01:00", "cutoff") == (
         "2026-02-01T00:00:00.100000Z"

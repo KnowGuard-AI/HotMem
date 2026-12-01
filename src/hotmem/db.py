@@ -2990,11 +2990,11 @@ class MemoryDB:
 
             # Database-backed dedup (interchange #67): per-batch chunked
             # SELECT instead of loading the entire destination hash set;
-            # a batch-local set catches intra-batch duplicates. Identity is
+            # a batch-local map catches intra-batch duplicates. Identity is
             # scoped by namespace (#100), so the same content in another
             # namespace is a distinct record. Empty hashes are not identity
             # keys and never collide with each other.
-            batch_seen: set[tuple[str, str]] = set()
+            batch_seen: dict[tuple[str, str], dict[str, Any]] = {}
             while True:
                 batch = cursor.fetchmany(1000)
                 if not batch:
@@ -3005,15 +3005,22 @@ class MemoryDB:
                     for d in rows_dicts:
                         if not d.get("namespace"):
                             d["namespace"] = target_namespace
+                for row in rows_dicts:
+                    if temporal_values(row):
+                        row.update(normalize_temporal(*(row.get(name) for name in TIME_FIELDS)))
                 existing = self.batch_existing_record_identities(rows_dicts)
                 records: list[MemoryRecord] = []
                 for d in rows_dicts:
                     key = self.record_identity_key(d)
-                    if key[1] and (key in existing or key in batch_seen):
+                    if key[1] and key in existing:
                         skipped += 1
                         continue
                     if key[1]:
-                        batch_seen.add(key)
+                        first = batch_seen.setdefault(key, d)
+                        if first is not d:
+                            require_same_temporal(first, d)
+                            skipped += 1
+                            continue
                     # Build from the columns present; dataclass defaults fill the
                     # rest (missing v2 columns in v0.1 sources).
                     record_fields = {c: d[c] for c in select_cols}
