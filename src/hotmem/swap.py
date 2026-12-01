@@ -38,6 +38,7 @@ from hotmem.interchange.compat import resolve_embedding
 from hotmem.interchange.record import normalize_record, validate_record
 from hotmem.temporal import (
     TIME_FIELDS,
+    normalize_temporal,
     pack_portable_times,
     require_same_temporal,
     temporal_values,
@@ -397,6 +398,9 @@ def add_memory(
     ttl_seconds: int | None = None,
     namespace: str = "",
     embedder: Embedder | None = None,
+    valid_from: str | None = None,
+    valid_until: str | None = None,
+    recorded_at: str | None = None,
 ) -> tuple[str, str]:
     """Insert one memory into the DB using the canonical add contract.
 
@@ -410,9 +414,11 @@ def add_memory(
     """
     import uuid
 
+    times = normalize_temporal(valid_from, valid_until, recorded_at)
     content_hash = compute_content_hash(identifier, fact)
     existing = db.find_by_namespace_and_hash(namespace, content_hash)
     if existing is not None:
+        require_same_temporal(existing, times)
         return str(existing["id"]), str(existing["content_hash"])
 
     active = embedder if embedder is not None else DEFAULT_EMBEDDER
@@ -430,6 +436,7 @@ def add_memory(
         importance=importance,
         metadata_json=json.dumps(metadata or {}, sort_keys=True),
         content_hash=content_hash,
+        **times,
         ttl_seconds=ttl_seconds,
         namespace=namespace,
     )

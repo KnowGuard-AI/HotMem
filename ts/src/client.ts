@@ -82,6 +82,15 @@ export class HotMemClient {
     if (options.ttlSeconds !== undefined) {
       payload.ttl_seconds = options.ttlSeconds;
     }
+    if (options.validFrom !== undefined) {
+      payload.valid_from = options.validFrom;
+    }
+    if (options.validUntil !== undefined) {
+      payload.valid_until = options.validUntil;
+    }
+    if (options.recordedAt !== undefined) {
+      payload.recorded_at = options.recordedAt;
+    }
     if (options.tags !== undefined) {
       payload.tags = options.tags;
     }
@@ -130,6 +139,12 @@ export class HotMemClient {
     };
     if (options.maxChars !== undefined) {
       payload.max_chars = options.maxChars;
+    }
+    if (options.validAsOf !== undefined) {
+      payload.valid_as_of = options.validAsOf;
+    }
+    if (options.knownAsOf !== undefined) {
+      payload.known_as_of = options.knownAsOf;
     }
     const res = await this.request<{ memories: Memory[] }>("POST", "/v1/search", payload);
     return res.memories;

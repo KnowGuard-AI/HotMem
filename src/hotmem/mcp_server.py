@@ -51,6 +51,12 @@ from hotmem.search import search_memories
 from hotmem.snapshot import hydrate as snapshot_hydrate
 from hotmem.snapshot import snapshot as snapshot_export
 from hotmem.swap import compute_content_hash
+from hotmem.temporal import (
+    TIME_FIELDS,
+    assert_user_metadata,
+    normalize_temporal,
+    require_same_temporal,
+)
 from hotmem.trace import Timer, get_tracer
 
 _trace = get_tracer("mcp_server")
@@ -67,6 +73,7 @@ _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             "fact": {"type": "string"},
             "importance": {"type": "number", "minimum": 0.0, "maximum": 1.0},
             "ttl_seconds": {"type": "integer", "minimum": 1},
+            **{name: {"type": "string", "format": "date-time"} for name in TIME_FIELDS},
             "metadata": {"type": "object"},
             "tags": {"type": "array", "items": {"type": "string"}},
             "source": {"type": "string"},
@@ -85,6 +92,8 @@ _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             "max_chars": {"type": "integer", "minimum": 1},
             "namespace": {"type": "string"},
             "min_score": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+            "valid_as_of": {"type": "string", "format": "date-time"},
+            "known_as_of": {"type": "string", "format": "date-time"},
         },
         "required": ["query"],
     },
@@ -94,6 +103,8 @@ _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             "identifier": {"type": "string"},
             "order": {"type": "string", "enum": ["asc", "desc"]},
             "limit": {"type": "integer", "minimum": 1, "maximum": 1000},
+            "valid_as_of": {"type": "string", "format": "date-time"},
+            "known_as_of": {"type": "string", "format": "date-time"},
         },
         "required": ["identifier"],
     },
@@ -541,6 +552,7 @@ def create_relay_server(
                     session_id=arg_session,
                     namespace=arg_namespace,
                     idempotency_key=arg_idem,
+                    **_supplied_options(arguments, TIME_FIELDS),
                 )
                 return _ok(res)
 
@@ -562,6 +574,7 @@ def create_relay_server(
                     payload["namespace"] = effective_namespace
                 if min_score is not None:
                     payload["min_score"] = min_score
+                payload.update(_supplied_options(arguments, ("valid_as_of", "known_as_of")))
                 resp = await owned_client._client.post("/v1/search", json=payload)
                 resp.raise_for_status()
                 return _ok(resp.json())
@@ -569,7 +582,12 @@ def create_relay_server(
             if name == "list_memories":
                 identifier, order, limit = _parse_list_memories_arguments(arguments)
                 return _ok(
-                    await owned_client.list_with_disclosure(identifier, order=order, limit=limit)
+                    await owned_client.list_with_disclosure(
+                        identifier,
+                        order=order,
+                        limit=limit,
+                        **_supplied_options(arguments, ("valid_as_of", "known_as_of")),
+                    )
                 )
 
             if name == "memory_health":
@@ -699,6 +717,8 @@ def _handle_add_memory(state: _ServerState, arguments: dict[str, Any]) -> CallTo
         raise PolicyError(400, "invalid_metadata", "metadata must be a JSON object")
     meta_dict = raw_meta or {}
     validate_metadata(meta_dict)
+    assert_user_metadata(meta_dict)
+    times = normalize_temporal(*(arguments.get(name) for name in TIME_FIELDS))
     tag_list = validate_request_tags(arguments.get("tags"))
 
     state_session = getattr(state, "session_id", "") or ""
@@ -771,6 +791,7 @@ def _handle_add_memory(state: _ServerState, arguments: dict[str, Any]) -> CallTo
         "ttl_seconds": ttl_seconds,
         "namespace": eff_namespace,
     }
+    req_canonical_dict.update(times)
     if tag_list:
         req_canonical_dict["tags"] = tag_list
     if eff_harness:
@@ -803,6 +824,7 @@ def _handle_add_memory(state: _ServerState, arguments: dict[str, Any]) -> CallTo
         existing_row = state.db.find_by_namespace_and_hash(eff_namespace, content_hash)
         deduplicated = False
         if existing_row is not None:
+            require_same_temporal(existing_row, times)
             memory_id = str(existing_row["id"])
             deduplicated = True
         else:
@@ -825,6 +847,7 @@ def _handle_add_memory(state: _ServerState, arguments: dict[str, Any]) -> CallTo
                 namespace=eff_namespace,
                 tags=json.dumps(tag_list),
                 provenance_json=provenance_json,
+                **times,
             )
 
         if arg_idem:
@@ -854,6 +877,10 @@ def _handle_add_memory(state: _ServerState, arguments: dict[str, Any]) -> CallTo
     return _ok(payload)
 
 
+def _supplied_options(arguments: dict[str, Any], names: tuple[str, ...]) -> dict[str, Any]:
+    return {name: arguments[name] for name in names if arguments.get(name) is not None}
+
+
 def _parse_list_memories_arguments(arguments: dict[str, Any]) -> tuple[str, str, int]:
     identifier = arguments.get("identifier")
     if not isinstance(identifier, str) or not identifier:
@@ -878,6 +905,7 @@ def _handle_list_memories(state: _ServerState, arguments: dict[str, Any]) -> Cal
             order=order,
             limit=limit,
             row_filter=row_filter,
+            **_supplied_options(arguments, ("valid_as_of", "known_as_of")),
         )
     return _ok(
         {
@@ -927,6 +955,7 @@ def _handle_search_memories(state: _ServerState, arguments: dict[str, Any]) -> C
             namespace=scope_namespace,
             min_score=min_score,
             row_filter=namespace_guard,
+            **_supplied_options(arguments, ("valid_as_of", "known_as_of")),
         )
 
     payload = {

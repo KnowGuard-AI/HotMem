@@ -106,6 +106,9 @@ def test_mcp_add_memory_argument_shape_locked(tmp_path):
         "session_id",
         "harness_id",
         "idempotency_key",
+        "valid_from",
+        "valid_until",
+        "recorded_at",
     }
     assert props["identifier"] == {"type": "string"}
     assert props["fact"] == {"type": "string"}
@@ -118,24 +121,38 @@ def test_mcp_add_memory_argument_shape_locked(tmp_path):
     assert props["session_id"] == {"type": "string"}
     assert props["harness_id"] == {"type": "string"}
     assert props["idempotency_key"] == {"type": "string"}
+    for key in ("valid_from", "valid_until", "recorded_at"):
+        assert props[key]["type"] == "string"
 
 
 def test_mcp_search_memory_argument_shape_locked(tmp_path):
     tools = _tools(tmp_path / "m.sqlite")
     props = tools["search_memories"]["inputSchema"]["properties"]
-    assert set(props) == {"query", "top_k", "max_chars", "namespace", "min_score"}
+    assert set(props) == {
+        "query",
+        "top_k",
+        "max_chars",
+        "namespace",
+        "min_score",
+        "valid_as_of",
+        "known_as_of",
+    }
     assert props["query"] == {"type": "string"}
     assert props["top_k"] == {"type": "integer", "minimum": 1, "maximum": 100}
     assert props["max_chars"] == {"type": "integer", "minimum": 1}
     assert props["namespace"] == {"type": "string"}
     assert props["min_score"] == {"type": "number", "minimum": 0.0, "maximum": 1.0}
+    for key in ("valid_as_of", "known_as_of"):
+        assert props[key]["type"] == "string"
     assert tools["search_memories"]["inputSchema"]["required"] == ["query"]
 
 
 def test_mcp_list_memory_argument_shape_locked(tmp_path):
     tools = _tools(tmp_path / "m.sqlite")
     props = tools["list_memories"]["inputSchema"]["properties"]
-    assert set(props) == {"identifier", "order", "limit"}
+    assert set(props) == {"identifier", "order", "limit", "valid_as_of", "known_as_of"}
+    for key in ("valid_as_of", "known_as_of"):
+        assert props[key]["type"] == "string"
     assert props["identifier"] == {"type": "string"}
     assert props["order"] == {"type": "string", "enum": ["asc", "desc"]}
     assert props["limit"] == {"type": "integer", "minimum": 1, "maximum": 1000}

@@ -2308,6 +2308,8 @@ class MemoryDB:
         *,
         include_archived: bool = False,
         embedding_model: str | None = None,
+        valid_as_of: str | None = None,
+        known_as_of: str | None = None,
     ) -> list[dict[str, Any]]:
         """Return all memories with their cosine similarity to the query embedding.
 
@@ -2321,24 +2323,33 @@ class MemoryDB:
         """
         archived_clause = "" if include_archived else " AND promotion_state != 'ARCHIVED'"
         cosine_expr, cosine_params = _cosine_guard(embedding_model)
+        temporal_sql, temporal_params = self._temporal_where(valid_as_of, known_as_of)
         rows = self._conn.execute(
             f"""SELECT id, identifier, fact_text, fact_summary, importance,
                        metadata_json, source, created_at, namespace, provenance_json,
-                       tags, {cosine_expr} AS cosine_score
+                       tags{self._temporal_select()}, {cosine_expr} AS cosine_score
                 FROM memories
-                WHERE {_ttl_live()}{archived_clause}
+                WHERE {_ttl_live()}{archived_clause}{temporal_sql}
                 ORDER BY cosine_score DESC, id ASC""",
             # Bind in statement-text order: the cosine ?s precede the WHERE ?s.
-            (*cosine_params, query_embedding),
+            (*cosine_params, query_embedding, *temporal_params),
         ).fetchall()
         return [dict(r) for r in rows]
 
-    def fts_search(self, query: str, *, include_archived: bool = False) -> list[dict[str, Any]]:
+    def fts_search(
+        self,
+        query: str,
+        *,
+        include_archived: bool = False,
+        valid_as_of: str | None = None,
+        known_as_of: str | None = None,
+    ) -> list[dict[str, Any]]:
         """Return full-text matches with raw BM25 scores.
 
         Archived memories are excluded by default; pass ``include_archived=True``
         for audit/full profiles.
         """
+        temporal_sql, temporal_params = self._temporal_where(valid_as_of, known_as_of, "m.")
         fts_query = _fts_query(query)
         if not fts_query:
             return []
@@ -2351,9 +2362,9 @@ class MemoryDB:
                 FROM memories_fts
                 JOIN memories AS m ON m.rowid = memories_fts.rowid
                 WHERE memories_fts MATCH ?
-                  AND {_ttl_live("m.")}{archived_clause}
+                  AND {_ttl_live("m.")}{archived_clause}{temporal_sql}
                 ORDER BY bm25_score ASC""",
-            (fts_query,),
+            (fts_query, *temporal_params),
         ).fetchall()
         return [dict(r) for r in rows]
 
@@ -2626,7 +2637,7 @@ class MemoryDB:
             rows = self._conn.execute(
                 f"""SELECT id, identifier, fact_text, fact_summary, importance,
                            metadata_json, source, created_at, namespace, provenance_json,
-                           tags, {cosine_expr} AS cosine_score
+                           tags{self._temporal_select()}, {cosine_expr} AS cosine_score
                     FROM memories
                     WHERE id IN ({placeholders})
                       AND {_ttl_live()}{archived_clause}""",

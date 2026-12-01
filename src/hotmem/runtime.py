@@ -63,6 +63,14 @@ from hotmem.snapshot import hydrate as snapshot_hydrate
 from hotmem.snapshot import snapshot as snapshot_write
 from hotmem.storage import get_adapter
 from hotmem.swap import compute_content_hash
+from hotmem.temporal import (
+    TemporalConflictError,
+    assert_user_metadata,
+    normalize_temporal,
+    normalize_timestamp,
+    require_same_temporal,
+    temporal_values,
+)
 from hotmem.trace import Timer, get_tracer
 from hotmem.vector_index import (
     VALID_BACKENDS,
@@ -123,6 +131,17 @@ def derive_store_id(db_path: str | Path, explicit_store_id: str | None = None) -
             pass
     digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:12]
     return f"store-{digest}"
+
+
+def _validated_time_filters(valid_as_of: str | None, known_as_of: str | None) -> dict[str, str]:
+    try:
+        filters = {
+            "valid_as_of": normalize_timestamp(valid_as_of, "valid_as_of"),
+            "known_as_of": normalize_timestamp(known_as_of, "known_as_of"),
+        }
+    except ValueError as err:
+        raise PolicyError(400, "invalid_temporal", str(err)) from err
+    return {name: value for name, value in filters.items() if value is not None}
 
 
 class HotMemRuntime:
@@ -739,6 +758,9 @@ class HotMemRuntime:
         metadata: dict[str, Any] | None = None,
         ttl_seconds: int | None = None,
         tags: Any = None,
+        valid_from: str | None = None,
+        valid_until: str | None = None,
+        recorded_at: str | None = None,
         harness_id: str | None = None,
         session_id: str | None = None,
         envelope_version: str | None = None,
@@ -775,6 +797,11 @@ class HotMemRuntime:
             )
         meta_dict = metadata or {}
         validate_metadata(meta_dict)
+        try:
+            assert_user_metadata(meta_dict)
+            times = normalize_temporal(valid_from, valid_until, recorded_at)
+        except ValueError as err:
+            raise PolicyError(400, "invalid_temporal", str(err)) from err
         tag_list = validate_request_tags(tags)
         tags_json = json.dumps(tag_list)
 
@@ -805,6 +832,7 @@ class HotMemRuntime:
             "ttl_seconds": ttl_seconds,
             "namespace": target_namespace,
         }
+        req_canonical_dict.update(times)
         if tag_list:
             req_canonical_dict["tags"] = tag_list
         if effective_harness:
@@ -851,6 +879,10 @@ class HotMemRuntime:
                     db, target_namespace, identifier, ref, base_dir=self.base_dir
                 )
                 if existing_row is not None:
+                    try:
+                        require_same_temporal(existing_row, times)
+                    except TemporalConflictError as err:
+                        raise PolicyError(409, "temporal_conflict", str(err)) from err
                     memory_id = str(existing_row["id"])
                     content_hash = str(existing_row["content_hash"])
                     deduplicated = True
@@ -892,6 +924,7 @@ class HotMemRuntime:
                         provenance=provenance_dict,
                         embedder=self.embedder,
                         _commit=False,
+                        **times,
                     )
                     record = db.get_memory(memory_id) or {}
                     append_event(
@@ -907,6 +940,10 @@ class HotMemRuntime:
                 content_hash = compute_content_hash(identifier, fact or "")
                 existing_row = db.find_by_namespace_and_hash(target_namespace, content_hash)
                 if existing_row is not None:
+                    try:
+                        require_same_temporal(existing_row, times)
+                    except TemporalConflictError as err:
+                        raise PolicyError(409, "temporal_conflict", str(err)) from err
                     # Content identity already exists in this namespace: do not
                     # silently drop the write attempt. Record an explicit
                     # deduplication event carrying this caller's attribution,
@@ -958,6 +995,7 @@ class HotMemRuntime:
                         if provenance_dict
                         else None,
                         _commit=False,
+                        **times,
                     )
                     record = db.get_memory(memory_id) or {}
                     append_event(
@@ -1005,8 +1043,11 @@ class HotMemRuntime:
         max_chars: int | None = None,
         namespace: str | None = None,
         min_score: float | None = None,
+        valid_as_of: str | None = None,
+        known_as_of: str | None = None,
     ) -> dict[str, Any]:
         ctx.require_operation("read")
+        time_filters = _validated_time_filters(valid_as_of, known_as_of)
         row_filter = (
             (lambda row: ctx.can_access_row(row, operation="read"))
             if (ctx.policy_enforced or ctx.namespace is not None)
@@ -1033,6 +1074,7 @@ class HotMemRuntime:
                     reranker=self.reranker,
                     row_filter=row_filter,
                     row_transform=run_transform,
+                    **time_filters,
                 )
             return run_messages, run_report, run_timer
 
@@ -1041,6 +1083,7 @@ class HotMemRuntime:
             ctx.policy_enforced
             and namespace is None
             and min_score is None
+            and not time_filters
             and len(messages) < top_k
             and self.vector_index is not None
             and not isinstance(self.vector_index, NullVectorIndex)
@@ -1163,8 +1206,11 @@ class HotMemRuntime:
         identifier: str,
         order: str = "asc",
         limit: int = 100,
+        valid_as_of: str | None = None,
+        known_as_of: str | None = None,
     ) -> dict[str, Any]:
         ctx.require_operation("read")
+        time_filters = _validated_time_filters(valid_as_of, known_as_of)
         row_filter = (
             (lambda row: ctx.can_access_row(row, operation="read"))
             if (ctx.policy_enforced or ctx.namespace is not None)
@@ -1183,6 +1229,7 @@ class HotMemRuntime:
                 limit=limit,
                 row_filter=row_filter,
                 row_transform=row_transform,
+                **time_filters,
             )
         result: dict[str, Any] = {
             "memories": rows,
@@ -1237,6 +1284,7 @@ class HotMemRuntime:
             "provenance": _safe_json(record.get("provenance_json"), None),
             "created_at": record["created_at"],
         }
+        out.update(temporal_values(record))
         if report is not None:
             out["disclosure"] = report.to_dict()
             out["policy_revision"] = self.policy.revision

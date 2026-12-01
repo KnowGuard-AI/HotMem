@@ -47,6 +47,7 @@ from hotmem.provenance import (
     verify_bytes,
 )
 from hotmem.storage import get_adapter
+from hotmem.temporal import normalize_temporal, require_same_temporal
 from hotmem.trace import Timer, get_tracer
 
 _trace = get_tracer("memory")
@@ -220,6 +221,9 @@ def add_file_backed(
     schema_version: int = 1,
     provenance: dict[str, Any] | None = None,
     embedder: Embedder | None = None,
+    valid_from: str | None = None,
+    valid_until: str | None = None,
+    recorded_at: str | None = None,
     _commit: bool = True,
 ) -> tuple[str, str]:
     """Add a file-backed memory with zero bytes copied.
@@ -234,6 +238,7 @@ def add_file_backed(
     Returns (memory_id, content_hash). Raises UnsupportedSchemeError for
     non-local URIs and FileNotFoundError if the backing file is missing.
     """
+    times = normalize_temporal(valid_from, valid_until, recorded_at)
     # Resolve relative URIs against base_dir before adapter lookup.
     resolved_uri = _resolve_uri(file_ref.source_uri, base_dir)
     adapter = get_adapter(resolved_uri)  # raises UnsupportedSchemeError for remote schemes
@@ -245,6 +250,7 @@ def add_file_backed(
         active = embedder if embedder is not None else DEFAULT_EMBEDDER
         existing = find_existing_file_record(db, namespace, identifier, file_ref, base_dir=base_dir)
         if existing is not None:
+            require_same_temporal(existing, times)
             return str(existing["id"]), str(existing["content_hash"])
 
         memory_id = uuid.uuid4().hex
@@ -288,6 +294,7 @@ def add_file_backed(
             schema_version=schema_version,
             provenance_json=json.dumps(provenance, sort_keys=True) if provenance else None,
             _commit=_commit,
+            **times,
         )
 
     _trace.info(

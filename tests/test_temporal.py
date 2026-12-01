@@ -206,3 +206,168 @@ def test_replay_and_delta_preserve_temporal_answers(tmp_db, tmp_path):
         hydrate_package(restored, base)
         apply_delta(restored, delta)
         assert_two_clocks(restored)
+
+
+def test_search_filters_before_approximate_candidates_and_top_k(tmp_db):
+    from hotmem.search import search_memories
+
+    class IneligibleCandidateIndex:
+        def is_stale(self, *_args, **_kwargs):
+            pytest.fail("temporal searches must use the exact candidate path")
+
+    seed_claims(tmp_db)
+    result = search_memories(
+        tmp_db,
+        "second contract",
+        top_k=1,
+        vector_index=IneligibleCandidateIndex(),
+        valid_as_of="2026-03-15T00:00:00Z",
+        known_as_of="2026-04-01T00:00:00Z",
+    )
+    assert [row["memory_id"] for row in result] == ["claim-a"]
+    assert result[0]["recorded_at"] == "2026-01-05T00:00:00.000000Z"
+
+
+def test_temporal_http_and_python_clients(app_client):
+    import httpx
+
+    from hotmem.client import HotMemClient
+
+    client = HotMemClient()
+    client._client.close()
+    client._client = app_client
+    first, second = CLAIMS
+    ids = [
+        client.add(
+            claim["identifier"],
+            claim["fact_text"],
+            **{name: claim[name] for name in TIME_FIELDS},
+        )["memory_id"]
+        for claim in CLAIMS
+    ]
+    filters = {"valid_as_of": "2026-03-15T00:00:00Z", "known_as_of": "2026-04-01T00:00:00Z"}
+    assert [row["memory_id"] for row in client.search("second contract", top_k=1, **filters)] == [
+        ids[0]
+    ]
+    assert [row["id"] for row in client.list("contract", **filters)] == [ids[0]]
+    assert client.get_memory(ids[1])["recorded_at"] == "2026-04-10T00:00:00.000000Z"
+    assert client.add(
+        "contract",
+        first["fact_text"],
+        recorded_at=first["recorded_at"],
+        valid_from=first["valid_from"],
+        valid_until=first["valid_until"],
+    )["deduplicated"]
+    with pytest.raises(httpx.HTTPStatusError) as err:
+        client.add("contract", second["fact_text"], recorded_at=first["recorded_at"])
+    assert err.value.response.status_code == 409
+    assert err.value.response.json()["error"] == "temporal_conflict"
+    assert (
+        app_client.get(
+            "/v1/memories", params={"identifier": "contract", "valid_as_of": "bad"}
+        ).status_code
+        == 400
+    )
+    assert (
+        app_client.post("/v1/search", json={"query": "x", "known_as_of": "bad"}).status_code == 400
+    )
+
+    file = client.add_file_ref(
+        "file-contract",
+        str(app_client.fixture_path),
+        byte_length=16,
+        summary="contract evidence",
+        valid_from="2026-01-01T00:00:00Z",
+        recorded_at="2026-01-01T00:00:00Z",
+    )
+    assert client.get_memory(file["memory_id"])["memory_type"] == "file"
+    assert client.list("file-contract", **filters)[0]["id"] == file["memory_id"]
+
+
+def test_temporal_cli_add_then_search(tmp_path):
+    import json
+
+    from click.testing import CliRunner
+
+    from hotmem.cli import main
+
+    cli = CliRunner()
+    db = str(tmp_path / "cli.db")
+    for claim in CLAIMS:
+        args = ["add", "contract", claim["fact_text"], "--db", db, "--json"]
+        for name in TIME_FIELDS:
+            args.extend(["--" + name.replace("_", "-"), claim[name]])
+        result = cli.invoke(main, args)
+        assert result.exit_code == 0, result.output
+    result = cli.invoke(
+        main,
+        [
+            "search",
+            "second contract",
+            "--db",
+            db,
+            "--json",
+            "--top-k",
+            "1",
+            "--valid-as-of",
+            "2026-03-15T00:00:00Z",
+            "--known-as-of",
+            "2026-04-01T00:00:00Z",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert [row["content"] for row in json.loads(result.stdout)] == [CLAIMS[0]["fact_text"]]
+
+
+def test_temporal_mcp_embedded_and_relay(app_client, tmp_db):
+    import asyncio
+    import json
+
+    import httpx
+
+    pytest.importorskip("mcp")
+    from mcp.types import CallToolRequest, CallToolRequestParams
+
+    from hotmem.client import AsyncHotMemClient
+    from hotmem.mcp_server import _ServerState, create_relay_server, create_server
+
+    async def call(server, name, arguments):
+        result = await server.request_handlers[CallToolRequest](
+            CallToolRequest(
+                method="tools/call", params=CallToolRequestParams(name=name, arguments=arguments)
+            )
+        )
+        assert not result.root.isError, result.root.content[0].text
+        return json.loads(result.root.content[0].text)
+
+    async def verify(server):
+        for claim in CLAIMS:
+            await call(
+                server,
+                "add_memory",
+                {
+                    "identifier": "contract",
+                    "fact": claim["fact_text"],
+                    **{name: claim[name] for name in TIME_FIELDS},
+                },
+            )
+        cutoff = {"valid_as_of": "2026-03-15T00:00:00Z", "known_as_of": "2026-04-01T00:00:00Z"}
+        listed = await call(server, "list_memories", {"identifier": "contract", **cutoff})
+        searched = await call(server, "search_memories", {"query": "contract", **cutoff})
+        assert [row["fact_text"] for row in listed["memories"]] == [CLAIMS[0]["fact_text"]]
+        assert [row["content"] for row in searched["memories"]] == [CLAIMS[0]["fact_text"]]
+
+    async def proof():
+        state = _ServerState()
+        state.db = tmp_db
+        await verify(create_server(tmp_db.db_path, state=state))
+        daemon = AsyncHotMemClient()
+        await daemon._client.aclose()
+        async with httpx.AsyncClient(
+            base_url="http://test", transport=httpx.ASGITransport(app=app_client.app)
+        ) as transport:
+            daemon._client = transport
+            relay, _ = create_relay_server(client=daemon)
+            await verify(relay)
+
+    asyncio.run(proof())

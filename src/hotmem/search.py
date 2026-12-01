@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 from hotmem.db import MemoryDB
 from hotmem.embed import DEFAULT_EMBEDDER, Embedder, EmbeddingDescriptor, pack_embedding
 from hotmem.rerank import IdentityReranker, Reranker, SearchCandidate, validate_rerank_output
+from hotmem.temporal import temporal_values
 from hotmem.trace import Timer, get_tracer
 
 if TYPE_CHECKING:
@@ -79,6 +80,7 @@ def _fetch_candidates(
     *,
     row_filter: Callable[[dict[str, Any]], bool] | None = None,
     top_k: int = 5,
+    time_filters: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Return candidate rows with cosine scores for hybrid ranking.
 
@@ -137,7 +139,10 @@ def _fetch_candidates(
             else:
                 return rows
     all_rows = db.search_with_cosine(
-        query_blob, include_archived=include_archived, embedding_model=embedding_model
+        query_blob,
+        include_archived=include_archived,
+        embedding_model=embedding_model,
+        **(time_filters or {}),
     )
     if row_filter is not None:
         return [r for r in all_rows if row_filter(r)]
@@ -205,6 +210,8 @@ def search_memories(
     reranker: Reranker | None = None,
     namespace: str | None = None,
     min_score: float | None = None,
+    valid_as_of: str | None = None,
+    known_as_of: str | None = None,
     row_filter: Callable[[dict[str, Any]], bool] | None = None,
     row_transform: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
 ) -> list[dict[str, Any]]:
@@ -243,6 +250,12 @@ def search_memories(
         if not 0.0 <= min_score <= 1.0:
             raise ValueError("min_score must be between 0 and 1")
 
+    time_filters = {}
+    if valid_as_of is not None:
+        time_filters["valid_as_of"] = valid_as_of
+    if known_as_of is not None:
+        time_filters["known_as_of"] = known_as_of
+
     active_row_filter = row_filter
     if namespace is not None:
 
@@ -259,13 +272,15 @@ def search_memories(
         query_blob = pack_embedding(query_vec)
 
         # One FTS pass serves both candidate unioning and BM25 scoring (#92).
-        fts_rows = db.fts_search(query, include_archived=include_archived)
+        fts_rows = db.fts_search(query, include_archived=include_archived, **time_filters)
         if active_row_filter is not None:
             fts_rows = [r for r in fts_rows if active_row_filter(r)]
         # Scoped/abstaining searches need an exact eligible candidate set. A
         # vector index only supplies an oversample window, which can hide
         # in-scope rows or high-score hybrid matches outside that window.
-        candidate_index = None if namespace is not None or min_score is not None else vector_index
+        candidate_index = (
+            None if namespace is not None or min_score is not None or time_filters else vector_index
+        )
         candidates = _fetch_candidates(
             db,
             query_vec,
@@ -277,6 +292,7 @@ def search_memories(
             embedding_dim=active.descriptor.dimension,
             row_filter=active_row_filter,
             top_k=top_k,
+            time_filters=time_filters,
         )
         if row_transform is not None:
             disclosed_candidates: list[dict[str, Any]] = []
@@ -339,6 +355,7 @@ def search_memories(
                 "score": round(item["final_score"], 4),
                 "created_at": item.get("created_at"),
             }
+            msg.update(temporal_values(item))
             raw_prov = item.get("provenance_json")
             parsed_prov = None
             if raw_prov:

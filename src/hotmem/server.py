@@ -36,6 +36,7 @@ from hotmem.rerank import Reranker
 from hotmem.runtime import HotMemRuntime
 from hotmem.snapshot import SnapshotChecksumError
 from hotmem.storage import UnsupportedSchemeError
+from hotmem.temporal import TemporalConflictError
 from hotmem.trace import Timer, get_tracer, new_trace_id
 from hotmem.vector_index import VectorIndex
 
@@ -110,6 +111,9 @@ class AddRequest(BaseModel):
     importance: float = Field(default=0.5, ge=0.0, le=1.0)
     metadata: Any = Field(default_factory=dict)
     ttl_seconds: int | None = Field(default=None, ge=1)
+    valid_from: str | None = None
+    valid_until: str | None = None
+    recorded_at: str | None = None
     tags: Any = None
     harness_id: Any = None
     session_id: Any = None
@@ -132,6 +136,8 @@ class SearchRequest(BaseModel):
     top_k: int = Field(default=5, ge=1, le=100)
     max_chars: int | None = None
     namespace: str | None = None
+    valid_as_of: str | None = None
+    known_as_of: str | None = None
     min_score: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
@@ -323,6 +329,12 @@ def create_app(
     async def policy_error_handler(request: Request, exc: PolicyError):
         return JSONResponse(status_code=exc.status_code, content=exc.to_dict())
 
+    @app.exception_handler(TemporalConflictError)
+    async def temporal_conflict_handler(request: Request, exc: TemporalConflictError):
+        return JSONResponse(
+            status_code=409, content={"error": "temporal_conflict", "message": str(exc)}
+        )
+
     @app.middleware("http")
     async def trace_middleware(request: Request, call_next):
         trace_id = new_trace_id()
@@ -368,6 +380,9 @@ def create_app(
                 metadata=req.metadata,
                 ttl_seconds=req.ttl_seconds,
                 tags=req.tags,
+                valid_from=req.valid_from,
+                valid_until=req.valid_until,
+                recorded_at=req.recorded_at,
                 harness_id=req.harness_id,
                 session_id=req.session_id,
                 envelope_version=req.envelope_version,
@@ -410,6 +425,8 @@ def create_app(
             max_chars=req.max_chars,
             namespace=req.namespace,
             min_score=req.min_score,
+            valid_as_of=req.valid_as_of,
+            known_as_of=req.known_as_of,
         )
 
     @app.get("/v1/memories")
@@ -418,6 +435,8 @@ def create_app(
         identifier: str,
         order: str = "asc",
         limit: int = 100,
+        valid_as_of: str | None = None,
+        known_as_of: str | None = None,
     ):
         ctx = _resolve_caller(owned_runtime, request)
         if order not in ("asc", "desc"):
@@ -429,6 +448,8 @@ def create_app(
             identifier=identifier,
             order=order,
             limit=limit,
+            valid_as_of=valid_as_of,
+            known_as_of=known_as_of,
         )
 
     @app.get("/v1/memory/{memory_id}")
