@@ -421,6 +421,33 @@ MEMORY_FIELD_INVENTORY: dict[str, FieldDisposition] = {
             "canonical sorted-key JSON or None when absent."
         ),
     ),
+    "valid_from": FieldDisposition(
+        "valid_from",
+        "preserve",
+        "valid_from",
+        "valid_from",
+        "valid_from",
+        None,
+        "Inclusive start of business validity in UTC. Absent means unknown.",
+    ),
+    "valid_until": FieldDisposition(
+        "valid_until",
+        "preserve",
+        "valid_until",
+        "valid_until",
+        "valid_until",
+        None,
+        "Exclusive end of business validity. Absent with a start means unbounded.",
+    ),
+    "recorded_at": FieldDisposition(
+        "recorded_at",
+        "preserve",
+        "recorded_at",
+        "recorded_at",
+        "recorded_at",
+        None,
+        "Declared time the assertion was recorded. Absent means unknown.",
+    ),
 }
 
 
