@@ -36,6 +36,13 @@ from hotmem.embed import DEFAULT_EMBEDDER, Embedder, pack_embedding
 from hotmem.interchange.canonical import compute_content_hash
 from hotmem.interchange.compat import resolve_embedding
 from hotmem.interchange.record import normalize_record, validate_record
+from hotmem.temporal import (
+    TIME_FIELDS,
+    pack_portable_times,
+    require_same_temporal,
+    temporal_values,
+    unpack_portable_times,
+)
 from hotmem.trace import Timer, get_tracer
 
 __all__ = [
@@ -143,6 +150,7 @@ def record_to_memory_record(
     recorded pair when resolve_embedding decided a re-embed (§5: re-embedded
     rows carry the CURRENT model, never the stale recorded one).
     """
+    metadata, times = unpack_portable_times(rec["metadata"])
     return MemoryRecord(
         id=rec["id"],
         identifier=rec["identifier"],
@@ -152,7 +160,7 @@ def record_to_memory_record(
         embedding_model=embedding_model if embedding_model is not None else rec["embedding_model"],
         source=rec["source"],
         importance=rec["importance"],
-        metadata_json=json.dumps(rec["metadata"], sort_keys=True),
+        metadata_json=json.dumps(metadata, sort_keys=True),
         content_hash=rec["content_hash"],
         ttl_seconds=rec["ttl_seconds"],
         created_at=rec["created_at"],
@@ -176,6 +184,7 @@ def record_to_memory_record(
         provenance_json=(
             json.dumps(rec["provenance"], sort_keys=True) if rec["provenance"] is not None else None
         ),
+        **times,
     )
 
 
@@ -272,7 +281,7 @@ def hydrate(
         }
         pending: list[dict] = []
         intra_batch_dups: list[dict] = []
-        batch_seen: set[tuple[str, str]] = set()
+        batch_seen: dict[tuple[str, str], dict[str, str]] = {}
 
         def flush() -> None:
             if pending or intra_batch_dups:
@@ -323,6 +332,8 @@ def hydrate(
 
                     dedup_key = db.record_identity_key(rec)
                     if dedup_key[1] and dedup_key in batch_seen:
+                        _, times = unpack_portable_times(rec["metadata"])
+                        require_same_temporal(batch_seen[dedup_key], times)
                         counters["skipped"] += 1
                         if isinstance(rec.get("metadata"), dict) and "annotations" in (
                             rec["metadata"] or {}
@@ -330,7 +341,7 @@ def hydrate(
                             intra_batch_dups.append(rec)
                         continue
                     if dedup_key[1]:
-                        batch_seen.add(dedup_key)
+                        batch_seen[dedup_key] = unpack_portable_times(rec["metadata"])[1]
                     pending.append(rec)
                     if len(pending) >= HYDRATE_BATCH:
                         flush()
@@ -456,6 +467,14 @@ def snapshot(
                 embedding = row.pop("embedding", None)
                 if embedding is not None:
                     row["embedding_b64"] = base64.b64encode(embedding).decode("ascii")
+                times = temporal_values(row)
+                for name in TIME_FIELDS:
+                    row.pop(name, None)
+                if times:
+                    metadata = json.loads(row.get("metadata_json") or "{}")
+                    row["metadata_json"] = json.dumps(
+                        pack_portable_times(metadata, times), sort_keys=True
+                    )
                 write_record(f, row)
                 exported += 1
                 if on_progress is not None:

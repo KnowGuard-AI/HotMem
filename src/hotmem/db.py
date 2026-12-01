@@ -36,9 +36,12 @@ from hotmem.interchange.canonical import compute_file_reference_hash, normalize_
 from hotmem.temporal import (
     TIME_FIELDS,
     TemporalConflictError,
+    assert_user_metadata,
     normalize_temporal,
     normalize_timestamp,
     require_same_temporal,
+    temporal_values,
+    unpack_portable_times,
 )
 from hotmem.trace import get_tracer
 
@@ -812,6 +815,8 @@ class MemoryDB:
             "provenance_json": provenance_json,
         }
         times = normalize_temporal(valid_from, valid_until, recorded_at)
+        if times:
+            assert_user_metadata(json.loads(metadata_json or "{}"))
         values.update(times)
         cursor = self._conn.execute(
             _INSERT_OR_IGNORE_SQL if times else _INSERT_OR_REPLACE_SQL,
@@ -1481,6 +1486,46 @@ class MemoryDB:
             )
         return (ns, ch)
 
+    def _check_imported_temporal_duplicate(self, record: dict[str, Any] | MemoryRecord) -> None:
+        if isinstance(record, MemoryRecord):
+            if all(getattr(record, name) is None for name in TIME_FIELDS):
+                return
+            record = {
+                name: getattr(record, name)
+                for name in (
+                    "id",
+                    "namespace",
+                    "content_hash",
+                    "memory_type",
+                    "identifier",
+                    "source_uri",
+                    "byte_offset",
+                    "byte_length",
+                    *TIME_FIELDS,
+                )
+            }
+        times = temporal_values(record)
+        if not times and isinstance(record.get("metadata"), dict):
+            _, times = unpack_portable_times(record["metadata"])
+        if not times:
+            return
+
+        existing = self.get_memory(str(record.get("id") or ""))
+        if existing is None:
+            ns = str(record.get("namespace") or "")
+            content_hash = str(record.get("content_hash") or "")
+            existing = self.find_by_namespace_and_hash(ns, content_hash)
+            if existing is None and content_hash and record.get("memory_type") == "file":
+                existing = self.find_file_record_by_reference(
+                    ns,
+                    str(record.get("identifier") or ""),
+                    str(record.get("source_uri") or ""),
+                    int(record.get("byte_offset") or 0),
+                    int(record.get("byte_length") or 0),
+                )
+        if existing is not None:
+            require_same_temporal(existing, times)
+
     def batch_existing_record_identities(
         self, records: list[dict[str, Any]] | list[MemoryRecord]
     ) -> set[tuple[str, str]]:
@@ -1492,6 +1537,8 @@ class MemoryDB:
         """
         if not records:
             return set()
+        for record in records:
+            self._check_imported_temporal_duplicate(record)
         hash_pairs: list[tuple[str, str]] = []
         file_candidates: list[tuple[str, str, tuple[str, str]]] = []
         for r in records:
@@ -1906,7 +1953,24 @@ class MemoryDB:
         transaction (e.g. the all-or-nothing package restore, #69) and commit
         or roll back explicitly.
         """
-        rows = [tuple(getattr(record, c) for c in _MEMORY_COLUMNS) for record in records]
+        rows = []
+        for record in records:
+            # Raw SQLite imports and event replay also enter here.
+            if (
+                record.valid_from is None
+                and record.valid_until is None
+                and record.recorded_at is None
+            ):
+                rows.append(tuple(getattr(record, c) for c in _MEMORY_COLUMNS))
+                continue
+            times = normalize_temporal(record.valid_from, record.valid_until, record.recorded_at)
+            self._check_imported_temporal_duplicate({**vars(record), **times})
+            rows.append(
+                tuple(
+                    times.get(c) if c in TIME_FIELDS else getattr(record, c)
+                    for c in _MEMORY_COLUMNS
+                )
+            )
         if not rows:
             return 0
 
@@ -1920,8 +1984,17 @@ class MemoryDB:
     def replace_memory_record(self, record: MemoryRecord, *, _commit: bool = True) -> bool:
         """Replace an existing memory row's portable columns in place (#98)."""
         update_cols = [c for c in _MEMORY_COLUMNS if c != "id"]
-        set_clause = ", ".join(f"{col} = ?" for col in update_cols)
-        params = [getattr(record, col) for col in update_cols]
+        times = normalize_temporal(record.valid_from, record.valid_until, record.recorded_at)
+        if times:
+            self._check_imported_temporal_duplicate({**vars(record), **times})
+        # A legacy update has no temporal assertion. Keep the existing clocks.
+        set_clause = ", ".join(
+            f"{col} = COALESCE(?, {col})" if col in TIME_FIELDS else f"{col} = ?"
+            for col in update_cols
+        )
+        params = [
+            times.get(col) if col in TIME_FIELDS else getattr(record, col) for col in update_cols
+        ]
         params.append(record.id)
         cursor = self._conn.execute(
             f"UPDATE memories SET {set_clause} WHERE id = ?",
@@ -2586,7 +2659,7 @@ class MemoryDB:
             "importance, metadata_json, content_hash, ttl_seconds, created_at"
         )
         tail = ", embedding" if include_embedding else ""
-        query = f"SELECT {base}, {v2_cols}{tail} FROM memories"
+        query = f"SELECT {base}, {v2_cols}{self._temporal_select()}{tail} FROM memories"
         rows = self._conn.execute(query).fetchall()
         return [dict(r) for r in rows]
 
@@ -2608,7 +2681,7 @@ class MemoryDB:
             "importance, metadata_json, content_hash, ttl_seconds, created_at"
         )
         tail = ", embedding" if include_embedding else ""
-        query = f"SELECT {base}, {v2_cols}{tail} FROM memories ORDER BY id"
+        query = f"SELECT {base}, {v2_cols}{self._temporal_select()}{tail} FROM memories ORDER BY id"
         cursor = self._conn.execute(query)
         while rows := cursor.fetchmany(batch):
             yield from (dict(r) for r in rows)

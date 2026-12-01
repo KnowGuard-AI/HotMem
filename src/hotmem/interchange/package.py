@@ -41,6 +41,7 @@ from hotmem.db import MemoryDB
 from hotmem.embed import EMBEDDING_DIM, EMBEDDING_MODEL
 from hotmem.fsutil import atomic_publish, fsync_dir
 from hotmem.interchange.canonical import canonical_line, logical_id, sha256_file
+from hotmem.temporal import pack_portable_times, temporal_values
 from hotmem.trace import get_tracer
 
 _trace = get_tracer("interchange.package")
@@ -106,6 +107,9 @@ def row_to_record(row: dict[str, Any]) -> dict[str, Any]:
     # The interchange record/format version stays 1 (§1); the row's own
     # schema version round-trips in a separate field so #99 fidelity does not
     # leak into the interchange manifest's schema_version.
+    times = temporal_values(row)
+    if times:
+        record["metadata"] = pack_portable_times(record["metadata"] or {}, times)
     if row.get("schema_version") and int(row["schema_version"]) != 1:
         record["record_schema_version"] = int(row["schema_version"])
     return {k: v for k, v in record.items() if v is not None}

@@ -70,6 +70,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from hotmem.db import MemoryDB
+from hotmem.temporal import pack_portable_times, temporal_values, unpack_portable_times
 
 CURSOR_VERSION = 1
 CURSOR_PREFIX = "hmc1"
@@ -825,6 +826,10 @@ def _build_memory_created_payload(
         "created_at": record.get("created_at"),
         "updated_at": record.get("updated_at"),
     }
+    times = temporal_values(record)
+    if times:
+        metadata = json.loads(payload["metadata_json"] or "{}")
+        payload["metadata_json"] = json.dumps(pack_portable_times(metadata, times), sort_keys=True)
     emb = record.get("embedding")
     if emb:
         payload["embedding_b64"] = base64.b64encode(emb).decode("ascii")
@@ -1353,6 +1358,16 @@ def _event_to_memory_record(event: dict[str, Any]) -> Any | None:
     schema_version = 1 if raw_schema_ver is None else int(raw_schema_ver)
     raw_cand = p.get("promotion_candidate")
     promotion_candidate = 0 if raw_cand is None else int(bool(raw_cand))
+    metadata_json = p.get("metadata_json") or "{}"
+    try:
+        metadata = json.loads(metadata_json)
+    except (TypeError, ValueError):
+        metadata = None
+    times = {}
+    if isinstance(metadata, dict):
+        cleaned, times = unpack_portable_times(metadata)
+        if times:
+            metadata_json = json.dumps(cleaned, sort_keys=True)
     return MemoryRecord(
         id=p["id"],
         identifier=p.get("identifier", ""),
@@ -1362,7 +1377,7 @@ def _event_to_memory_record(event: dict[str, Any]) -> Any | None:
         embedding_model=p.get("embedding_model") or "",
         source=p.get("source") or "",
         importance=importance,
-        metadata_json=p.get("metadata_json") or "{}",
+        metadata_json=metadata_json,
         content_hash=p.get("content_hash") or "",
         ttl_seconds=p.get("ttl_seconds"),
         namespace=p.get("namespace") or "",
@@ -1384,6 +1399,7 @@ def _event_to_memory_record(event: dict[str, Any]) -> Any | None:
         related_memories=p.get("related_memories") or "[]",
         created_at=p.get("created_at"),
         updated_at=p.get("updated_at"),
+        **times,
     )
 
 

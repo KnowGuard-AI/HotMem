@@ -8,6 +8,15 @@ from contextlib import closing
 import pytest
 
 from hotmem.db import MemoryDB
+from hotmem.events import EventType, _build_memory_created_payload, append_event, replay_into
+from hotmem.interchange.canonical import compute_content_hash
+from hotmem.interchange.delta import apply_delta, produce_delta
+from hotmem.interchange.fingerprint import record_fingerprint
+from hotmem.interchange.hydrate import hydrate_package
+from hotmem.interchange.package import write_package
+from hotmem.snapshot.reader import hydrate_v2
+from hotmem.snapshot.writer import write_snapshot_v2
+from hotmem.swap import hydrate, snapshot
 from hotmem.temporal import (
     TIME_FIELDS,
     TemporalConflictError,
@@ -49,7 +58,12 @@ def assert_two_clocks(db: MemoryDB) -> None:
 
 def seed_claims(db: MemoryDB) -> None:
     for claim in CLAIMS:
-        db.insert(embedding=b"", created_at="2026-05-01T00:00:00Z", **claim)
+        db.insert(
+            embedding=b"",
+            created_at="2026-05-01T00:00:00Z",
+            content_hash=compute_content_hash(claim["identifier"], claim["fact_text"]),
+            **claim,
+        )
 
 
 def test_two_clocks_survive_reopening(tmp_path):
@@ -129,3 +143,66 @@ def test_normalization_and_invalid_times():
         normalize_temporal(valid_until="2026-03-01T00:00:00Z")
     with pytest.raises(ValueError, match="earlier"):
         normalize_temporal("2026-03-02T00:00:00Z", "2026-03-01T00:00:00Z")
+
+
+@pytest.mark.parametrize(
+    ("name", "write", "restore"),
+    [
+        ("v2", write_snapshot_v2, hydrate_v2),
+        ("interchange", write_package, hydrate_package),
+        ("swap.jsonl", snapshot, hydrate),
+        ("swap.jsonl.gz", snapshot, hydrate),
+    ],
+)
+def test_temporal_artifact_round_trip_and_retry(tmp_db, tmp_path, name, write, restore):
+    seed_claims(tmp_db)
+    path = tmp_path / name
+    write(tmp_db, path)
+    with closing(MemoryDB(tmp_path / "restored.db")) as restored:
+        assert restore(restored, path).loaded == 2
+        assert_two_clocks(restored)
+        assert restore(restored, path).loaded == 0
+        assert_two_clocks(restored)
+        for claim in CLAIMS:
+            assert record_fingerprint(restored.get_memory(claim["id"])) == record_fingerprint(
+                tmp_db.get_memory(claim["id"])
+            )
+
+
+@pytest.mark.parametrize(
+    ("write", "restore"), [(write_snapshot_v2, hydrate_v2), (write_package, hydrate_package)]
+)
+def test_verified_restore_rejects_conflicting_temporal_identity(tmp_db, tmp_path, write, restore):
+    seed_claims(tmp_db)
+    path = tmp_path / "package"
+    write(tmp_db, path)
+    original = tmp_db.get_memory("claim-a")
+    with closing(MemoryDB(tmp_path / "target.db")) as target:
+        target.insert(**{**original, "recorded_at": "2026-01-08T00:00:00Z"})
+        with pytest.raises(TemporalConflictError):
+            restore(target, path)
+        assert target.count() == 1
+        assert target.get_memory("claim-a")["recorded_at"] == "2026-01-08T00:00:00.000000Z"
+
+
+def test_replay_and_delta_preserve_temporal_answers(tmp_db, tmp_path):
+    base = tmp_path / "base"
+    write_package(tmp_db, base)
+    seed_claims(tmp_db)
+    for claim in CLAIMS:
+        memory_id = claim["id"]
+        append_event(
+            tmp_db,
+            event_type=EventType.MEMORY_CREATED,
+            memory_id=memory_id,
+            payload=_build_memory_created_payload(tmp_db.get_memory(memory_id)),
+        )
+    with closing(MemoryDB(tmp_path / "replay.db")) as replayed:
+        assert replay_into(tmp_db, replayed) == 2
+        assert_two_clocks(replayed)
+    delta = tmp_path / "delta"
+    produce_delta(tmp_db, base, delta)
+    with closing(MemoryDB(tmp_path / "delta.db")) as restored:
+        hydrate_package(restored, base)
+        apply_delta(restored, delta)
+        assert_two_clocks(restored)
