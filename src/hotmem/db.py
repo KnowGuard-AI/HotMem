@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from hotmem.corrections import predecessor
 from hotmem.embed import EMBEDDING_DIM, EMBEDDING_MODEL, cosine
 from hotmem.interchange.canonical import compute_file_reference_hash, normalize_source_uri
 from hotmem.temporal import (
@@ -2824,6 +2825,39 @@ class MemoryDB:
                 (namespace, content_hash),
             ).fetchone()
         return row is not None
+
+    def current_claim_ids(
+        self, *, known_as_of=None, identifier=None, visible=None, include_archived=False
+    ) -> set[str]:
+        """Resolve visible supersession heads before applying business validity."""
+        temporal_sql, params = self._temporal_where(None, known_as_of)
+        archived_sql = "" if include_archived else " AND promotion_state != 'ARCHIVED'"
+        identifier_sql = ""
+        if identifier is not None:
+            identifier_sql = " AND identifier = ?"
+            params += (identifier,)
+        rows = self._conn.execute(
+            f"""SELECT id, identifier, fact_text, fact_summary, namespace, metadata_json,
+                       provenance_json, source, tags, promotion_state
+                FROM memories
+                WHERE {_ttl_live()}{archived_sql}{temporal_sql}{identifier_sql}""",
+            params,
+        )
+        eligible = set()
+        suppressed = set()
+        for row in rows:
+            record = dict(row)
+            if visible is not None and not visible(record):
+                continue
+            eligible.add(record["id"])
+            try:
+                metadata = json.loads(record["metadata_json"] or "{}")
+                prior = predecessor(metadata) if isinstance(metadata, dict) else None
+            except ValueError:
+                continue
+            if prior is not None:
+                suppressed.add(prior)
+        return eligible - suppressed
 
     def list_by_identifier(
         self,

@@ -1045,6 +1045,7 @@ class HotMemRuntime:
         min_score: float | None = None,
         valid_as_of: str | None = None,
         known_as_of: str | None = None,
+        correction_view: bool = False,
     ) -> dict[str, Any]:
         ctx.require_operation("read")
         time_filters = _validated_time_filters(valid_as_of, known_as_of)
@@ -1053,6 +1054,12 @@ class HotMemRuntime:
             if (ctx.policy_enforced or ctx.namespace is not None)
             else None
         )
+
+        def disclosure_visible(row):
+            return (
+                ctx.apply_disclosure_to_row(row, report=DisclosureReport(), operation="read")
+                is not None
+            )
 
         def _run_search(vector_index):
             run_report = DisclosureReport() if ctx.policy_enforced else None
@@ -1074,6 +1081,8 @@ class HotMemRuntime:
                     reranker=self.reranker,
                     row_filter=row_filter,
                     row_transform=run_transform,
+                    correction_view=correction_view,
+                    correction_visibility=disclosure_visible if ctx.policy_enforced else None,
                     **time_filters,
                 )
             return run_messages, run_report, run_timer
@@ -1084,6 +1093,7 @@ class HotMemRuntime:
             and namespace is None
             and min_score is None
             and not time_filters
+            and not correction_view
             and len(messages) < top_k
             and self.vector_index is not None
             and not isinstance(self.vector_index, NullVectorIndex)
@@ -1208,6 +1218,7 @@ class HotMemRuntime:
         limit: int = 100,
         valid_as_of: str | None = None,
         known_as_of: str | None = None,
+        correction_view: bool = False,
     ) -> dict[str, Any]:
         ctx.require_operation("read")
         time_filters = _validated_time_filters(valid_as_of, known_as_of)
@@ -1223,6 +1234,26 @@ class HotMemRuntime:
             else None
         )
         with self._read_db() as db, Timer() as t:
+            if correction_view:
+                scope_filter = row_filter
+
+                def visible(row):
+                    return (scope_filter is None or scope_filter(row)) and (
+                        not ctx.policy_enforced
+                        or ctx.apply_disclosure_to_row(
+                            row, report=DisclosureReport(), operation="read"
+                        )
+                        is not None
+                    )
+
+                heads = db.current_claim_ids(
+                    identifier=identifier, known_as_of=known_as_of, visible=visible
+                )
+
+                def is_head(row):
+                    return row["id"] in heads
+
+                row_filter = is_head
             rows = db.list_by_identifier(
                 identifier,
                 order=order,
