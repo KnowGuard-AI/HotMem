@@ -65,7 +65,7 @@ export time (`created_at`) and `hotmem_version`, which are informational.
     `snapshot_id_algorithm: "hotmem-snapshot-id-v2"`.
   - Under v2 (`hotmem-snapshot-id-v2`), `snapshot_id` is the domain-separated
     `SHA-256` digest of the canonical semantic snapshot projection over all
-    27 `preserve` record columns from `MEMORY_FIELD_INVENTORY` (#99),
+    30 `preserve` record columns from `MEMORY_FIELD_INVENTORY` (#99, #142),
     canonical `file_backed_references` (including `attachment` bindings), and
     normalized namespace `scope` (`compute_semantic_snapshot_id`).
   - Two snapshots with the same `content_hash` values in different namespaces,
@@ -119,19 +119,25 @@ re-embedding.
 }
 ```
 
-### 30-column field disposition contract (#99)
+Timed records use `metadata["hotmem.temporal.v1"]`, an object containing
+`version: 1` and the asserted `valid_from`, `valid_until`, and `recorded_at`
+timestamps. Interchange v1 and legacy JSONL and JSONL.GZ use the same member.
+The Snapshot v2 format and record schema version stay the same. Time
+assertions participate in the portable state fingerprint.
+
+### 33-column field disposition contract (#99, #142)
 
 Every column of the SQLite `memories` table (`hotmem.db._MEMORY_COLUMNS`) is
 governed by `hotmem.interchange.MEMORY_FIELD_INVENTORY`:
 
-- **`preserve` (27 columns):** `id`, `identifier`, `fact_text`, `source`,
+- **`preserve` (30 columns):** `id`, `identifier`, `fact_text`, `source`,
   `importance`, `metadata_json` (`metadata`), `content_hash`, `ttl_seconds`,
   `created_at`, `namespace`, `tier`, `memory_type`, `source_uri`,
   `source_format`, `source_checksum`, `byte_offset`, `byte_length`,
   `updated_at`, `snapshot_id`, `promotion_state`, `promotion_candidate`,
   `parent_memory`, `related_memories`, `tags`, `schema_version`
-  (`record_schema_version`), `fact_summary`, and `provenance_json`
-  (`provenance`).
+  (`record_schema_version`), `fact_summary`, `provenance_json`
+  (`provenance`), `valid_from`, `valid_until`, and `recorded_at`.
 - **`regenerate` (3 columns):** `embedding`, `embedding_dim`,
   `embedding_model`. Compatible stored vectors (matching `(embedding_model,
   embedding_dim)` and finite unit-norm float32 payload) are reused without
@@ -280,7 +286,7 @@ identity** (`(namespace, content_hash)`, #100), **delta CAS fingerprinting**
 
 1. **Per-record semantic projection (`semantic_record_projection` /
    `semantic_record_digest`)**:
-   - Includes all 27 `preserve` columns from `MEMORY_FIELD_INVENTORY` (#99):
+   - Includes the `preserve` columns from `MEMORY_FIELD_INVENTORY` (#99, #142):
      `id`, `identifier`, `fact_text`, `fact_summary`, `memory_type`,
      `content_hash`, `namespace`, `source`, `importance`, `metadata`,
      `provenance`, `tags`, `ttl_seconds`, `created_at`, `updated_at`, `tier`,
@@ -288,6 +294,8 @@ identity** (`(namespace, content_hash)`, #100), **delta CAS fingerprinting**
      `related_memories`, `source_uri`, `source_format`, `source_checksum`,
      `byte_offset`, `byte_length`, `snapshot_id` (row origin-snapshot column),
      and resolved row `schema_version` (`record_schema_version` when present).
+     `valid_from`, `valid_until`, and `recorded_at` participate via the reserved
+     member in `metadata`.
    - Excludes the 3 `regenerate` columns (`embedding`, `embedding_dim`,
      `embedding_model`) and store-local tables.
    - Normalizes all string scalars and JSON object keys to Unicode NFC,

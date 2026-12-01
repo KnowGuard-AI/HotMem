@@ -6,6 +6,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **Temporal memory retrieval (#142):** Assert when a fact applies and when it
+  was recorded. Exact recall and search accept either or both time selectors.
+  Snapshots, interchange, legacy swap files, and event replay preserve the
+  assertions. See the [temporal API contract](docs/api.md#temporal-retrieval-142).
+
 ## [0.2.7] - 2026-11-04
 
 ### Added

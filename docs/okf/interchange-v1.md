@@ -43,7 +43,8 @@ One JSON object per line. Fields are **required**, **conditionally required**,
   `SHA-256("hotmem-file-ref-v1:<identifier>:<normalized_source_uri>:<byte_offset>:<byte_length>")`.
   `content_hash` is one half of logical identity; the other half is
   `namespace` (section 3.1). Hydration keeps the first record it sees for a given
-  `(namespace, content_hash)` and reports later records as duplicates.
+  `(namespace, content_hash)` and reports later records as duplicates. An
+  explicit temporal assertion that conflicts with the first record fails hydration.
 - `memory_type`: `"fact"` (inline content) or `"file"` (byte-range reference).
   Readers treat any value other than `"file"` as inline.
 - `source_checksum`: optional **byte-integrity evidence** for the referenced
@@ -53,7 +54,14 @@ One JSON object per line. Fields are **required**, **conditionally required**,
   a reference is carried.
 - `embedding` / `embedding_dim` / `embedding_model`: base64 float32 blob plus
   its model and dimension — see §5.
-- `metadata`: free-form JSON object preserved verbatim on round-trip.
+- `metadata`: free-form JSON object preserved on round-trip.
+  Timed records use the reserved member `metadata["hotmem.temporal.v1"]`
+  with `version: 1` and the asserted `valid_from`, `valid_until`, and
+  `recorded_at` fields. The timestamps are canonical UTC text. Unknown
+  fields are omitted from this member, and untimed records omit the member.
+  Current readers restore these values to typed record fields. Older readers
+  preserve the member as ordinary metadata so it can survive re-export.
+  See [temporal retrieval](../api.md#temporal-retrieval-142) for semantics.
 - `provenance`: JSON object of source-originating provenance (for example OKF
   `generated`, `verified`, `sources`, `usage_window`).
 - `namespace`, `tier`, `tags`, `source`, `importance`, `ttl_seconds`,
@@ -66,14 +74,14 @@ One JSON object per line. Fields are **required**, **conditionally required**,
   row version (#99) without changing this contract's `schema_version`.
   Readers that do not understand it keep it as a forward-compatible field.
 
-### 1.1a Complete 30-column `memories` field disposition (#99)
+### 1.1a Complete 33-column `memories` field disposition (#99, #142)
 
 `hotmem.interchange.MEMORY_FIELD_INVENTORY` classifies every column in
 `hotmem.db._MEMORY_COLUMNS`:
 
 | Disposition | Columns | Contract |
 | --- | --- | --- |
-| `preserve` | `id`, `identifier`, `fact_text`, `source`, `importance`, `metadata_json`, `content_hash`, `ttl_seconds`, `created_at`, `namespace`, `tier`, `memory_type`, `source_uri`, `source_format`, `source_checksum`, `byte_offset`, `byte_length`, `updated_at`, `snapshot_id`, `promotion_state`, `promotion_candidate`, `parent_memory`, `related_memories`, `tags`, `schema_version`, `fact_summary`, `provenance_json` | Exported and restored without silent reset across clean runtimes. |
+| `preserve` | `id`, `identifier`, `fact_text`, `source`, `importance`, `metadata_json`, `content_hash`, `ttl_seconds`, `created_at`, `namespace`, `tier`, `memory_type`, `source_uri`, `source_format`, `source_checksum`, `byte_offset`, `byte_length`, `updated_at`, `snapshot_id`, `promotion_state`, `promotion_candidate`, `parent_memory`, `related_memories`, `tags`, `schema_version`, `fact_summary`, `provenance_json`, `valid_from`, `valid_until`, `recorded_at` | Exported and restored without silent reset across clean runtimes. |
 | `regenerate` | `embedding`, `embedding_dim`, `embedding_model` | Reused when compatible with the active `EmbeddingDescriptor` (#78); rebuilt from `fact_text`/`fact_summary` otherwise. |
 | `exclude` | *(none on `memories`; store-local tables `store_meta`, `events`, `operation_ledger`, `sync_checkpoints`, `handoff_ledger`, `bundle_index` are outside `memories.jsonl`)* | Instance-local operational state is never mixed into portable memory records. |
 
@@ -347,7 +355,8 @@ event log (`occurred_at`) and attachment portability stays with Snapshot v2.
 
 - Canonical record bytes carry only **source-originating** time: `created_at`
   and any source provenance (OKF `generated.at`, `verified[].at`,
-  `sources[].last_modified`, `usage_window`).
+  `sources[].last_modified`, `usage_window`), along with any explicit
+  business-valid and recorded-time assertions.
 - **Runtime timestamps** (when an export or import happened) are transfer
   provenance: they live in the append-only event log (`occurred_at`) and
   manifest informational fields — never inside canonical record bytes.
