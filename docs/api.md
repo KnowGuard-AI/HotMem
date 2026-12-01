@@ -129,10 +129,62 @@ That insertion tie-breaker is not a portable sequence. `order` is `asc` or
 values return `400`, not a clamped success. A caller must not treat visible rows
 as complete when `disclosure.omitted_count > 0` or when the limit is reached.
 
-The same exact-identifier operation is available to MCP hosts as
-`list_memories(identifier, order?, limit?)` in embedded and daemon-relay modes.
+MCP hosts can use `list_memories` in embedded and daemon-relay modes.
 MCP preserves the relay disclosure envelope and applies the configured embedded
 namespace. All normal caller namespace/share and disclosure checks apply.
+
+### Temporal retrieval (#142)
+
+On `POST /v1/add`, inline and file-backed records accept three optional fields.
+Use `valid_from` for the first instant the fact applies to the subject and
+`valid_until` for the first instant it no longer applies. A start without an
+end gives an open-ended interval. An explicit end requires an earlier start.
+Use `recorded_at` for when the producer asserts the information was recorded.
+It has meaning independently of the validity interval.
+
+Use RFC 3339 timestamps with `Z` or a known numerical offset and at most
+six fractional digits. HotMem stores and returns normalized UTC timestamps
+with six fractional digits, for example `2026-03-15T00:00:00.000000Z`.
+Unspecified fields are omitted on read. HotMem does not infer them from
+`created_at`, `updated_at`, or event timestamps.
+
+Search accepts either or both selectors. `valid_as_of` matches
+`valid_from <= valid_as_of` and an absent `valid_until` or
+`valid_as_of < valid_until`. `known_as_of` matches
+`recorded_at <= known_as_of`. Each selector excludes records with unknown time
+in its own dimension. Supplying both requires both conditions to match.
+Current visibility, TTL, and authorization still apply. The selectors cannot
+recover deleted records or reconstruct past record versions.
+
+```http
+POST /v1/search
+Content-Type: application/json
+
+{
+  "query": "contract",
+  "top_k": 5,
+  "valid_as_of": "2026-03-15T00:00:00Z",
+  "known_as_of": "2026-04-01T00:00:00Z"
+}
+```
+
+For exact recall, pass the same parameters in the query string of
+`GET /v1/memories`. With a selector, results order by `created_at` and then
+memory ID, both in the requested direction. A timestamp offset containing
+`+` must be URL-encoded. Temporal search ranks eligible rows using exact
+search, including when a vector index is configured. The default scorer
+breaks equal final scores by descending cosine score, then ascending memory ID.
+
+The Python clients accept the same field names as keyword arguments. The
+TypeScript client accepts them in the request object. Embedded and relay MCP
+expose the optional fields on `add_memory`, `search_memories`, and
+`list_memories`. See [CLI examples](cli.md#temporal-add-and-search) and the
+[portable record representation](snapshot-v2.md#memoriesjsonl).
+
+HTTP returns `400` for an invalid timestamp value or interval. An explicit
+temporal assertion that differs from one already stored for the same record
+identity returns `409 temporal_conflict`. Writes without temporal assertions
+deduplicate as before.
 
 ## 6. Hydrate
 

@@ -16,6 +16,9 @@ export interface AddOptions {
   importance?: number;
   metadata?: Record<string, unknown>;
   ttlSeconds?: number;
+  validFrom?: string;
+  validUntil?: string;
+  recordedAt?: string;
   tags?: string[];
   harnessId?: string;
   sessionId?: string;
@@ -31,6 +34,9 @@ export interface AddRequest {
   importance: number;
   metadata: Record<string, unknown>;
   ttl_seconds?: number;
+  valid_from?: string;
+  valid_until?: string;
+  recorded_at?: string;
   tags?: string[];
   harness_id?: string;
   session_id?: string;
@@ -46,12 +52,16 @@ export interface AddResponse {
 export interface SearchOptions {
   topK?: number;
   maxChars?: number;
+  validAsOf?: string;
+  knownAsOf?: string;
 }
 
 export interface SearchRequest {
   query: string;
   top_k: number;
   max_chars?: number;
+  valid_as_of?: string;
+  known_as_of?: string;
 }
 
 /** A ranked, LLM-ready message object returned by search. */
@@ -62,6 +72,9 @@ export interface Memory {
   identifier: string;
   score: number;
   created_at?: string;
+  valid_from?: string;
+  valid_until?: string;
+  recorded_at?: string;
   tags?: string[];
   provenance?: Record<string, unknown>;
 }

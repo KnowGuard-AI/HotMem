@@ -69,6 +69,24 @@ describe("HotMemClient", () => {
     expect(body.ttl_seconds).toBe(3600);
   });
 
+  it("sends temporal assertions and the two independent search cutoffs", async () => {
+    const calls = mockFetch(({ url }) => ({
+      status: 200,
+      body: url.endsWith("/add") ? { memory_id: "m1" } : { memories: [] },
+    }));
+    const c = new HotMemClient();
+    const start = "2026-01-01T00:00:00Z";
+    const end = "2026-04-01T00:00:00Z";
+    await c.add("v", "f", { validFrom: start, validUntil: end, recordedAt: start });
+    await c.search("f", { validAsOf: start, knownAsOf: end });
+    expect(JSON.parse(calls[0].init.body as string)).toMatchObject({
+      valid_from: start, valid_until: end, recorded_at: start,
+    });
+    expect(JSON.parse(calls[1].init.body as string)).toMatchObject({
+      valid_as_of: start, known_as_of: end,
+    });
+  });
+
   it("search() returns ranked memories", async () => {
     mockFetch(() => ({
       status: 200,

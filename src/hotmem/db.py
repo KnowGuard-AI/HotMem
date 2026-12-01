@@ -33,6 +33,16 @@ from typing import Any
 
 from hotmem.embed import EMBEDDING_DIM, EMBEDDING_MODEL, cosine
 from hotmem.interchange.canonical import compute_file_reference_hash, normalize_source_uri
+from hotmem.temporal import (
+    TIME_FIELDS,
+    TemporalConflictError,
+    assert_user_metadata,
+    normalize_temporal,
+    normalize_timestamp,
+    require_same_temporal,
+    temporal_values,
+    unpack_portable_times,
+)
 from hotmem.trace import get_tracer
 
 _trace = get_tracer("db")
@@ -75,6 +85,7 @@ _MEMORY_COLUMNS: tuple[str, ...] = (
     "schema_version",
     "fact_summary",
     "provenance_json",
+    *TIME_FIELDS,
 )
 
 
@@ -161,7 +172,10 @@ CREATE TABLE IF NOT EXISTS memories (
     tags            TEXT DEFAULT '[]',
     schema_version  INTEGER DEFAULT 1,
     fact_summary    TEXT,
-    provenance_json TEXT
+    provenance_json TEXT,
+    valid_from      TEXT,
+    valid_until     TEXT,
+    recorded_at     TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_memories_identifier ON memories(identifier);
 CREATE INDEX IF NOT EXISTS idx_memories_identifier_created ON memories(identifier, created_at);
@@ -300,6 +314,9 @@ class MemoryRecord:
     schema_version: int = 1
     fact_summary: str | None = None
     provenance_json: str | None = None
+    valid_from: str | None = None
+    valid_until: str | None = None
+    recorded_at: str | None = None
 
 
 def _cosine_similarity(blob_a: bytes | None, blob_b: bytes | None) -> float | None:
@@ -336,6 +353,7 @@ class MemoryDB:
     def __init__(self, db_path: str | Path, *, read_only: bool = False) -> None:
         self.db_path = str(db_path)
         self._read_only = read_only
+        self._temporal_columns = TIME_FIELDS
         if read_only:
             # `query_only` prevents SQL writes through this connection, while
             # SQLite's URI mode also prevents accidentally creating or
@@ -348,6 +366,8 @@ class MemoryDB:
         self._conn.create_function("cosine_sim", 2, _cosine_similarity)
         if read_only:
             self._conn.execute("PRAGMA query_only=ON")
+            columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(memories)")}
+            self._temporal_columns = tuple(name for name in TIME_FIELDS if name in columns)
             return
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
@@ -573,7 +593,53 @@ class MemoryDB:
                 "replay tombstones/watermarks available; user_version=7",
             )
 
+        # Older stores have no temporal assertions. Adding nullable columns
+        # makes their absence explicit without backfilling dates or rewriting rows.
+        if any(not _has_column(self._conn, "memories", name) for name in TIME_FIELDS):
+            with self._conn:
+                self._conn.execute("BEGIN IMMEDIATE")
+                for name in TIME_FIELDS:
+                    if not _has_column(self._conn, "memories", name):
+                        self._conn.execute(f"ALTER TABLE memories ADD COLUMN {name} TEXT")
+
         self._ensure_mount_identity()
+
+    def _temporal_select(self, alias: str = "") -> str:
+        return "".join(
+            f", {alias}{name}" if name in self._temporal_columns else f", NULL AS {name}"
+            for name in TIME_FIELDS
+        )
+
+    @staticmethod
+    def _omit_unknown_times(row: dict[str, Any]) -> None:
+        for name in TIME_FIELDS:
+            if row.get(name) is None:
+                row.pop(name, None)
+
+    def _memory_select(self) -> str:
+        return ", ".join(_MEMORY_COLUMNS[: -len(TIME_FIELDS)]) + self._temporal_select()
+
+    def _temporal_where(
+        self, valid_as_of: str | None, known_as_of: str | None, alias: str = ""
+    ) -> tuple[str, tuple[str, ...]]:
+        valid = normalize_timestamp(valid_as_of, "valid_as_of")
+        known = normalize_timestamp(known_as_of, "known_as_of")
+        clauses: list[str] = []
+        params: list[str] = []
+        if valid is not None:
+            if "valid_from" not in self._temporal_columns:
+                return " AND 0", ()
+            clauses.append(f"{alias}valid_from <= ?")
+            params.append(valid)
+            if "valid_until" in self._temporal_columns:
+                clauses.append(f"({alias}valid_until IS NULL OR {alias}valid_until > ?)")
+                params.append(valid)
+        if known is not None:
+            if "recorded_at" not in self._temporal_columns:
+                return " AND 0", ()
+            clauses.append(f"{alias}recorded_at <= ?")
+            params.append(known)
+        return "".join(f" AND {clause}" for clause in clauses), tuple(params)
 
     def _mount_manifest_file(self) -> Path | None:
         """Return the sibling mount manifest path when this DB lives in a mount."""
@@ -706,6 +772,9 @@ class MemoryDB:
         schema_version: int = 1,
         fact_summary: str | None = None,
         provenance_json: str | None = None,
+        valid_from: str | None = None,
+        valid_until: str | None = None,
+        recorded_at: str | None = None,
         _commit: bool = True,
     ) -> None:
         """Insert a memory row.
@@ -745,10 +814,30 @@ class MemoryDB:
             "fact_summary": fact_summary,
             "provenance_json": provenance_json,
         }
-        self._conn.execute(
-            _INSERT_OR_REPLACE_SQL,
-            tuple(values[c] for c in _MEMORY_COLUMNS),
+        times = normalize_temporal(valid_from, valid_until, recorded_at)
+        if times:
+            assert_user_metadata(json.loads(metadata_json or "{}"))
+        values.update(times)
+        cursor = self._conn.execute(
+            _INSERT_OR_IGNORE_SQL if times else _INSERT_OR_REPLACE_SQL,
+            tuple(values.get(c) for c in _MEMORY_COLUMNS),
         )
+        if times and cursor.rowcount == 0:
+            try:
+                existing = self.get_memory(id) or self.find_by_namespace_and_hash(
+                    namespace, content_hash
+                )
+                if existing is None or (
+                    existing["identifier"],
+                    existing["namespace"],
+                    existing["content_hash"],
+                ) != (identifier, namespace, content_hash):
+                    raise TemporalConflictError("existing record has a different identity")
+                require_same_temporal(existing, times)
+            except TemporalConflictError:
+                if _commit:
+                    self._conn.rollback()
+                raise
         if _commit:
             self._conn.commit()
         _trace.debug("insert", f"stored memory {id[:8]}…", detail={"identifier": identifier})
@@ -784,6 +873,9 @@ class MemoryDB:
         tags: str = "[]",
         schema_version: int = 1,
         provenance_json: str | None = None,
+        valid_from: str | None = None,
+        valid_until: str | None = None,
+        recorded_at: str | None = None,
         _commit: bool = True,
     ) -> None:
         """Insert a file-backed memory row (zero bytes copied).
@@ -822,6 +914,9 @@ class MemoryDB:
             tags=tags,
             schema_version=schema_version,
             provenance_json=provenance_json,
+            valid_from=valid_from,
+            valid_until=valid_until,
+            recorded_at=recorded_at,
             _commit=_commit,
         )
         _trace.debug(
@@ -832,7 +927,7 @@ class MemoryDB:
 
     def get_memory(self, id: str) -> dict[str, Any] | None:
         """Return one memory row as a dict (metadata only; no file I/O)."""
-        cols = ", ".join(_MEMORY_COLUMNS)
+        cols = self._memory_select()
         row = self._conn.execute(
             f"SELECT {cols} FROM memories WHERE id = ?",
             (id,),
@@ -844,7 +939,7 @@ class MemoryDB:
         wanted = [str(i) for i in dict.fromkeys(memory_ids) if i]
         if not wanted:
             return {}
-        cols = ", ".join(_MEMORY_COLUMNS)
+        cols = self._memory_select()
         found: dict[str, dict[str, Any]] = {}
         for start in range(0, len(wanted), 900):
             chunk = wanted[start : start + 900]
@@ -863,7 +958,7 @@ class MemoryDB:
         wanted = list(dict.fromkeys((str(ns or ""), str(h or "")) for ns, h in pairs if h))
         if not wanted:
             return []
-        cols = ", ".join(_MEMORY_COLUMNS)
+        cols = self._memory_select()
         found: list[dict[str, Any]] = []
         for start in range(0, len(wanted), 400):
             chunk = wanted[start : start + 400]
@@ -931,7 +1026,7 @@ class MemoryDB:
             clauses.append("promotion_state = ?")
             params.append(state)
         where = " WHERE " + " AND ".join(clauses)
-        cols = ", ".join(_MEMORY_COLUMNS)
+        cols = self._memory_select()
         rows = self._conn.execute(
             f"SELECT {cols} FROM memories{where} ORDER BY created_at",
             params,
@@ -951,7 +1046,7 @@ class MemoryDB:
             clauses.append("namespace = ?")
             params.append(namespace)
         where = " WHERE " + " AND ".join(clauses)
-        cols = ", ".join(_MEMORY_COLUMNS)
+        cols = self._memory_select()
         rows = self._conn.execute(
             f"SELECT {cols} FROM memories{where} ORDER BY created_at",
             params,
@@ -965,7 +1060,7 @@ class MemoryDB:
         ``get_memory()``. Used for provenance queries and batch hydration
         without touching any backing file.
         """
-        cols = ", ".join(_MEMORY_COLUMNS)
+        cols = self._memory_select()
         rows = self._conn.execute(
             f"SELECT {cols} FROM memories WHERE memory_type = 'file'"
         ).fetchall()
@@ -1293,9 +1388,9 @@ class MemoryDB:
         if not content_hash:
             return None
         row = self._conn.execute(
-            """SELECT id, identifier, namespace, content_hash, memory_type,
-                      fact_text, fact_summary, source, importance, metadata_json,
-                      provenance_json, created_at
+            f"""SELECT id, identifier, namespace, content_hash, memory_type,
+                       fact_text, fact_summary, source, importance, metadata_json,
+                       provenance_json, created_at{self._temporal_select()}
                FROM memories
                WHERE namespace = ? AND content_hash = ?
                LIMIT 1""",
@@ -1328,9 +1423,10 @@ class MemoryDB:
         if not target_norms:
             return None
         rows = self._conn.execute(
-            """SELECT id, identifier, namespace, content_hash, memory_type,
-                      fact_text, fact_summary, source, importance, metadata_json,
-                      provenance_json, created_at, source_uri, byte_offset, byte_length
+            f"""SELECT id, identifier, namespace, content_hash, memory_type,
+                       fact_text, fact_summary, source, importance, metadata_json,
+                       provenance_json, created_at, source_uri, byte_offset, byte_length
+                       {self._temporal_select()}
                FROM memories
                WHERE identifier = ? AND namespace = ? AND memory_type = 'file'
                  AND byte_offset = ? AND byte_length = ? AND content_hash != ''
@@ -1390,6 +1486,46 @@ class MemoryDB:
             )
         return (ns, ch)
 
+    def _check_imported_temporal_duplicate(self, record: dict[str, Any] | MemoryRecord) -> None:
+        if isinstance(record, MemoryRecord):
+            if all(getattr(record, name) is None for name in TIME_FIELDS):
+                return
+            record = {
+                name: getattr(record, name)
+                for name in (
+                    "id",
+                    "namespace",
+                    "content_hash",
+                    "memory_type",
+                    "identifier",
+                    "source_uri",
+                    "byte_offset",
+                    "byte_length",
+                    *TIME_FIELDS,
+                )
+            }
+        times = temporal_values(record)
+        if not times and isinstance(record.get("metadata"), dict):
+            _, times = unpack_portable_times(record["metadata"])
+        if not times:
+            return
+
+        existing = self.get_memory(str(record.get("id") or ""))
+        if existing is None:
+            ns = str(record.get("namespace") or "")
+            content_hash = str(record.get("content_hash") or "")
+            existing = self.find_by_namespace_and_hash(ns, content_hash)
+            if existing is None and content_hash and record.get("memory_type") == "file":
+                existing = self.find_file_record_by_reference(
+                    ns,
+                    str(record.get("identifier") or ""),
+                    str(record.get("source_uri") or ""),
+                    int(record.get("byte_offset") or 0),
+                    int(record.get("byte_length") or 0),
+                )
+        if existing is not None:
+            require_same_temporal(existing, times)
+
     def batch_existing_record_identities(
         self, records: list[dict[str, Any]] | list[MemoryRecord]
     ) -> set[tuple[str, str]]:
@@ -1401,6 +1537,8 @@ class MemoryDB:
         """
         if not records:
             return set()
+        for record in records:
+            self._check_imported_temporal_duplicate(record)
         hash_pairs: list[tuple[str, str]] = []
         file_candidates: list[tuple[str, str, tuple[str, str]]] = []
         for r in records:
@@ -1815,7 +1953,24 @@ class MemoryDB:
         transaction (e.g. the all-or-nothing package restore, #69) and commit
         or roll back explicitly.
         """
-        rows = [tuple(getattr(record, c) for c in _MEMORY_COLUMNS) for record in records]
+        rows = []
+        for record in records:
+            # Raw SQLite imports and event replay also enter here.
+            if (
+                record.valid_from is None
+                and record.valid_until is None
+                and record.recorded_at is None
+            ):
+                rows.append(tuple(getattr(record, c) for c in _MEMORY_COLUMNS))
+                continue
+            times = normalize_temporal(record.valid_from, record.valid_until, record.recorded_at)
+            self._check_imported_temporal_duplicate({**vars(record), **times})
+            rows.append(
+                tuple(
+                    times.get(c) if c in TIME_FIELDS else getattr(record, c)
+                    for c in _MEMORY_COLUMNS
+                )
+            )
         if not rows:
             return 0
 
@@ -1829,8 +1984,17 @@ class MemoryDB:
     def replace_memory_record(self, record: MemoryRecord, *, _commit: bool = True) -> bool:
         """Replace an existing memory row's portable columns in place (#98)."""
         update_cols = [c for c in _MEMORY_COLUMNS if c != "id"]
-        set_clause = ", ".join(f"{col} = ?" for col in update_cols)
-        params = [getattr(record, col) for col in update_cols]
+        times = normalize_temporal(record.valid_from, record.valid_until, record.recorded_at)
+        if times:
+            self._check_imported_temporal_duplicate({**vars(record), **times})
+        # A legacy update has no temporal assertion. Keep the existing clocks.
+        set_clause = ", ".join(
+            f"{col} = COALESCE(?, {col})" if col in TIME_FIELDS else f"{col} = ?"
+            for col in update_cols
+        )
+        params = [
+            times.get(col) if col in TIME_FIELDS else getattr(record, col) for col in update_cols
+        ]
         params.append(record.id)
         cursor = self._conn.execute(
             f"UPDATE memories SET {set_clause} WHERE id = ?",
@@ -2144,6 +2308,8 @@ class MemoryDB:
         *,
         include_archived: bool = False,
         embedding_model: str | None = None,
+        valid_as_of: str | None = None,
+        known_as_of: str | None = None,
     ) -> list[dict[str, Any]]:
         """Return all memories with their cosine similarity to the query embedding.
 
@@ -2157,24 +2323,33 @@ class MemoryDB:
         """
         archived_clause = "" if include_archived else " AND promotion_state != 'ARCHIVED'"
         cosine_expr, cosine_params = _cosine_guard(embedding_model)
+        temporal_sql, temporal_params = self._temporal_where(valid_as_of, known_as_of)
         rows = self._conn.execute(
             f"""SELECT id, identifier, fact_text, fact_summary, importance,
                        metadata_json, source, created_at, namespace, provenance_json,
-                       tags, {cosine_expr} AS cosine_score
+                       tags{self._temporal_select()}, {cosine_expr} AS cosine_score
                 FROM memories
-                WHERE {_ttl_live()}{archived_clause}
+                WHERE {_ttl_live()}{archived_clause}{temporal_sql}
                 ORDER BY cosine_score DESC, id ASC""",
             # Bind in statement-text order: the cosine ?s precede the WHERE ?s.
-            (*cosine_params, query_embedding),
+            (*cosine_params, query_embedding, *temporal_params),
         ).fetchall()
         return [dict(r) for r in rows]
 
-    def fts_search(self, query: str, *, include_archived: bool = False) -> list[dict[str, Any]]:
+    def fts_search(
+        self,
+        query: str,
+        *,
+        include_archived: bool = False,
+        valid_as_of: str | None = None,
+        known_as_of: str | None = None,
+    ) -> list[dict[str, Any]]:
         """Return full-text matches with raw BM25 scores.
 
         Archived memories are excluded by default; pass ``include_archived=True``
         for audit/full profiles.
         """
+        temporal_sql, temporal_params = self._temporal_where(valid_as_of, known_as_of, "m.")
         fts_query = _fts_query(query)
         if not fts_query:
             return []
@@ -2187,9 +2362,9 @@ class MemoryDB:
                 FROM memories_fts
                 JOIN memories AS m ON m.rowid = memories_fts.rowid
                 WHERE memories_fts MATCH ?
-                  AND {_ttl_live("m.")}{archived_clause}
+                  AND {_ttl_live("m.")}{archived_clause}{temporal_sql}
                 ORDER BY bm25_score ASC""",
-            (fts_query,),
+            (fts_query, *temporal_params),
         ).fetchall()
         return [dict(r) for r in rows]
 
@@ -2462,7 +2637,7 @@ class MemoryDB:
             rows = self._conn.execute(
                 f"""SELECT id, identifier, fact_text, fact_summary, importance,
                            metadata_json, source, created_at, namespace, provenance_json,
-                           tags, {cosine_expr} AS cosine_score
+                           tags{self._temporal_select()}, {cosine_expr} AS cosine_score
                     FROM memories
                     WHERE id IN ({placeholders})
                       AND {_ttl_live()}{archived_clause}""",
@@ -2495,7 +2670,7 @@ class MemoryDB:
             "importance, metadata_json, content_hash, ttl_seconds, created_at"
         )
         tail = ", embedding" if include_embedding else ""
-        query = f"SELECT {base}, {v2_cols}{tail} FROM memories"
+        query = f"SELECT {base}, {v2_cols}{self._temporal_select()}{tail} FROM memories"
         rows = self._conn.execute(query).fetchall()
         return [dict(r) for r in rows]
 
@@ -2517,7 +2692,7 @@ class MemoryDB:
             "importance, metadata_json, content_hash, ttl_seconds, created_at"
         )
         tail = ", embedding" if include_embedding else ""
-        query = f"SELECT {base}, {v2_cols}{tail} FROM memories ORDER BY id"
+        query = f"SELECT {base}, {v2_cols}{self._temporal_select()}{tail} FROM memories ORDER BY id"
         cursor = self._conn.execute(query)
         while rows := cursor.fetchmany(batch):
             yield from (dict(r) for r in rows)
@@ -2647,6 +2822,8 @@ class MemoryDB:
         *,
         order: str = "asc",
         limit: int = 100,
+        valid_as_of: str | None = None,
+        known_as_of: str | None = None,
         row_filter: Any | None = None,
         row_transform: Any | None = None,
     ) -> list[dict[str, Any]]:
@@ -2655,20 +2832,23 @@ class MemoryDB:
         Excludes TTL-expired memories, consistent with search.
         """
         direction = "ASC" if order.lower() == "asc" else "DESC"
+        temporal_sql, temporal_params = self._temporal_where(valid_as_of, known_as_of)
+        tie_break = "id" if temporal_sql else "rowid"
         if row_filter is None and row_transform is None:
             rows = self._conn.execute(
                 f"""SELECT id, identifier, fact_text, importance, metadata_json, source,
-                           created_at, tags, provenance_json
+                           created_at, tags, provenance_json{self._temporal_select()}
                     FROM memories
                     WHERE identifier = ?
-                      AND {_ttl_live()}
-                    ORDER BY created_at {direction}, rowid {direction}
+                      AND {_ttl_live()}{temporal_sql}
+                    ORDER BY created_at {direction}, {tie_break} {direction}
                     LIMIT ?""",
-                (identifier, limit),
+                (identifier, *temporal_params, limit),
             ).fetchall()
             out_rows: list[dict[str, Any]] = []
             for r in rows:
                 d = dict(r)
+                self._omit_unknown_times(d)
                 raw_tags = d.pop("tags", None)
                 raw_prov = d.pop("provenance_json", None)
                 parsed_tags: list[str] = []
@@ -2696,12 +2876,12 @@ class MemoryDB:
 
         rows = self._conn.execute(
             f"""SELECT id, identifier, fact_text, importance, metadata_json, source,
-                       created_at, namespace, tags, provenance_json
+                       created_at, namespace, tags, provenance_json{self._temporal_select()}
                 FROM memories
                 WHERE identifier = ?
-                  AND {_ttl_live()}
-                ORDER BY created_at {direction}, rowid {direction}""",
-            (identifier,),
+                  AND {_ttl_live()}{temporal_sql}
+                ORDER BY created_at {direction}, {tie_break} {direction}""",
+            (identifier, *temporal_params),
         ).fetchall()
         filtered: list[dict[str, Any]] = []
         for r in rows:
@@ -2713,6 +2893,7 @@ class MemoryDB:
                 if transformed is None:
                     continue
                 d = transformed
+            self._omit_unknown_times(d)
             d.pop("namespace", None)
             raw_tags = d.pop("tags", None)
             raw_prov = d.pop("provenance_json", None)

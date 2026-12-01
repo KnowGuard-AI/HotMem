@@ -1728,6 +1728,9 @@ def status(
     help="Explicit harness ID for write attribution (#111).",
 )
 @click.option("--idempotency-key", "idempotency_key", default=None, help="Operation retry key.")
+@click.option("--valid-from", help="Inclusive valid time start (RFC 3339).")
+@click.option("--valid-until", help="Exclusive valid time end (RFC 3339).")
+@click.option("--recorded-at", help="Recorded time of this assertion (RFC 3339).")
 @click.option("--json", "as_json", is_flag=True, help="Emit raw JSON.")
 @_daemon_client_options
 @_embedder_options
@@ -1740,6 +1743,9 @@ def add(
     ttl_seconds: int | None,
     tags: tuple[str, ...],
     metadata_raw: str | None,
+    valid_from: str | None,
+    valid_until: str | None,
+    recorded_at: str | None,
     daemon_harness_id: str | None,
     idempotency_key: str | None,
     as_json: bool,
@@ -1787,6 +1793,9 @@ def add(
                     metadata=meta_dict,
                     ttl_seconds=ttl_seconds,
                     tags=tag_list,
+                    valid_from=valid_from,
+                    valid_until=valid_until,
+                    recorded_at=recorded_at,
                     idempotency_key=idempotency_key,
                 )
         except Exception as err:
@@ -1828,6 +1837,9 @@ def add(
             metadata=meta_dict,
             ttl_seconds=ttl_seconds,
             tags=tag_list,
+            valid_from=valid_from,
+            valid_until=valid_until,
+            recorded_at=recorded_at,
         )
     except PolicyError as err:
         raise click.ClickException(f"{err.error}: {err.message}") from err
@@ -1848,6 +1860,8 @@ def add(
 @click.option("--db", "db_path", default=None, type=click.Path(), help="Database file path.")
 @click.option("--url", default=None, help="Running server URL (e.g. http://127.0.0.1:8711).")
 @click.option("--top-k", "top_k", default=5, type=int, help="Maximum results.")
+@click.option("--valid-as-of", help="Require validity at this instant (RFC 3339).")
+@click.option("--known-as-of", help="Require recording by this instant (RFC 3339).")
 @click.option(
     "--min-score",
     type=click.FloatRange(0.0, 1.0),
@@ -1868,6 +1882,8 @@ def search(
     url: str | None,
     top_k: int,
     min_score: float | None,
+    valid_as_of: str | None,
+    known_as_of: str | None,
     as_json: bool,
     daemon_token: str | None,
     daemon_session_id: str | None,
@@ -1889,6 +1905,8 @@ def search(
         url=url,
         top_k=top_k,
         min_score=min_score,
+        valid_as_of=valid_as_of,
+        known_as_of=known_as_of,
         embedder_spec=embedder_spec,
         embedder_model_path=embedder_model_path,
         token=daemon_token,
@@ -1916,6 +1934,8 @@ def _run_search(
     source: str | None = None,
     namespace: str | None = None,
     min_score: float | None = None,
+    valid_as_of: str | None = None,
+    known_as_of: str | None = None,
     expected_store_id: str | None = None,
     embedder_spec: str | None = None,
     embedder_model_path: str | None = None,
@@ -1928,6 +1948,12 @@ def _run_search(
             "--embedder applies to --db searches; with --url the daemon's embedder is used"
         )
 
+    time_filters = {
+        name: value
+        for name, value in (("valid_as_of", valid_as_of), ("known_as_of", known_as_of))
+        if value is not None
+    }
+
     if url is not None:
         try:
             client = _make_daemon_client(
@@ -1938,7 +1964,13 @@ def _run_search(
                 namespace=namespace,
                 expected_store_id=expected_store_id,
             )
-            return client.search(query, top_k=top_k, namespace=namespace, min_score=min_score)
+            return client.search(
+                query,
+                top_k=top_k,
+                namespace=namespace,
+                min_score=min_score,
+                **time_filters,
+            )
         except Exception as err:
             _raise_cli_http_error(err)
 
@@ -1958,7 +1990,10 @@ def _run_search(
             embedder=embedder,
             namespace=namespace,
             min_score=min_score,
+            **time_filters,
         )
+    except ValueError as err:
+        raise click.ClickException(str(err)) from err
     finally:
         db.close()
 

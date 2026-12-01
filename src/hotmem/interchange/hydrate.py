@@ -51,6 +51,7 @@ from hotmem.interchange.package import (
 from hotmem.interchange.paths import confined_relpath
 from hotmem.interchange.record import normalize_record, validate_record
 from hotmem.swap import HYDRATE_BATCH, HydrateResult, record_to_memory_record
+from hotmem.temporal import require_same_temporal, unpack_portable_times
 from hotmem.trace import Timer, get_tracer
 
 _trace = get_tracer("interchange.hydrate")
@@ -465,7 +466,7 @@ def hydrate_package(
         }
         pending: list[dict] = []
         intra_batch_dups: list[dict] = []
-        batch_seen: set[tuple[str, str]] = set()
+        batch_seen: dict[tuple[str, str], dict[str, str]] = {}
 
         package_ids, referenced_ids, has_annotations = _scan_annotation_context(verified.stream())
         known_ids: set[str] | None = None
@@ -551,6 +552,8 @@ def hydrate_package(
                     continue
                 dedup_key = db.record_identity_key(rec)
                 if dedup_key[1] and dedup_key in batch_seen:
+                    _, times = unpack_portable_times(rec["metadata"])
+                    require_same_temporal(batch_seen[dedup_key], times)
                     counters["skipped"] += 1
                     if isinstance(rec.get("metadata"), dict) and "annotations" in (
                         rec["metadata"] or {}
@@ -558,7 +561,7 @@ def hydrate_package(
                         intra_batch_dups.append(rec)
                     continue
                 if dedup_key[1]:
-                    batch_seen.add(dedup_key)
+                    batch_seen[dedup_key] = unpack_portable_times(rec["metadata"])[1]
                 pending.append(rec)
                 if len(pending) >= HYDRATE_BATCH:
                     flush()

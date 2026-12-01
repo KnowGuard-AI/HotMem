@@ -101,6 +101,9 @@ class HotMemClient:
         namespace: str | None = None,
         envelope_version: str | None = None,
         idempotency_key: str | None = None,
+        valid_from: str | None = None,
+        valid_until: str | None = None,
+        recorded_at: str | None = None,
     ) -> dict[str, Any]:
         """Add an inline fact to memory."""
         payload: dict[str, Any] = {
@@ -114,6 +117,12 @@ class HotMemClient:
             payload["ttl_seconds"] = ttl_seconds
         if tags is not None:
             payload["tags"] = tags
+        if valid_from is not None:
+            payload["valid_from"] = valid_from
+        if valid_until is not None:
+            payload["valid_until"] = valid_until
+        if recorded_at is not None:
+            payload["recorded_at"] = recorded_at
         extra_headers: dict[str, str] = {}
         if idempotency_key is not None:
             extra_headers["X-HotMem-Idempotency-Key"] = idempotency_key
@@ -156,6 +165,9 @@ class HotMemClient:
         namespace: str | None = None,
         envelope_version: str | None = None,
         idempotency_key: str | None = None,
+        valid_from: str | None = None,
+        valid_until: str | None = None,
+        recorded_at: str | None = None,
     ) -> dict[str, Any]:
         """Add a file-backed memory by reference (zero bytes copied)."""
         payload: dict[str, Any] = {
@@ -174,6 +186,12 @@ class HotMemClient:
             payload["summary"] = summary
         if tags is not None:
             payload["tags"] = tags
+        if valid_from is not None:
+            payload["valid_from"] = valid_from
+        if valid_until is not None:
+            payload["valid_until"] = valid_until
+        if recorded_at is not None:
+            payload["recorded_at"] = recorded_at
         extra_headers: dict[str, str] = {}
         if idempotency_key is not None:
             extra_headers["X-HotMem-Idempotency-Key"] = idempotency_key
@@ -205,6 +223,8 @@ class HotMemClient:
         *,
         namespace: str | None = None,
         min_score: float | None = None,
+        valid_as_of: str | None = None,
+        known_as_of: str | None = None,
     ) -> list[dict[str, Any]]:
         """Search memories and return LLM-ready message objects."""
         payload: dict[str, Any] = {"query": query, "top_k": top_k}
@@ -214,6 +234,10 @@ class HotMemClient:
             payload["namespace"] = namespace
         if min_score is not None:
             payload["min_score"] = min_score
+        if valid_as_of is not None:
+            payload["valid_as_of"] = valid_as_of
+        if known_as_of is not None:
+            payload["known_as_of"] = known_as_of
         resp = self._client.post("/v1/search", json=payload)
         resp.raise_for_status()
         return resp.json()["memories"]
@@ -236,11 +260,18 @@ class HotMemClient:
         *,
         order: str = "asc",
         limit: int = 100,
+        valid_as_of: str | None = None,
+        known_as_of: str | None = None,
     ) -> dict[str, Any]:
         """Return the complete exact-identifier envelope, including disclosure counts."""
+        params: dict[str, Any] = {"identifier": identifier, "order": order, "limit": limit}
+        if valid_as_of is not None:
+            params["valid_as_of"] = valid_as_of
+        if known_as_of is not None:
+            params["known_as_of"] = known_as_of
         resp = self._client.get(
             "/v1/memories",
-            params={"identifier": identifier, "order": order, "limit": limit},
+            params=params,
         )
         resp.raise_for_status()
         return resp.json()
@@ -251,9 +282,13 @@ class HotMemClient:
         *,
         order: str = "asc",
         limit: int = 100,
+        valid_as_of: str | None = None,
+        known_as_of: str | None = None,
     ) -> list[dict[str, Any]]:
         """Return visible memories for an identifier in deterministic list order."""
-        return self.list_with_disclosure(identifier, order=order, limit=limit)["memories"]
+        return self.list_with_disclosure(
+            identifier, order=order, limit=limit, valid_as_of=valid_as_of, known_as_of=known_as_of
+        )["memories"]
 
     def hydrate(self, file: str | None = None) -> dict[str, Any]:
         """Trigger swap file or v2 directory hydration."""
@@ -468,6 +503,9 @@ class AsyncHotMemClient:
         namespace: str | None = None,
         envelope_version: str | None = None,
         idempotency_key: str | None = None,
+        valid_from: str | None = None,
+        valid_until: str | None = None,
+        recorded_at: str | None = None,
     ) -> dict[str, Any]:
         """Add a fact to memory."""
         payload: dict[str, Any] = {
@@ -481,6 +519,12 @@ class AsyncHotMemClient:
             payload["ttl_seconds"] = ttl_seconds
         if tags is not None:
             payload["tags"] = tags
+        if valid_from is not None:
+            payload["valid_from"] = valid_from
+        if valid_until is not None:
+            payload["valid_until"] = valid_until
+        if recorded_at is not None:
+            payload["recorded_at"] = recorded_at
         extra_headers: dict[str, str] = {}
         if idempotency_key is not None:
             extra_headers["X-HotMem-Idempotency-Key"] = idempotency_key
@@ -523,6 +567,9 @@ class AsyncHotMemClient:
         namespace: str | None = None,
         envelope_version: str | None = None,
         idempotency_key: str | None = None,
+        valid_from: str | None = None,
+        valid_until: str | None = None,
+        recorded_at: str | None = None,
     ) -> dict[str, Any]:
         """Add a file-backed memory by reference (zero bytes copied)."""
         payload: dict[str, Any] = {
@@ -541,6 +588,12 @@ class AsyncHotMemClient:
             payload["summary"] = summary
         if tags is not None:
             payload["tags"] = tags
+        if valid_from is not None:
+            payload["valid_from"] = valid_from
+        if valid_until is not None:
+            payload["valid_until"] = valid_until
+        if recorded_at is not None:
+            payload["recorded_at"] = recorded_at
         extra_headers: dict[str, str] = {}
         if idempotency_key is not None:
             extra_headers["X-HotMem-Idempotency-Key"] = idempotency_key
@@ -572,6 +625,8 @@ class AsyncHotMemClient:
         *,
         namespace: str | None = None,
         min_score: float | None = None,
+        valid_as_of: str | None = None,
+        known_as_of: str | None = None,
     ) -> list[dict[str, Any]]:
         """Search memories and return LLM-ready message objects."""
         payload: dict[str, Any] = {"query": query, "top_k": top_k}
@@ -581,6 +636,10 @@ class AsyncHotMemClient:
             payload["namespace"] = namespace
         if min_score is not None:
             payload["min_score"] = min_score
+        if valid_as_of is not None:
+            payload["valid_as_of"] = valid_as_of
+        if known_as_of is not None:
+            payload["known_as_of"] = known_as_of
         resp = await self._client.post("/v1/search", json=payload)
         resp.raise_for_status()
         return resp.json()["memories"]
@@ -603,11 +662,18 @@ class AsyncHotMemClient:
         *,
         order: str = "asc",
         limit: int = 100,
+        valid_as_of: str | None = None,
+        known_as_of: str | None = None,
     ) -> dict[str, Any]:
         """Return the complete exact-identifier envelope, including disclosure counts."""
+        params: dict[str, Any] = {"identifier": identifier, "order": order, "limit": limit}
+        if valid_as_of is not None:
+            params["valid_as_of"] = valid_as_of
+        if known_as_of is not None:
+            params["known_as_of"] = known_as_of
         resp = await self._client.get(
             "/v1/memories",
-            params={"identifier": identifier, "order": order, "limit": limit},
+            params=params,
         )
         resp.raise_for_status()
         return resp.json()
@@ -618,9 +684,19 @@ class AsyncHotMemClient:
         *,
         order: str = "asc",
         limit: int = 100,
+        valid_as_of: str | None = None,
+        known_as_of: str | None = None,
     ) -> list[dict[str, Any]]:
         """Return visible memories for an identifier in deterministic list order."""
-        return (await self.list_with_disclosure(identifier, order=order, limit=limit))["memories"]
+        return (
+            await self.list_with_disclosure(
+                identifier,
+                order=order,
+                limit=limit,
+                valid_as_of=valid_as_of,
+                known_as_of=known_as_of,
+            )
+        )["memories"]
 
     async def hydrate(self, file: str | None = None) -> dict[str, Any]:
         """Trigger swap file or v2 directory hydration."""

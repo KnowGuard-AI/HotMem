@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from hotmem.policy import CallerCredential, PolicyConfig, ShareApproval
@@ -32,7 +33,8 @@ def _hdr(
     return headers
 
 
-def test_search_request_namespace_cannot_widen_caller_scope(tmp_path: Path):
+@pytest.mark.parametrize("as_of", [None, "2026-03-15T00:00:00Z"])
+def test_search_request_namespace_cannot_widen_caller_scope(tmp_path: Path, as_of):
     """An explicit search namespace narrows results but cannot bypass caller policy."""
     policy = PolicyConfig(
         store_id="store-scope-search",
@@ -61,6 +63,8 @@ def test_search_request_namespace_cannot_widen_caller_scope(tmp_path: Path):
         base_dir=tmp_path,
         policy=policy,
     )
+    time_filter = {"known_as_of": as_of} if as_of else {}
+    times = {"recorded_at": "2026-01-01T00:00:00Z"} if as_of else {}
     with TestClient(app) as client:
         for token, namespace, session in (
             ("token-alpha", "alpha", "session-alpha"),
@@ -74,7 +78,7 @@ def test_search_request_namespace_cannot_widen_caller_scope(tmp_path: Path):
                     ns=namespace,
                     session=session,
                 ),
-                json={"identifier": namespace, "fact": "shared word for scoped search"},
+                json={"identifier": namespace, "fact": "shared word for scoped search", **times},
             )
             assert response.status_code == 200, response.text
 
@@ -86,7 +90,7 @@ def test_search_request_namespace_cannot_widen_caller_scope(tmp_path: Path):
                 ns="alpha",
                 session="session-alpha",
             ),
-            json={"query": "shared word", "namespace": "alpha"},
+            json={"query": "shared word", "namespace": "alpha", **time_filter},
         )
         assert [row["content"] for row in own_scope.json()["memories"]] == [
             "shared word for scoped search"
@@ -100,7 +104,7 @@ def test_search_request_namespace_cannot_widen_caller_scope(tmp_path: Path):
                 ns="alpha",
                 session="session-alpha",
             ),
-            json={"query": "shared word", "namespace": "beta"},
+            json={"query": "shared word", "namespace": "beta", **time_filter},
         )
         assert widening_attempt.status_code == 200
         assert widening_attempt.json()["memories"] == []

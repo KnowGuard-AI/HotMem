@@ -323,7 +323,7 @@ def test_semantic_snapshot_id_invariant_to_record_ref_and_json_key_ordering(tmp_
 
 
 def test_semantic_snapshot_id_changes_on_every_preserved_field_and_reference_state():
-    """#96 acceptance: every one of the 27 #99 preserve columns, plus file-backed
+    """#96 acceptance: every one of the portable columns, plus file-backed
     reference state and semantic scope, changes semantic snapshot_id when mutated."""
     from hotmem.interchange.canonical import compute_content_hash
     from hotmem.interchange.record import MEMORY_FIELD_INVENTORY
@@ -332,15 +332,15 @@ def test_semantic_snapshot_id_changes_on_every_preserved_field_and_reference_sta
         compute_semantic_snapshot_id,
         semantic_record_projection,
     )
+    from hotmem.temporal import TIME_FIELDS, pack_portable_times
 
-    # Verify 1-to-1 coverage of all 27 'preserve' columns in MEMORY_FIELD_INVENTORY.
+    # Temporal columns project through the existing portable metadata field.
     preserved_inventory_cols = {
         name for name, spec in MEMORY_FIELD_INVENTORY.items() if spec.disposition == "preserve"
     }
     regenerated_inventory_cols = {
         name for name, spec in MEMORY_FIELD_INVENTORY.items() if spec.disposition == "regenerate"
     }
-    assert len(preserved_inventory_cols) == 27
     assert regenerated_inventory_cols == {"embedding", "embedding_dim", "embedding_model"}
 
     base_record = {
@@ -383,7 +383,7 @@ def test_semantic_snapshot_id_changes_on_every_preserved_field_and_reference_sta
         "metadata_json" if k == "metadata" else "provenance_json" if k == "provenance" else k
         for k in proj
     }
-    assert mapped_proj_cols == preserved_inventory_cols
+    assert mapped_proj_cols | set(TIME_FIELDS) == preserved_inventory_cols
 
     base_ref = FileReference(
         memory_id="mem-base-01",
@@ -465,6 +465,24 @@ def test_semantic_snapshot_id_changes_on_every_preserved_field_and_reference_sta
             scope={"namespace": "ops/incident"},
         )
         assert mut_id != base_id, f"mutation {label!r} did not change semantic snapshot_id"
+
+    original_times = {
+        "valid_from": "2026-10-30T12:00:00.000000Z",
+        "valid_until": "2026-11-01T12:00:00.000000Z",
+        "recorded_at": "2026-10-30T13:00:00.000000Z",
+    }
+    timed = {
+        **base_record,
+        "metadata": pack_portable_times(base_record["metadata"], original_times),
+    }
+    timed_id = compute_semantic_snapshot_id([timed])
+    for name in TIME_FIELDS:
+        changed_times = {**original_times, name: original_times[name].replace("000000", "000001")}
+        changed = {
+            **base_record,
+            "metadata": pack_portable_times(base_record["metadata"], changed_times),
+        }
+        assert compute_semantic_snapshot_id([changed]) != timed_id
 
     # Attachment reference mutation and scope mutation also change snapshot_id.
     attached_ref = FileReference(

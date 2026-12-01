@@ -33,6 +33,12 @@ from typing import Any
 
 from hotmem.annotations import validate_metadata
 from hotmem.interchange.canonical import compute_content_hash, compute_file_reference_hash
+from hotmem.temporal import (
+    TIME_FIELDS,
+    normalize_temporal,
+    pack_portable_times,
+    unpack_portable_times,
+)
 
 VALID_DISPOSITIONS: tuple[str, ...] = ("preserve", "regenerate", "exclude")
 VALID_TIERS: frozenset[str] = frozenset({"hot", "warm", "cold"})
@@ -421,6 +427,33 @@ MEMORY_FIELD_INVENTORY: dict[str, FieldDisposition] = {
             "canonical sorted-key JSON or None when absent."
         ),
     ),
+    "valid_from": FieldDisposition(
+        "valid_from",
+        "preserve",
+        "valid_from",
+        "valid_from",
+        "valid_from",
+        None,
+        "Inclusive start of business validity in UTC. Absent means unknown.",
+    ),
+    "valid_until": FieldDisposition(
+        "valid_until",
+        "preserve",
+        "valid_until",
+        "valid_until",
+        "valid_until",
+        None,
+        "Exclusive end of business validity. Absent with a start means unbounded.",
+    ),
+    "recorded_at": FieldDisposition(
+        "recorded_at",
+        "preserve",
+        "recorded_at",
+        "recorded_at",
+        "recorded_at",
+        None,
+        "Declared time the assertion was recorded. Absent means unknown.",
+    ),
 }
 
 
@@ -477,6 +510,7 @@ KNOWN_FIELDS: frozenset[str] = frozenset(
         "provenance",
         "provenance_json",
         "record_schema_version",
+        *TIME_FIELDS,
     }
 )
 
@@ -640,6 +674,15 @@ def normalize_record(raw: dict[str, Any], *, default_source: str = "swap") -> di
         if not isinstance(preserved, dict):
             preserved = {}
         metadata = {**metadata, _UNKNOWN_KEY: {**preserved, **unknown}}
+
+    try:
+        cleaned, portable = unpack_portable_times(metadata)
+        raw_times = normalize_temporal(*(raw.get(name) for name in TIME_FIELDS))
+        if raw_times and portable and raw_times != portable:
+            raise ValueError("record and metadata carry different temporal values")
+        metadata = pack_portable_times(cleaned, raw_times or portable)
+    except ValueError as err:
+        _append_issue(validation_issues, str(err))
 
     validate_metadata(metadata)  # structural envelope check (#79)
 

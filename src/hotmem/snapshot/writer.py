@@ -48,6 +48,7 @@ from hotmem.snapshot.format import (
     sha256_file,
 )
 from hotmem.storage.local import LocalFilesystemAdapter
+from hotmem.temporal import pack_portable_times, temporal_values
 from hotmem.trace import Timer, get_tracer
 
 _trace = get_tracer("snapshot.writer")
@@ -118,6 +119,9 @@ def _row_to_record(row: dict[str, Any]) -> dict[str, Any]:
         "promotion_state": row["promotion_state"],
         "promotion_candidate": row["promotion_candidate"],
     }
+    times = temporal_values(row)
+    if times:
+        record["metadata"] = pack_portable_times(record["metadata"] or {}, times)
     if row.get("schema_version") is not None and int(row["schema_version"]) != 2:
         record["record_schema_version"] = int(row["schema_version"])
     return record

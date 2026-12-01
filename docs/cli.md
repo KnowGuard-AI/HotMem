@@ -23,6 +23,29 @@ hotmem reembed --db ./my.sqlite --embedder local-semantic --dry-run
 hotmem search "invoice approval" --db ./my.sqlite --namespace finance --min-score 0.4
 ```
 
+### Temporal add and search
+
+Add an overlapping pair of claims, then search at one subject time with two
+knowledge cutoffs.
+
+```bash
+hotmem add contract "Original contract terms" --db ./my.sqlite \
+  --valid-from 2026-01-01T00:00:00Z --valid-until 2026-04-01T00:00:00Z \
+  --recorded-at 2026-01-05T00:00:00Z
+hotmem add contract "Revised contract terms" --db ./my.sqlite \
+  --valid-from 2026-03-01T00:00:00Z --recorded-at 2026-04-05T00:00:00Z
+
+hotmem search contract --db ./my.sqlite \
+  --valid-as-of 2026-03-15T00:00:00Z --known-as-of 2026-04-01T00:00:00Z
+hotmem search contract --db ./my.sqlite \
+  --valid-as-of 2026-03-15T00:00:00Z --known-as-of 2026-04-10T00:00:00Z
+```
+
+The first search returns the original terms. The second can return both
+claims. Moving the validity time to April 1 excludes the original terms,
+whose interval ends at that instant. Use `--url` in place of `--db` to run
+the same commands against a daemon. See the [API temporal contract](api.md#temporal-retrieval-142).
+
 ## 3. Compatibility Rules
 
 - `hydrate` and `snapshot` keep JSONL support.
