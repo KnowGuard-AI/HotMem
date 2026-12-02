@@ -543,8 +543,11 @@ def hydrate_package(
                                 detail={"id": rec["id"], "error": str(err)},
                             )
                             continue
+                collect_correction(corrections, rec)
                 issues = validate_record(rec)
                 if issues:
+                    if rec["id"] in corrections:
+                        raise ValueError("invalid correction record in artifact")
                     counters["invalid"] += 1
                     _trace.debug(
                         "hydrate_pkg",
@@ -552,7 +555,6 @@ def hydrate_package(
                         detail={"id": rec["id"], "issues": issues},
                     )
                     continue
-                collect_correction(corrections, rec)
                 dedup_key = db.record_identity_key(rec)
                 if dedup_key[1] and dedup_key in batch_seen:
                     _, times = unpack_portable_times(rec["metadata"])

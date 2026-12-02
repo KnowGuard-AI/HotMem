@@ -259,3 +259,23 @@ def test_http_correction_view_reads_one_snapshot(app_client, monkeypatch):
         "/v1/memories", params={"identifier": "claim", "correction_view": True}
     ).raise_for_status()
     assert [row["id"] for row in response.json()["memories"]] == [original]
+
+
+def test_malformed_correction_never_restores_as_partial_legacy_swap(tmp_db, tmp_path):
+    import json
+    from contextlib import closing
+
+    from hotmem.db import MemoryDB
+    from hotmem.swap import hydrate, snapshot
+
+    seed(tmp_db)
+    correct(tmp_db)
+    path = tmp_path / "claims.jsonl"
+    snapshot(tmp_db, path)
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    next(row for row in rows if row["id"] == "b")["embedding_dim"] = -1
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    with closing(MemoryDB(tmp_path / "restore.db")) as db:
+        with pytest.raises(ValueError, match="invalid correction record"):
+            hydrate(db, path)
+        assert db.count() == 0
