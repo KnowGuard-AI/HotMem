@@ -37,6 +37,7 @@ from typing import Any
 
 from hotmem.annotations import (
     AnnotationValidationError,
+    DerivationValidationError,
     merge_duplicate_annotations,
     validate_metadata,
 )
@@ -521,6 +522,8 @@ def hydrate_package(
                     rec = normalize_record(record, default_source="interchange")
                     if target_namespace is not None and not rec.get("namespace"):
                         rec["namespace"] = target_namespace
+                except DerivationValidationError:
+                    raise
                 except AnnotationValidationError as err:
                     # Malformed known envelope structure: the RECORD is
                     # invalid (#79) — counted and skipped, never a
@@ -546,8 +549,11 @@ def hydrate_package(
                             )
                             continue
                 collect_correction(corrections, rec)
+                collect_derivation(derivations, rec)
                 issues = validate_record(rec)
                 if issues:
+                    if rec["id"] in derivations:
+                        raise ValueError("invalid derived record in artifact")
                     if rec["id"] in corrections:
                         raise ValueError("invalid correction record in artifact")
                     counters["invalid"] += 1
@@ -557,7 +563,6 @@ def hydrate_package(
                         detail={"id": rec["id"], "issues": issues},
                     )
                     continue
-                collect_derivation(derivations, rec)
                 dedup_key = db.record_identity_key(rec)
                 if dedup_key[1] and dedup_key in batch_seen:
                     _, times = unpack_portable_times(rec["metadata"])

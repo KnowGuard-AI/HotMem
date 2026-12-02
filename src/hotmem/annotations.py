@@ -89,6 +89,10 @@ class AnnotationValidationError(ValueError):
     """Structural envelope violation with an actionable message (#79)."""
 
 
+class DerivationValidationError(AnnotationValidationError):
+    """Invalid producer-supplied derivation metadata."""
+
+
 def _fail(path: str, message: str) -> None:
     raise AnnotationValidationError(f"metadata.annotations{path}: {message}")
 
@@ -281,7 +285,7 @@ def validate_metadata(
     try:
         validate_derivation(metadata)
     except ValueError as err:
-        raise AnnotationValidationError(f"metadata.hotmem.derivation.v1: {err}") from err
+        raise DerivationValidationError(f"metadata.hotmem.derivation.v1: {err}") from err
 
 
 # ── deterministic merge (#79) ────────────────────────────────────────────────

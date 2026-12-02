@@ -30,7 +30,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
-from hotmem.annotations import AnnotationValidationError, merge_duplicate_annotations
+from hotmem.annotations import (
+    AnnotationValidationError,
+    DerivationValidationError,
+    merge_duplicate_annotations,
+)
 from hotmem.corrections import collect_correction, validate_restored_corrections
 from hotmem.db import MemoryDB, MemoryRecord
 from hotmem.derivation import collect_derivation, validate_restored_derivations
@@ -321,6 +325,8 @@ def hydrate(
                         rec = normalize_record(record)
                         if target_namespace is not None and not rec.get("namespace"):
                             rec["namespace"] = target_namespace
+                    except DerivationValidationError:
+                        raise
                     except AnnotationValidationError as err:
                         counters["invalid"] += 1  # malformed envelope: skip record (#79)
                         _trace.debug(
@@ -330,13 +336,15 @@ def hydrate(
                         )
                         continue
                     collect_correction(corrections, rec)
+                    collect_derivation(derivations, rec)
                     if validate_record(rec):
+                        if rec["id"] in derivations:
+                            raise ValueError("invalid derived record in artifact")
                         if rec["id"] in corrections:
                             raise ValueError("invalid correction record in artifact")
                         counters["invalid"] += 1
                         continue
 
-                    collect_derivation(derivations, rec)
                     dedup_key = db.record_identity_key(rec)
                     if dedup_key[1] and dedup_key in batch_seen:
                         _, times = unpack_portable_times(rec["metadata"])

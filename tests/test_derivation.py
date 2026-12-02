@@ -294,3 +294,29 @@ def test_sqlite_import_rejects_dedup_that_loses_derivation(app_client, tmp_path)
             db.import_sqlite(source)
         assert db.get_memory(summary)["metadata_json"] == "{}"
         assert db.count() == 4
+
+
+def test_malformed_derivation_rolls_back_swap(app_client, tmp_path, monkeypatch):
+    import json
+    from contextlib import closing
+
+    import hotmem.swap as swap
+    from hotmem.db import MemoryDB
+
+    summary, _ = create_summary(app_client)
+    path = tmp_path / "restore.jsonl"
+    runtime = app_client.app.state.runtime
+    with runtime._read_db() as db:
+        swap.snapshot(db, path)
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    derived = next(row for row in rows if row["id"] == summary)
+    metadata = json.loads(derived["metadata_json"])
+    metadata[DERIVATION_KEY]["sources"] = []
+    derived["metadata_json"] = json.dumps(metadata)
+    ordered = [row for row in rows if row["id"] != summary] + [derived]
+    path.write_text("".join(json.dumps(row) + "\n" for row in ordered))
+    monkeypatch.setattr(swap, "HYDRATE_BATCH", 1)
+    with closing(MemoryDB(tmp_path / "restored.sqlite")) as db:
+        with pytest.raises(ValueError, match="derivation.sources"):
+            swap.hydrate(db, path)
+        assert db.count() == 0
