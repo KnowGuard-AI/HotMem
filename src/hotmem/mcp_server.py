@@ -39,6 +39,7 @@ from mcp.types import CallToolResult, TextContent, Tool
 from hotmem.annotations import AnnotationValidationError, validate_metadata
 from hotmem.corrections import assert_correction_metadata_is_managed
 from hotmem.db import MemoryDB
+from hotmem.derivation import matches_derivation
 from hotmem.embed import DEFAULT_EMBEDDER, Embedder, pack_embedding
 from hotmem.policy import (
     PolicyError,
@@ -826,6 +827,10 @@ def _handle_add_memory(state: _ServerState, arguments: dict[str, Any]) -> CallTo
         existing_row = state.db.find_by_namespace_and_hash(eff_namespace, content_hash)
         deduplicated = False
         if existing_row is not None:
+            if not matches_derivation(existing_row, meta_dict):
+                raise PolicyError(
+                    409, "derivation_conflict", "existing memory has different derivation"
+                )
             require_same_temporal(existing_row, times)
             memory_id = str(existing_row["id"])
             deduplicated = True

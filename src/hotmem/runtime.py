@@ -29,6 +29,7 @@ from hotmem.corrections import (
     write_correction,
 )
 from hotmem.db import MemoryDB
+from hotmem.derivation import matches_derivation
 from hotmem.embed import DEFAULT_EMBEDDER, Embedder, pack_embedding
 from hotmem.events import (
     EventType,
@@ -889,6 +890,10 @@ class HotMemRuntime:
                     db, target_namespace, identifier, ref, base_dir=self.base_dir
                 )
                 if existing_row is not None:
+                    if not matches_derivation(existing_row, meta_dict):
+                        raise PolicyError(
+                            409, "derivation_conflict", "existing memory has different derivation"
+                        )
                     try:
                         require_same_temporal(existing_row, times)
                     except TemporalConflictError as err:
@@ -950,6 +955,10 @@ class HotMemRuntime:
                 content_hash = compute_content_hash(identifier, fact or "")
                 existing_row = db.find_by_namespace_and_hash(target_namespace, content_hash)
                 if existing_row is not None:
+                    if not matches_derivation(existing_row, meta_dict):
+                        raise PolicyError(
+                            409, "derivation_conflict", "existing memory has different derivation"
+                        )
                     try:
                         require_same_temporal(existing_row, times)
                     except TemporalConflictError as err:

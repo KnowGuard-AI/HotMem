@@ -72,6 +72,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any
 
+from hotmem.derivation import validate_derivation
 from hotmem.trace import get_tracer
 
 _trace = get_tracer("annotations")
@@ -272,14 +273,15 @@ def validate_metadata(
     *,
     known_ids: set[str] | None = None,
 ) -> None:
-    """Validate the reserved ``annotations`` envelope inside record metadata.
-
-    Metadata without an ``annotations`` key is untouched (zero overhead for
-    annotation-less records — one dict membership check).
-    """
-    if not isinstance(metadata, dict) or "annotations" not in metadata:
+    """Validate the portable annotation and derivation envelopes."""
+    if not isinstance(metadata, dict):
         return
-    validate_annotations(metadata.get("annotations"), known_ids=known_ids)
+    if "annotations" in metadata:
+        validate_annotations(metadata.get("annotations"), known_ids=known_ids)
+    try:
+        validate_derivation(metadata)
+    except ValueError as err:
+        raise AnnotationValidationError(f"metadata.hotmem.derivation.v1: {err}") from err
 
 
 # ── deterministic merge (#79) ────────────────────────────────────────────────
