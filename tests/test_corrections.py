@@ -217,3 +217,45 @@ def test_http_correction_history_snapshot_and_restart(app_client, tmp_path):
         check(client)
     with TestClient(create_app(db_path=restored, base_dir=base_dir)) as client:
         check(client)
+
+
+def test_http_correction_view_reads_one_snapshot(app_client, monkeypatch):
+    from contextlib import closing
+
+    from hotmem.db import MemoryDB
+
+    original = (
+        app_client.post(
+            "/v1/add",
+            json={"identifier": "claim", "fact": "Original", "recorded_at": RECORDED},
+        )
+        .raise_for_status()
+        .json()["memory_id"]
+    )
+    app_client.post(
+        "/v1/corrections",
+        json={
+            "version_id": "b",
+            "supersedes": original,
+            "identifier": "claim",
+            "fact": "Corrected",
+            "recorded_at": CORRECTED,
+        },
+    ).raise_for_status()
+    real_heads = MemoryDB.current_claim_ids
+
+    def heads_during_delete(db, **kwargs):
+        heads = real_heads(db, **kwargs)
+        with closing(MemoryDB(app_client.mount_dir / "hotmem.sqlite")) as writer:
+            writer.delete_memory_row("b")
+        return heads
+
+    monkeypatch.setattr(MemoryDB, "current_claim_ids", heads_during_delete)
+    response = app_client.get(
+        "/v1/memories", params={"identifier": "claim", "correction_view": True}
+    ).raise_for_status()
+    assert [row["id"] for row in response.json()["memories"]] == ["b"]
+    response = app_client.get(
+        "/v1/memories", params={"identifier": "claim", "correction_view": True}
+    ).raise_for_status()
+    assert [row["id"] for row in response.json()["memories"]] == [original]

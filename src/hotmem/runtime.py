@@ -1159,7 +1159,11 @@ class HotMemRuntime:
                 if ctx.policy_enforced
                 else None
             )
-            with self._read_db() as db, Timer() as run_timer:
+            with (
+                self._read_db() as db,
+                db.read_snapshot() if correction_view else contextlib.nullcontext(),
+                Timer() as run_timer,
+            ):
                 run_messages = search_memories(
                     db,
                     query=query,
@@ -1324,7 +1328,11 @@ class HotMemRuntime:
             if ctx.policy_enforced
             else None
         )
-        with self._read_db() as db, Timer() as t:
+        with (
+            self._read_db() as db,
+            db.read_snapshot() if correction_view else contextlib.nullcontext(),
+            Timer() as t,
+        ):
             if correction_view:
                 scope_filter = row_filter
 

@@ -27,6 +27,7 @@ import re
 import sqlite3
 import struct
 from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -1122,6 +1123,18 @@ class MemoryDB:
         self._conn.commit()
 
     # ── Transaction control (#41/#42) ──────────────────────────────────
+
+    @contextmanager
+    def read_snapshot(self):
+        """Keep related reads on one SQLite snapshot without owning an outer transaction."""
+        owns_transaction = not self._conn.in_transaction
+        if owns_transaction:
+            self._conn.execute("BEGIN")
+        try:
+            yield
+        finally:
+            if owns_transaction:
+                self.rollback()
 
     def commit(self) -> None:
         """Commit the current transaction (public batch-commit API)."""
