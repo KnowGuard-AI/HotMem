@@ -66,3 +66,70 @@ def test_derivation_write_conflict_preserves_first_envelope(app_client):
     assert response.status_code == 409
     detail = app_client.get(f"/v1/memory/{summary}").raise_for_status().json()
     assert detail["metadata"][DERIVATION_KEY] == expected
+
+
+def test_derivation_detail_reports_stale_deleted_and_bounded_sources(app_client):
+
+    summary, expected = create_summary(app_client)
+    runtime = app_client.app.state.runtime
+    ctx = runtime.resolve_caller()
+    first, second = expected["sources"]
+    result = runtime.derivation_detail(ctx, summary, limit=1)
+    assert result["total_sources"] == 2 and result["truncated"]
+    assert result["derivation"]["sources"] == [{"reference": first, "state": "resolved"}]
+    with runtime._write_slot() as db:
+        db._conn.execute(
+            "UPDATE memories SET content_hash = ? WHERE id = ?", ("a" * 64, second["memory_id"])
+        )
+        db.delete_memory_row(first["memory_id"])
+        db.record_tombstone(memory_id=first["memory_id"], identifier="claim", deleted_at=STAMP)
+    trace = runtime.derivation_detail(ctx, summary)["derivation"]
+    assert trace["sources"] == [
+        {"reference": first, "state": "deleted"},
+        {"reference": second, "state": "stale"},
+    ]
+    assert trace["review"] == expected["review"]
+
+
+def test_derivation_detail_hides_out_of_scope_sources_and_reports_revoked_id_grant(app_client):
+    from dataclasses import replace
+
+    from hotmem.policy import CallerContext, CallerCredential, ShareApproval
+
+    summary, expected = create_summary(app_client)
+    runtime = app_client.app.state.runtime
+    first, second = expected["sources"]
+    with runtime._write_slot() as db:
+        db._conn.execute(
+            "UPDATE memories SET namespace = 'private' WHERE id = ?", (first["memory_id"],)
+        )
+        db._conn.execute(
+            "UPDATE memories SET created_at = ?, ttl_seconds = 1 WHERE id = ?",
+            ("2000-01-01T00:00:00Z", second["memory_id"]),
+        )
+        db.commit()
+    credential = CallerCredential.from_token(
+        token="lineage-test",
+        caller_id="reader",
+        store_id=runtime.store_id,
+        namespaces=("",),
+        operations=("read",),
+    )
+    ctx = CallerContext(True, True, "reader", runtime.store_id, credential=credential)
+    trace = runtime.derivation_detail(ctx, summary)["derivation"]["sources"]
+    assert trace == [
+        {"reference": first, "state": "unresolved"},
+        {"reference": second, "state": "missing"},
+    ]
+    grant = ShareApproval(
+        "revoked-source",
+        "private",
+        memory_ids=(first["memory_id"],),
+        audience=("reader",),
+        revoked=True,
+    )
+    revoked_ctx = replace(ctx, credential=replace(credential, share_approvals=(grant,)))
+    assert runtime.derivation_detail(revoked_ctx, summary)["derivation"]["sources"][0] == {
+        "reference": first,
+        "state": "revoked",
+    }

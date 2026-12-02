@@ -945,12 +945,16 @@ class MemoryDB:
         ).fetchone()
         return dict(row) if row is not None else None
 
-    def get_memories(self, memory_ids: list[str]) -> dict[str, dict[str, Any]]:
+    def get_memories(
+        self, memory_ids: list[str], *, include_liveness: bool = False
+    ) -> dict[str, dict[str, Any]]:
         """Return metadata rows for ``memory_ids`` keyed by id (one query per chunk)."""
         wanted = [str(i) for i in dict.fromkeys(memory_ids) if i]
         if not wanted:
             return {}
         cols = self._memory_select()
+        if include_liveness:
+            cols += f", {_ttl_live()} AS ttl_live"
         found: dict[str, dict[str, Any]] = {}
         for start in range(0, len(wanted), 900):
             chunk = wanted[start : start + 900]
