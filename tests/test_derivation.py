@@ -276,3 +276,21 @@ def test_http_derivation_scoped_export_and_restore(tmp_path):
                 {"reference": source, "state": "unresolved"} for source in envelope["sources"]
             ],
         }
+
+
+def test_sqlite_import_rejects_dedup_that_loses_derivation(app_client, tmp_path):
+    from contextlib import closing
+
+    from hotmem.db import MemoryDB
+
+    summary, _ = create_summary(app_client)
+    source = app_client.mount_dir / "hotmem.sqlite"
+    with closing(MemoryDB(tmp_path / "restored.sqlite")) as db:
+        assert db.import_sqlite(source) == (4, 0)
+        assert db.import_sqlite(source) == (0, 4)
+        db._conn.execute("UPDATE memories SET metadata_json = '{}' WHERE id = ?", (summary,))
+        db.commit()
+        with pytest.raises(ValueError, match="different derivation"):
+            db.import_sqlite(source)
+        assert db.get_memory(summary)["metadata_json"] == "{}"
+        assert db.count() == 4
