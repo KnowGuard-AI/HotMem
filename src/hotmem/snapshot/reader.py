@@ -36,6 +36,7 @@ from hotmem.annotations import (
     merge_duplicate_annotations,
     validate_metadata,
 )
+from hotmem.corrections import collect_correction, validate_restored_corrections
 from hotmem.db import MemoryDB
 from hotmem.embed import Embedder
 from hotmem.interchange.compat import resolve_embedding
@@ -351,6 +352,7 @@ def hydrate_v2(
             "annotations_merged": 0,
             "annotation_conflicts": 0,
         }
+        corrections = {}
         pending: list[dict] = []
         intra_batch_dups: list[dict] = []
         batch_seen: dict[tuple[str, str], dict[str, str]] = {}
@@ -437,8 +439,11 @@ def hydrate_v2(
                                     },
                                 )
                                 continue
+                    collect_correction(corrections, rec)
                     issues = validate_record(rec)
                     if issues:
+                        if rec["id"] in corrections:
+                            raise ValueError("invalid correction record in artifact")
                         counters["invalid"] += 1
                         _trace.debug(
                             "hydrate_v2",
@@ -466,6 +471,7 @@ def hydrate_v2(
                     if len(pending) >= HYDRATE_BATCH:
                         flush()
             flush()
+            validate_restored_corrections(db, corrections)
             # Authoritative hydration owns the restored ids: stale
             # tombstones/watermarks/checkpoints from an earlier state must
             # not block compaction or replay of the restored base (#98).

@@ -37,6 +37,7 @@ from mcp.server.stdio import stdio_server
 from mcp.types import CallToolResult, TextContent, Tool
 
 from hotmem.annotations import AnnotationValidationError, validate_metadata
+from hotmem.corrections import assert_correction_metadata_is_managed
 from hotmem.db import MemoryDB
 from hotmem.embed import DEFAULT_EMBEDDER, Embedder, pack_embedding
 from hotmem.policy import (
@@ -718,6 +719,7 @@ def _handle_add_memory(state: _ServerState, arguments: dict[str, Any]) -> CallTo
     meta_dict = raw_meta or {}
     validate_metadata(meta_dict)
     assert_user_metadata(meta_dict)
+    assert_correction_metadata_is_managed(meta_dict)
     times = normalize_temporal(*(arguments.get(name) for name in TIME_FIELDS))
     tag_list = validate_request_tags(arguments.get("tags"))
 

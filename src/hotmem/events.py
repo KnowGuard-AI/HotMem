@@ -69,6 +69,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from hotmem.corrections import correction_content_hash, predecessor
 from hotmem.db import MemoryDB
 from hotmem.temporal import pack_portable_times, temporal_values, unpack_portable_times
 
@@ -1817,12 +1818,27 @@ def _validate_and_plan_event_step(
                 )
             source_uri = str(payload.get("source_uri") or "")
             computed_hash: str | None = None
-            if not source_uri:
+            try:
+                prior_id = predecessor(normalized["metadata"])
+                _, version_times = unpack_portable_times(normalized["metadata"])
+            except ValueError as exc:
+                raise ReplayExecutionError(
+                    "malformed_event_payload",
+                    str(exc),
+                    event_seq=seq,
+                    event_id=evt_id,
+                    memory_id=mid,
+                ) from exc
+            if prior_id is not None and not source_uri:
+                computed_hash = correction_content_hash(
+                    mid, prior_id, normalized["identifier"], normalized["fact_text"], version_times
+                )
+            elif not source_uri:
                 computed_hash = compute_content_hash(
                     str(payload.get("identifier") or ""),
                     str(payload.get("fact_text") or ""),
                 )
-            else:
+            elif source_uri:
                 norm_uri = normalize_source_uri(source_uri)
                 # Portable replay can recompute file-reference identity for
                 # relative URIs. Absolute host paths require the source

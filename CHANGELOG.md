@@ -8,6 +8,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
+- **Correction history (#143):** Record explicit supersession links, inspect
+  both claim versions, and opt into correction-aware current and historical
+  retrieval. Snapshot and interchange restore validate correction links.
 - **Temporal memory retrieval (#142):** Assert when a fact applies and when it
   was recorded. Exact recall and search accept either or both time selectors.
   Snapshots, interchange, legacy swap files, and event replay preserve the

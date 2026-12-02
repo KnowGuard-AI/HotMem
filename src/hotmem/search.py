@@ -212,6 +212,8 @@ def search_memories(
     min_score: float | None = None,
     valid_as_of: str | None = None,
     known_as_of: str | None = None,
+    correction_view: bool = False,
+    correction_visibility: Callable[[dict[str, Any]], bool] | None = None,
     row_filter: Callable[[dict[str, Any]], bool] | None = None,
     row_transform: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
 ) -> list[dict[str, Any]]:
@@ -264,6 +266,24 @@ def search_memories(
             return matches_namespace and (row_filter is None or row_filter(row))
 
         active_row_filter = _in_scope
+
+    if correction_view:
+        scope_filter = active_row_filter
+
+        def visible(row):
+            return (scope_filter is None or scope_filter(row)) and (
+                correction_visibility is None or correction_visibility(row)
+            )
+
+        heads = db.current_claim_ids(
+            known_as_of=known_as_of, visible=visible, include_archived=include_archived
+        )
+
+        def is_head(row):
+            return row["id"] in heads
+
+        active_row_filter = is_head
+        vector_index = None
 
     active = embedder if embedder is not None else DEFAULT_EMBEDDER
     with Timer() as t:

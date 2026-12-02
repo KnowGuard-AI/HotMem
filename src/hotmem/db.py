@@ -27,10 +27,12 @@ import re
 import sqlite3
 import struct
 from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from hotmem.corrections import collect_correction, predecessor, validate_restored_corrections
 from hotmem.embed import EMBEDDING_DIM, EMBEDDING_MODEL, cosine
 from hotmem.interchange.canonical import compute_file_reference_hash, normalize_source_uri
 from hotmem.temporal import (
@@ -1121,6 +1123,18 @@ class MemoryDB:
         self._conn.commit()
 
     # ── Transaction control (#41/#42) ──────────────────────────────────
+
+    @contextmanager
+    def read_snapshot(self):
+        """Keep related reads on one SQLite snapshot without owning an outer transaction."""
+        owns_transaction = not self._conn.in_transaction
+        if owns_transaction:
+            self._conn.execute("BEGIN")
+        try:
+            yield
+        finally:
+            if owns_transaction:
+                self.rollback()
 
     def commit(self) -> None:
         """Commit the current transaction (public batch-commit API)."""
@@ -2825,6 +2839,39 @@ class MemoryDB:
             ).fetchone()
         return row is not None
 
+    def current_claim_ids(
+        self, *, known_as_of=None, identifier=None, visible=None, include_archived=False
+    ) -> set[str]:
+        """Resolve visible supersession heads before applying business validity."""
+        temporal_sql, params = self._temporal_where(None, known_as_of)
+        archived_sql = "" if include_archived else " AND promotion_state != 'ARCHIVED'"
+        identifier_sql = ""
+        if identifier is not None:
+            identifier_sql = " AND identifier = ?"
+            params += (identifier,)
+        rows = self._conn.execute(
+            f"""SELECT id, identifier, fact_text, fact_summary, namespace, metadata_json,
+                       provenance_json, source, tags, promotion_state
+                FROM memories
+                WHERE {_ttl_live()}{archived_sql}{temporal_sql}{identifier_sql}""",
+            params,
+        )
+        eligible = set()
+        suppressed = set()
+        for row in rows:
+            record = dict(row)
+            if visible is not None and not visible(record):
+                continue
+            eligible.add(record["id"])
+            try:
+                metadata = json.loads(record["metadata_json"] or "{}")
+                prior = predecessor(metadata) if isinstance(metadata, dict) else None
+            except ValueError:
+                continue
+            if prior is not None:
+                suppressed.add(prior)
+        return eligible - suppressed
+
     def list_by_identifier(
         self,
         identifier: str,
@@ -2959,6 +3006,7 @@ class MemoryDB:
         src_conn.row_factory = sqlite3.Row
         loaded = 0
         skipped = 0
+        corrections = {}
         try:
             tables = {
                 row["name"]
@@ -3008,6 +3056,14 @@ class MemoryDB:
                 for row in rows_dicts:
                     if temporal_values(row):
                         row.update(normalize_temporal(*(row.get(name) for name in TIME_FIELDS)))
+                for row in rows_dicts:
+                    raw_metadata = row.get("metadata_json") or "{}"
+                    try:
+                        metadata = json.loads(raw_metadata)
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(metadata, dict):
+                        collect_correction(corrections, {**row, "metadata": metadata})
                 existing = self.batch_existing_record_identities(rows_dicts)
                 records: list[MemoryRecord] = []
                 for d in rows_dicts:
@@ -3028,9 +3084,14 @@ class MemoryDB:
                         record_fields["namespace"] = str(d["namespace"])
                     records.append(MemoryRecord(**record_fields))
                 if records:
-                    inserted = self.insert_many_ignore(records)
+                    inserted = self.insert_many_ignore(records, _commit=False)
                     loaded += inserted
                     skipped += len(records) - inserted
+            validate_restored_corrections(self, corrections)
+            self.commit()
+        except BaseException:
+            self.rollback()
+            raise
         finally:
             src_conn.close()
 
