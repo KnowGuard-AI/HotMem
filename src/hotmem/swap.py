@@ -30,9 +30,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
-from hotmem.annotations import AnnotationValidationError, merge_duplicate_annotations
+from hotmem.annotations import (
+    AnnotationValidationError,
+    DerivationValidationError,
+    merge_duplicate_annotations,
+)
 from hotmem.corrections import collect_correction, validate_restored_corrections
 from hotmem.db import MemoryDB, MemoryRecord
+from hotmem.derivation import collect_derivation, validate_restored_derivations
 from hotmem.embed import DEFAULT_EMBEDDER, Embedder, pack_embedding
 from hotmem.interchange.canonical import compute_content_hash
 from hotmem.interchange.compat import resolve_embedding
@@ -280,6 +285,7 @@ def hydrate(
             "annotation_conflicts": 0,
         }
         corrections = {}
+        derivations = {}
         pending: list[dict] = []
         intra_batch_dups: list[dict] = []
         batch_seen: dict[tuple[str, str], dict[str, str]] = {}
@@ -319,6 +325,8 @@ def hydrate(
                         rec = normalize_record(record)
                         if target_namespace is not None and not rec.get("namespace"):
                             rec["namespace"] = target_namespace
+                    except DerivationValidationError:
+                        raise
                     except AnnotationValidationError as err:
                         counters["invalid"] += 1  # malformed envelope: skip record (#79)
                         _trace.debug(
@@ -328,7 +336,10 @@ def hydrate(
                         )
                         continue
                     collect_correction(corrections, rec)
+                    collect_derivation(derivations, rec)
                     if validate_record(rec):
+                        if rec["id"] in derivations:
+                            raise ValueError("invalid derived record in artifact")
                         if rec["id"] in corrections:
                             raise ValueError("invalid correction record in artifact")
                         counters["invalid"] += 1
@@ -351,6 +362,7 @@ def hydrate(
                         flush()
             flush()
             validate_restored_corrections(db, corrections)
+            validate_restored_derivations(db, derivations)
             db.commit()
         except (EOFError, OSError) as err:
             db.rollback()

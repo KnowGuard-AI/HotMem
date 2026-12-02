@@ -514,6 +514,7 @@ Every route on the daemon is registered in `DAEMON_ROUTE_INVENTORY` (`src/hotmem
 | `POST` | `/v1/search` | `read` | Hybrid search filtered to caller's permitted namespaces and share approvals prior to ranking |
 | `GET` | `/v1/memories` | `read` | Chronological list by identifier within caller's permitted scope |
 | `GET` | `/v1/memory/{memory_id}` | `read` | Metadata & provenance lookup by memory ID |
+| `GET` | `/v1/memory/{memory_id}/lineage` | `read` | Inspect bounded source references and current lookup states |
 | `POST` | `/v1/memory/{memory_id}/hydrate` | `read` | Raw or profiled (`agent`/`compact`/`audit`/`full`) payload hydration |
 | `POST` | `/v1/memory/hydrate-batch` | `read` | Batch profiled hydration with per-item scope checks |
 | `POST` | `/v1/hydrate` | `hydrate` | Import Snapshot v2, interchange package, or legacy JSONL |

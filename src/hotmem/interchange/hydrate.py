@@ -37,10 +37,12 @@ from typing import Any
 
 from hotmem.annotations import (
     AnnotationValidationError,
+    DerivationValidationError,
     merge_duplicate_annotations,
     validate_metadata,
 )
 from hotmem.corrections import collect_correction, validate_restored_corrections
+from hotmem.derivation import collect_derivation, validate_restored_derivations
 from hotmem.embed import Embedder
 from hotmem.interchange.compat import resolve_embedding
 from hotmem.interchange.package import (
@@ -466,6 +468,7 @@ def hydrate_package(
             "annotation_conflicts": 0,
         }
         corrections = {}
+        derivations = {}
         pending: list[dict] = []
         intra_batch_dups: list[dict] = []
         batch_seen: dict[tuple[str, str], dict[str, str]] = {}
@@ -519,6 +522,8 @@ def hydrate_package(
                     rec = normalize_record(record, default_source="interchange")
                     if target_namespace is not None and not rec.get("namespace"):
                         rec["namespace"] = target_namespace
+                except DerivationValidationError:
+                    raise
                 except AnnotationValidationError as err:
                     # Malformed known envelope structure: the RECORD is
                     # invalid (#79) — counted and skipped, never a
@@ -544,8 +549,11 @@ def hydrate_package(
                             )
                             continue
                 collect_correction(corrections, rec)
+                collect_derivation(derivations, rec)
                 issues = validate_record(rec)
                 if issues:
+                    if rec["id"] in derivations:
+                        raise ValueError("invalid derived record in artifact")
                     if rec["id"] in corrections:
                         raise ValueError("invalid correction record in artifact")
                     counters["invalid"] += 1
@@ -572,6 +580,7 @@ def hydrate_package(
                     flush()
             flush()
             validate_restored_corrections(db, corrections)
+            validate_restored_derivations(db, derivations)
             # Authoritative hydration owns the restored ids: stale
             # tombstones/watermarks/checkpoints from an earlier state must
             # not block compaction or replay of the restored base (#98).

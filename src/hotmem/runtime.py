@@ -29,6 +29,7 @@ from hotmem.corrections import (
     write_correction,
 )
 from hotmem.db import MemoryDB
+from hotmem.derivation import DERIVATION_KEY, MAX_SOURCES, matches_derivation, validate_derivation
 from hotmem.embed import DEFAULT_EMBEDDER, Embedder, pack_embedding
 from hotmem.events import (
     EventType,
@@ -889,6 +890,10 @@ class HotMemRuntime:
                     db, target_namespace, identifier, ref, base_dir=self.base_dir
                 )
                 if existing_row is not None:
+                    if not matches_derivation(existing_row, meta_dict):
+                        raise PolicyError(
+                            409, "derivation_conflict", "existing memory has different derivation"
+                        )
                     try:
                         require_same_temporal(existing_row, times)
                     except TemporalConflictError as err:
@@ -950,6 +955,10 @@ class HotMemRuntime:
                 content_hash = compute_content_hash(identifier, fact or "")
                 existing_row = db.find_by_namespace_and_hash(target_namespace, content_hash)
                 if existing_row is not None:
+                    if not matches_derivation(existing_row, meta_dict):
+                        raise PolicyError(
+                            409, "derivation_conflict", "existing memory has different derivation"
+                        )
                     try:
                         require_same_temporal(existing_row, times)
                     except TemporalConflictError as err:
@@ -1421,6 +1430,97 @@ class HotMemRuntime:
             out["disclosure"] = report.to_dict()
             out["policy_revision"] = self.policy.revision
         return out
+
+    def derivation_detail(
+        self, ctx: CallerContext, memory_id: str, *, limit: int = MAX_SOURCES
+    ) -> dict[str, Any] | None:
+        """Return one bounded set of explicit edges under the current read policy."""
+        ctx.require_operation("read")
+        if not 1 <= limit <= MAX_SOURCES:
+            raise PolicyError(400, "invalid_limit", f"limit must be 1..{MAX_SOURCES}")
+
+        def visible(row):
+            if row is None:
+                return None
+            if ctx.namespace is not None and row["namespace"] != ctx.namespace:
+                return None
+            if not ctx.can_access_row(row, operation="read"):
+                return None
+            return ctx.apply_disclosure_to_row(row, operation="read")
+
+        def revoked_grant(source_id):
+            return ctx.credential is not None and any(
+                share.revoked
+                and source_id in share.memory_ids
+                and not share.identifiers
+                and "read" in share.operations
+                and (not share.audience or ctx.caller_id in share.audience)
+                and (ctx.namespace is None or share.namespace == ctx.namespace)
+                for share in ctx.credential.share_approvals
+            )
+
+        with self._read_db() as db, db.read_snapshot():
+            derived = db.get_memory(memory_id)
+            disclosed = visible(derived)
+            if disclosed is None:
+                return None
+            raw_metadata = _safe_json(derived["metadata_json"], {})
+            disclosed_metadata = _safe_json(disclosed["metadata_json"], {})
+            if not isinstance(raw_metadata, dict) or not isinstance(disclosed_metadata, dict):
+                return {"memory_id": memory_id, "derivation": None}
+            envelope = disclosed_metadata.get(DERIVATION_KEY)
+            if not isinstance(envelope, dict) or not isinstance(envelope.get("sources"), list):
+                return {"memory_id": memory_id, "derivation": None}
+            try:
+                validate_derivation(raw_metadata)
+            except ValueError as err:
+                raise PolicyError(409, "invalid_derivation", str(err)) from err
+            sources = envelope["sources"][:limit]
+            raw_sources = raw_metadata[DERIVATION_KEY]["sources"]
+            ids = [
+                source["memory_id"]
+                for source, raw in zip(sources, raw_sources, strict=False)
+                if isinstance(source, dict) and source == raw and "memory_id" in source
+            ]
+            rows = db.get_memories(ids, include_liveness=True)
+            tombstones = db.get_tombstones(
+                [source_id for source_id in ids if source_id not in rows]
+            )
+            results = []
+            for index, source in enumerate(sources):
+                state = "unresolved"
+                if (
+                    index < len(raw_sources)
+                    and source == raw_sources[index]
+                    and isinstance(source, dict)
+                ):
+                    source_id = source.get("memory_id")
+                    row = rows.get(source_id)
+                    try:
+                        if visible(row) is not None:
+                            if not row["ttl_live"]:
+                                state = "missing"
+                            elif (
+                                source.get("content_hash", row["content_hash"])
+                                != row["content_hash"]
+                            ):
+                                state = "stale"
+                            else:
+                                state = "resolved"
+                        elif visible(tombstones.get(source_id)) is not None:
+                            state = "deleted"
+                        elif revoked_grant(source_id):
+                            state = "revoked"
+                    except PolicyError as err:
+                        if err.error != "policy_disclosure_blocked":
+                            raise
+                results.append({"reference": source, "state": state})
+        return {
+            "memory_id": memory_id,
+            "derivation": {**envelope, "sources": results},
+            "total_sources": len(envelope["sources"]),
+            "truncated": len(envelope["sources"]) > limit,
+        }
 
     def hydrate_one_profiled(
         self,

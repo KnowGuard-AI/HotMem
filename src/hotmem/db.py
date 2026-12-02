@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from hotmem.corrections import collect_correction, predecessor, validate_restored_corrections
+from hotmem.derivation import collect_derivation, validate_derivation, validate_restored_derivations
 from hotmem.embed import EMBEDDING_DIM, EMBEDDING_MODEL, cosine
 from hotmem.interchange.canonical import compute_file_reference_hash, normalize_source_uri
 from hotmem.temporal import (
@@ -945,12 +946,16 @@ class MemoryDB:
         ).fetchone()
         return dict(row) if row is not None else None
 
-    def get_memories(self, memory_ids: list[str]) -> dict[str, dict[str, Any]]:
+    def get_memories(
+        self, memory_ids: list[str], *, include_liveness: bool = False
+    ) -> dict[str, dict[str, Any]]:
         """Return metadata rows for ``memory_ids`` keyed by id (one query per chunk)."""
         wanted = [str(i) for i in dict.fromkeys(memory_ids) if i]
         if not wanted:
             return {}
         cols = self._memory_select()
+        if include_liveness:
+            cols += f", {_ttl_live()} AS ttl_live"
         found: dict[str, dict[str, Any]] = {}
         for start in range(0, len(wanted), 900):
             chunk = wanted[start : start + 900]
@@ -3007,6 +3012,7 @@ class MemoryDB:
         loaded = 0
         skipped = 0
         corrections = {}
+        derivations = {}
         try:
             tables = {
                 row["name"]
@@ -3063,7 +3069,10 @@ class MemoryDB:
                     except (TypeError, ValueError):
                         continue
                     if isinstance(metadata, dict):
-                        collect_correction(corrections, {**row, "metadata": metadata})
+                        portable_row = {**row, "metadata": metadata}
+                        validate_derivation(metadata)
+                        collect_correction(corrections, portable_row)
+                        collect_derivation(derivations, portable_row)
                 existing = self.batch_existing_record_identities(rows_dicts)
                 records: list[MemoryRecord] = []
                 for d in rows_dicts:
@@ -3088,6 +3097,7 @@ class MemoryDB:
                     loaded += inserted
                     skipped += len(records) - inserted
             validate_restored_corrections(self, corrections)
+            validate_restored_derivations(self, derivations)
             self.commit()
         except BaseException:
             self.rollback()
