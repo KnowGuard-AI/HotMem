@@ -33,6 +33,7 @@ from typing import TextIO
 from hotmem.annotations import AnnotationValidationError, merge_duplicate_annotations
 from hotmem.corrections import collect_correction, validate_restored_corrections
 from hotmem.db import MemoryDB, MemoryRecord
+from hotmem.derivation import collect_derivation, validate_restored_derivations
 from hotmem.embed import DEFAULT_EMBEDDER, Embedder, pack_embedding
 from hotmem.interchange.canonical import compute_content_hash
 from hotmem.interchange.compat import resolve_embedding
@@ -280,6 +281,7 @@ def hydrate(
             "annotation_conflicts": 0,
         }
         corrections = {}
+        derivations = {}
         pending: list[dict] = []
         intra_batch_dups: list[dict] = []
         batch_seen: dict[tuple[str, str], dict[str, str]] = {}
@@ -334,6 +336,7 @@ def hydrate(
                         counters["invalid"] += 1
                         continue
 
+                    collect_derivation(derivations, rec)
                     dedup_key = db.record_identity_key(rec)
                     if dedup_key[1] and dedup_key in batch_seen:
                         _, times = unpack_portable_times(rec["metadata"])
@@ -351,6 +354,7 @@ def hydrate(
                         flush()
             flush()
             validate_restored_corrections(db, corrections)
+            validate_restored_derivations(db, derivations)
             db.commit()
         except (EOFError, OSError) as err:
             db.rollback()

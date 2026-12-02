@@ -1,3 +1,5 @@
+import pytest
+
 from hotmem.derivation import DERIVATION_KEY
 
 STAMP = "2026-03-01T00:00:00Z"
@@ -133,3 +135,43 @@ def test_derivation_detail_hides_out_of_scope_sources_and_reports_revoked_id_gra
         "reference": first,
         "state": "revoked",
     }
+
+
+def _portable_formats():
+    from hotmem.interchange.hydrate import hydrate_package
+    from hotmem.interchange.package import write_package
+    from hotmem.snapshot.reader import hydrate_v2
+    from hotmem.snapshot.writer import write_snapshot_v2
+    from hotmem.swap import hydrate, snapshot
+
+    return [
+        ("v2", write_snapshot_v2, hydrate_v2),
+        ("interchange", write_package, hydrate_package),
+        ("swap.jsonl", snapshot, hydrate),
+        ("swap.jsonl.gz", snapshot, hydrate),
+    ]
+
+
+@pytest.mark.parametrize(("name", "write", "restore"), _portable_formats())
+def test_derivation_scoped_portability(app_client, tmp_path, name, write, restore):
+    from contextlib import closing
+
+    from hotmem.runtime import HotMemRuntime
+
+    summary, envelope = create_summary(app_client)
+    runtime = app_client.app.state.runtime
+    path = tmp_path / name
+    with runtime._read_db() as db:
+        write(db, path, row_filter=lambda row: row["id"] == summary)
+    with closing(HotMemRuntime(db_path=tmp_path / "restored.sqlite").open()) as target:
+        with target._write_slot() as db:
+            assert restore(db, path).loaded == 1
+            assert restore(db, path).loaded == 0
+            assert db.count() == 1
+        detail = target.derivation_detail(target.resolve_caller(), summary)["derivation"]
+        assert detail == {
+            **envelope,
+            "sources": [
+                {"reference": source, "state": "unresolved"} for source in envelope["sources"]
+            ],
+        }

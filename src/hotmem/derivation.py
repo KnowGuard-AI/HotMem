@@ -60,3 +60,26 @@ def matches_derivation(stored: dict, incoming: dict) -> bool:
         return True
     metadata = json.loads(stored["metadata_json"] or "{}")
     return isinstance(metadata, dict) and metadata.get(DERIVATION_KEY) == incoming[DERIVATION_KEY]
+
+
+def collect_derivation(records: dict, record: dict) -> None:
+    """Track asserted lineage through hydration, including deduplicated rows."""
+    metadata = record["metadata"]
+    if DERIVATION_KEY not in metadata:
+        return
+    identity = (record["namespace"], record["content_hash"], metadata[DERIVATION_KEY])
+    if records.setdefault(record["id"], identity) != identity:
+        raise ValueError("conflicting derivation for the same record in artifact")
+
+
+def validate_restored_derivations(db, records: dict) -> None:
+    """A successful restore must retain every supplied derivation envelope."""
+    for memory_id, (namespace, content_hash, envelope) in records.items():
+        row = db.get_memory(memory_id)
+        if (
+            row is None
+            or row["namespace"] != namespace
+            or row["content_hash"] != content_hash
+            or not matches_derivation(row, {DERIVATION_KEY: envelope})
+        ):
+            raise ValueError("restored memory has different derivation identity or metadata")

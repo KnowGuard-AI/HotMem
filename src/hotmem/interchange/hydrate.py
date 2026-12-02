@@ -41,6 +41,7 @@ from hotmem.annotations import (
     validate_metadata,
 )
 from hotmem.corrections import collect_correction, validate_restored_corrections
+from hotmem.derivation import collect_derivation, validate_restored_derivations
 from hotmem.embed import Embedder
 from hotmem.interchange.compat import resolve_embedding
 from hotmem.interchange.package import (
@@ -466,6 +467,7 @@ def hydrate_package(
             "annotation_conflicts": 0,
         }
         corrections = {}
+        derivations = {}
         pending: list[dict] = []
         intra_batch_dups: list[dict] = []
         batch_seen: dict[tuple[str, str], dict[str, str]] = {}
@@ -555,6 +557,7 @@ def hydrate_package(
                         detail={"id": rec["id"], "issues": issues},
                     )
                     continue
+                collect_derivation(derivations, rec)
                 dedup_key = db.record_identity_key(rec)
                 if dedup_key[1] and dedup_key in batch_seen:
                     _, times = unpack_portable_times(rec["metadata"])
@@ -572,6 +575,7 @@ def hydrate_package(
                     flush()
             flush()
             validate_restored_corrections(db, corrections)
+            validate_restored_derivations(db, derivations)
             # Authoritative hydration owns the restored ids: stale
             # tombstones/watermarks/checkpoints from an earlier state must
             # not block compaction or replay of the restored base (#98).
