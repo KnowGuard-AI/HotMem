@@ -238,6 +238,57 @@ a predecessor, so restoring that export requires the matching predecessor
 already present in the destination. Older readers can carry the link as
 metadata. Use a correction-aware reader to apply supersession during recall.
 
+### Derivation lineage (#144)
+
+Attach `metadata["hotmem.derivation.v1"]` to an ordinary `POST /v1/add`.
+The envelope describes the producer's inputs and can coexist with
+`metadata.annotations` and the session provenance envelope.
+
+```json
+{
+  "sources": [
+    {"memory_id": "claim-v2", "revision": "episode-r2"},
+    {"memory_id": "episode-b", "content_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+  ],
+  "operation": "summarize",
+  "operation_version": "1",
+  "recorded_at": "2026-03-01T00:00:00Z",
+  "model_id": "producer/model",
+  "review": {"reference": "review-system/decision/7", "status": "reported"}
+}
+```
+
+Supply 1–64 source references in producer order. Each `memory_id` identifies
+the exact version, including a specific #143 correction version. Optional
+`content_hash` pins the source's lowercase SHA-256 HotMem record digest.
+An optional `revision` records a producer's external revision label. HotMem
+preserves it verbatim. `operation` and the RFC 3339 derivation `recorded_at`
+are required. The operation version, model ID, and review object are optional.
+The review reference and optional status are opaque producer data. EMOS owns
+decisions about approval and current authority. Reusing an existing memory
+identity with a different derivation envelope returns `409 derivation_conflict`.
+
+Use `GET /v1/memory/{memory_id}/lineage?limit=10` to inspect direct source
+references. The limit accepts 1–64 and defaults to 64. The response includes
+`total_sources` and `truncated` when lineage is present. It adds one current
+state to each returned reference and includes zero source bodies.
+
+| State | Meaning |
+| --- | --- |
+| `resolved` | The current caller can read the local record, its retention period is active, and any supplied HotMem content hash matches. External revision labels remain producer assertions. |
+| `stale` | The readable local record's current content hash differs from the pin. |
+| `missing` | The record is readable but its retention period has expired. |
+| `deleted` | The caller can see a retained tombstone for the referenced ID. |
+| `revoked` | The caller has an explicitly revoked read grant naming this ID and no usable source in this view. The grant establishes the revocation state independently of source existence. |
+| `unresolved` | HotMem could not safely resolve the reference, including absent sources and sources outside current scope. |
+
+The detail read checks database state and caller policy. External review
+records, external revisions, and backing-file bytes are outside that check.
+The existing bounded `memory_map` work in #106 owns deeper traversal of
+these explicit edges. Snapshot v2, interchange v1, and JSONL/JSONL.GZ
+carry the envelope as metadata. An export scoped to a derived record retains
+its pins, so omitted sources appear as unresolved after a clean restore.
+
 ## 6. Hydrate
 
 ```http

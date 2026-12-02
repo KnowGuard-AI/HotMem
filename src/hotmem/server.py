@@ -24,6 +24,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, model_validator
 
 from hotmem.annotations import AnnotationValidationError
+from hotmem.derivation import MAX_SOURCES
 from hotmem.embed import Embedder
 from hotmem.handoff.codex_source import SourceError
 from hotmem.handoff.verify import HandoffError
@@ -60,6 +61,7 @@ DAEMON_ROUTE_INVENTORY: tuple[tuple[str, str, str], ...] = (
     ("POST", "/v1/search", "read"),
     ("GET", "/v1/memories", "read"),
     ("GET", "/v1/memory/{memory_id}", "read"),
+    ("GET", "/v1/memory/{memory_id}/lineage", "read"),
     ("POST", "/v1/memory/{memory_id}/hydrate", "read"),
     ("POST", "/v1/memory/hydrate-batch", "read"),
     ("POST", "/v1/hydrate", "hydrate"),
@@ -473,6 +475,14 @@ def create_app(
             known_as_of=known_as_of,
             correction_view=correction_view,
         )
+
+    @app.get("/v1/memory/{memory_id}/lineage")
+    async def derivation_detail(request: Request, memory_id: str, limit: int = MAX_SOURCES):
+        ctx = _resolve_caller(owned_runtime, request)
+        detail = owned_runtime.derivation_detail(ctx, memory_id, limit=limit)
+        if detail is None:
+            return JSONResponse(status_code=404, content={"error": "not_found"})
+        return detail
 
     @app.get("/v1/memory/{memory_id}")
     async def get_memory(memory_id: str, request: Request):

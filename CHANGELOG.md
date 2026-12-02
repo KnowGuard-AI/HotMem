@@ -8,6 +8,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
+- **Derivation lineage (#144):** Persist exact source references and opaque review
+  data with derived memories. Inspect bounded current source state through the
+  lineage endpoint, including unresolved inputs after a scoped restore.
 - **Correction history (#143):** Record explicit supersession links, inspect
   both claim versions, and opt into correction-aware current and historical
   retrieval. Snapshot and interchange restore validate correction links.

@@ -175,3 +175,104 @@ def test_derivation_scoped_portability(app_client, tmp_path, name, write, restor
                 {"reference": source, "state": "unresolved"} for source in envelope["sources"]
             ],
         }
+
+
+def test_http_derivation_scoped_export_and_restore(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from hotmem.policy import CallerCredential, PolicyConfig
+    from hotmem.server import create_app
+
+    store = "store-lineage"
+    credential = CallerCredential.from_token(
+        token="lineage-test",
+        caller_id="producer",
+        store_id=store,
+        namespaces=("sources", "summaries"),
+        operations=("read", "write", "export", "hydrate"),
+    )
+    policy = PolicyConfig(store_id=store, require_auth=True, credentials=[credential])
+    headers = {
+        "Authorization": "Bearer lineage-test",
+        "X-HotMem-Store-Id": store,
+        "X-HotMem-Session-Id": "lineage-fixture",
+    }
+    source_headers = {**headers, "X-HotMem-Namespace": "sources"}
+    summary_headers = {**headers, "X-HotMem-Namespace": "summaries"}
+    path = str(tmp_path / "scoped-snapshot")
+    with TestClient(
+        create_app(db_path=tmp_path / "source.sqlite", base_dir=tmp_path, policy=policy)
+    ) as client:
+        records = [
+            client.post(
+                "/v1/add",
+                headers=source_headers,
+                json={"identifier": name, "fact": f"Source content for {name}"},
+            )
+            .raise_for_status()
+            .json()
+            for name in ("source-a", "source-b")
+        ]
+        envelope = {
+            "sources": [
+                {"memory_id": row["memory_id"], "content_hash": row["content_hash"]}
+                for row in records
+            ],
+            "operation": "summarize",
+            "recorded_at": STAMP,
+            "review": {"reference": "review/7", "status": "reported"},
+        }
+        summary = (
+            client.post(
+                "/v1/add",
+                headers=summary_headers,
+                json={
+                    "identifier": "summary",
+                    "fact": "Derived",
+                    "metadata": {DERIVATION_KEY: envelope},
+                },
+            )
+            .raise_for_status()
+            .json()["memory_id"]
+        )
+        route = f"/v1/memory/{summary}/lineage"
+        detail = client.get(route, headers=headers).raise_for_status().json()
+        assert detail["derivation"] == {
+            **envelope,
+            "sources": [
+                {"reference": source, "state": "resolved"} for source in envelope["sources"]
+            ],
+        }
+        assert client.get(route, headers=source_headers).status_code == 404
+        assert client.get(route, headers=headers, params={"limit": 65}).status_code == 400
+        snapshot = (
+            client.post(
+                "/v1/snapshot",
+                headers=summary_headers,
+                json={"path": path},
+            )
+            .raise_for_status()
+            .json()
+        )
+        assert snapshot["exported"] == 1
+
+    with TestClient(
+        create_app(db_path=tmp_path / "target.sqlite", base_dir=tmp_path, policy=policy)
+    ) as client:
+        assert (
+            client.post(
+                "/v1/hydrate",
+                headers=summary_headers,
+                json={"path": path},
+            )
+            .raise_for_status()
+            .json()["loaded"]
+            == 1
+        )
+        detail = client.get(route, headers=headers).raise_for_status().json()
+        assert detail["derivation"] == {
+            **envelope,
+            "sources": [
+                {"reference": source, "state": "unresolved"} for source in envelope["sources"]
+            ],
+        }
