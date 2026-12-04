@@ -248,6 +248,10 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup and guidelines.
 For questions, use cases, and ideas, join [GitHub Discussions](https://github.com/KnowGuard-AI/HotMem/discussions).
 For bugs and concrete feature requests, use the [issue tracker](https://github.com/KnowGuard-AI/HotMem/issues).
 
+## Media
+
+Find social images and usage notes in the [HotMem media pack](assets/brand/media/README.md).
+
 ## License
 
 MIT - see [LICENSE](LICENSE).
