@@ -90,6 +90,7 @@ If you are a code agent (Copilot, Cursor, Oz, Claude Code, etc.), follow these r
 ## Reporting Issues
 
 Use the [GitHub issue templates](https://github.com/KnowGuard-AI/HotMem/issues/new/choose) for bug reports and feature requests.
+For questions, use cases, and open-ended ideas, join [GitHub Discussions](https://github.com/KnowGuard-AI/HotMem/discussions).
 
 ## License
 
