@@ -2,6 +2,7 @@
   "role": "system",
   "content": "<str>",
   "memory_id": "<uuid>",
+  "memory_type": "<str>",
   "identifier": "<str>",
   "score": "<float>",
   "created_at": "<ts>"

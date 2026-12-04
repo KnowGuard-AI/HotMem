@@ -1,9 +1,11 @@
 {
   "id": "<uuid>",
+  "memory_type": "<str>",
   "identifier": "<str>",
   "fact_text": "<str>",
   "importance": "<float>",
   "metadata_json": "<str>",
   "source": "<str>",
-  "created_at": "<ts>"
+  "created_at": "<ts>",
+  "namespace": "<str>"
 }

@@ -2353,7 +2353,7 @@ class MemoryDB:
         cosine_expr, cosine_params = _cosine_guard(embedding_model)
         temporal_sql, temporal_params = self._temporal_where(valid_as_of, known_as_of)
         rows = self._conn.execute(
-            f"""SELECT id, identifier, fact_text, fact_summary, importance,
+            f"""SELECT id, identifier, memory_type, fact_text, fact_summary, importance,
                        metadata_json, source, created_at, namespace, provenance_json,
                        tags{self._temporal_select()}, {cosine_expr} AS cosine_score
                 FROM memories
@@ -2384,8 +2384,8 @@ class MemoryDB:
 
         archived_clause = "" if include_archived else " AND m.promotion_state != 'ARCHIVED'"
         rows = self._conn.execute(
-            f"""SELECT m.id, m.identifier, m.fact_text, m.importance, m.metadata_json,
-                       m.source, m.created_at, m.namespace, m.provenance_json,
+            f"""SELECT m.id, m.identifier, m.memory_type, m.fact_text, m.importance,
+                       m.metadata_json, m.source, m.created_at, m.namespace, m.provenance_json,
                        m.tags, bm25(memories_fts) AS bm25_score
                 FROM memories_fts
                 JOIN memories AS m ON m.rowid = memories_fts.rowid
@@ -2663,7 +2663,7 @@ class MemoryDB:
             chunk = memory_ids[start : start + _SEARCH_BIND_CHUNK]
             placeholders = ", ".join("?" for _ in chunk)
             rows = self._conn.execute(
-                f"""SELECT id, identifier, fact_text, fact_summary, importance,
+                f"""SELECT id, identifier, memory_type, fact_text, fact_summary, importance,
                            metadata_json, source, created_at, namespace, provenance_json,
                            tags{self._temporal_select()}, {cosine_expr} AS cosine_score
                     FROM memories
@@ -2879,14 +2879,19 @@ class MemoryDB:
 
     def list_by_identifier(
         self,
-        identifier: str,
+        identifier: str | None,
         *,
         order: str = "asc",
         limit: int = 100,
         valid_as_of: str | None = None,
         known_as_of: str | None = None,
+        namespace: str | None = None,
+        source: str | None = None,
+        memory_type: str | None = None,
         row_filter: Any | None = None,
         row_transform: Any | None = None,
+        stable_order: bool = False,
+        after: tuple[str, str] | None = None,
     ) -> list[dict[str, Any]]:
         """Return memories in created_at order with insertion-order tie-breaking.
 
@@ -2894,17 +2899,31 @@ class MemoryDB:
         """
         direction = "ASC" if order.lower() == "asc" else "DESC"
         temporal_sql, temporal_params = self._temporal_where(valid_as_of, known_as_of)
-        tie_break = "id" if temporal_sql else "rowid"
+        tie_break = "id" if temporal_sql or stable_order else "rowid"
+        selectors = {
+            "identifier": identifier,
+            "namespace": namespace,
+            "source": source,
+            "memory_type": memory_type,
+        }
+        predicates = [f"{column} = ?" for column, value in selectors.items() if value is not None]
+        params = tuple(value for value in selectors.values() if value is not None)
+        if after is not None:
+            comparison = ">" if direction == "ASC" else "<"
+            predicates.append(f"(created_at, id) {comparison} (?, ?)")
+            params += after
+        where = " AND ".join(predicates) or "1"
         if row_filter is None and row_transform is None:
             rows = self._conn.execute(
-                f"""SELECT id, identifier, fact_text, importance, metadata_json, source,
-                           created_at, tags, provenance_json{self._temporal_select()}
+                f"""SELECT id, identifier, memory_type, fact_text, importance, metadata_json,
+                           source, created_at, namespace, tags,
+                           provenance_json{self._temporal_select()}
                     FROM memories
-                    WHERE identifier = ?
+                    WHERE {where}
                       AND {_ttl_live()}{temporal_sql}
                     ORDER BY created_at {direction}, {tie_break} {direction}
                     LIMIT ?""",
-                (identifier, *temporal_params, limit),
+                (*params, *temporal_params, limit),
             ).fetchall()
             out_rows: list[dict[str, Any]] = []
             for r in rows:
@@ -2936,14 +2955,14 @@ class MemoryDB:
             return out_rows
 
         rows = self._conn.execute(
-            f"""SELECT id, identifier, fact_text, importance, metadata_json, source,
+            f"""SELECT id, identifier, memory_type, fact_text, importance, metadata_json, source,
                        created_at, namespace, tags, provenance_json{self._temporal_select()}
                 FROM memories
-                WHERE identifier = ?
+                WHERE {where}
                   AND {_ttl_live()}{temporal_sql}
                 ORDER BY created_at {direction}, {tie_break} {direction}""",
-            (identifier, *temporal_params),
-        ).fetchall()
+            (*params, *temporal_params),
+        )
         filtered: list[dict[str, Any]] = []
         for r in rows:
             d = dict(r)

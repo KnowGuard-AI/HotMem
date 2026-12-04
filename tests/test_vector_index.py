@@ -588,6 +588,7 @@ def test_search_response_shape_unchanged_with_acceleration(tmp_path: Path):
             "role",
             "content",
             "memory_id",
+            "memory_type",
             "identifier",
             "score",
             "created_at",
@@ -766,3 +767,29 @@ def test_chroma_persistence_across_instances(tmp_path: Path):
         assert second.is_stale(db) is False  # marker survived persistence
     finally:
         db.close()
+
+
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+def test_daemon_delete_vector_entry(tmp_path, monkeypatch, cleanup_fails):
+    index = FakeVectorIndex()
+    with _VectorApp(tmp_path, index).client as client:
+        memory_id = (
+            client.post("/v1/add", json={"identifier": "record", "fact": "invoice validation"})
+            .raise_for_status()
+            .json()["memory_id"]
+        )
+        client.post("/v1/vector-index/rebuild").raise_for_status()
+        assert memory_id in index.vectors
+
+        if cleanup_fails:
+
+            def delete_failed(ids):
+                raise RuntimeError("injected index failure")
+
+            monkeypatch.setattr(index, "delete", delete_failed)
+        client.delete(f"/v1/memory/{memory_id}").raise_for_status()
+        hits = client.post("/v1/search", json={"query": "invoice"}).raise_for_status().json()
+        assert hits["memories"] == []
+        if cleanup_fails:
+            client.post("/v1/vector-index/rebuild").raise_for_status()
+        assert memory_id not in index.vectors

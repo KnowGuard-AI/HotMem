@@ -91,6 +91,7 @@ class HotMemClient:
         identifier: str,
         fact: str,
         *,
+        memory_type: str | None = None,
         source: str = "",
         importance: float = 0.5,
         metadata: dict[str, Any] | None = None,
@@ -113,6 +114,8 @@ class HotMemClient:
             "importance": importance,
             "metadata": metadata or {},
         }
+        if memory_type is not None:
+            payload["memory_type"] = memory_type
         if ttl_seconds is not None:
             payload["ttl_seconds"] = ttl_seconds
         if tags is not None:
@@ -256,15 +259,28 @@ class HotMemClient:
 
     def list_with_disclosure(
         self,
-        identifier: str,
+        identifier: str | None = None,
         *,
+        namespace: str | None = None,
+        source: str | None = None,
+        memory_type: str | None = None,
+        cursor: str | None = None,
         order: str = "asc",
         limit: int = 100,
         valid_as_of: str | None = None,
         known_as_of: str | None = None,
     ) -> dict[str, Any]:
         """Return the complete exact-identifier envelope, including disclosure counts."""
-        params: dict[str, Any] = {"identifier": identifier, "order": order, "limit": limit}
+        params: dict[str, Any] = {"order": order, "limit": limit}
+        for key, value in (
+            ("identifier", identifier),
+            ("namespace", namespace),
+            ("source", source),
+            ("memory_type", memory_type),
+            ("cursor", cursor),
+        ):
+            if value is not None:
+                params[key] = value
         if valid_as_of is not None:
             params["valid_as_of"] = valid_as_of
         if known_as_of is not None:
@@ -278,8 +294,12 @@ class HotMemClient:
 
     def list(
         self,
-        identifier: str,
+        identifier: str | None = None,
         *,
+        namespace: str | None = None,
+        source: str | None = None,
+        memory_type: str | None = None,
+        cursor: str | None = None,
         order: str = "asc",
         limit: int = 100,
         valid_as_of: str | None = None,
@@ -287,8 +307,22 @@ class HotMemClient:
     ) -> list[dict[str, Any]]:
         """Return visible memories for an identifier in deterministic list order."""
         return self.list_with_disclosure(
-            identifier, order=order, limit=limit, valid_as_of=valid_as_of, known_as_of=known_as_of
+            identifier,
+            namespace=namespace,
+            source=source,
+            memory_type=memory_type,
+            cursor=cursor,
+            order=order,
+            limit=limit,
+            valid_as_of=valid_as_of,
+            known_as_of=known_as_of,
         )["memories"]
+
+    def delete(self, memory_id: str, reason: str = "") -> dict[str, Any]:
+        """Delete a memory and persist a tombstone."""
+        resp = self._client.delete(f"/v1/memory/{memory_id}", params={"reason": reason})
+        resp.raise_for_status()
+        return resp.json()
 
     def hydrate(self, file: str | None = None) -> dict[str, Any]:
         """Trigger swap file or v2 directory hydration."""
@@ -493,6 +527,7 @@ class AsyncHotMemClient:
         identifier: str,
         fact: str,
         *,
+        memory_type: str | None = None,
         source: str = "",
         importance: float = 0.5,
         metadata: dict[str, Any] | None = None,
@@ -515,6 +550,8 @@ class AsyncHotMemClient:
             "importance": importance,
             "metadata": metadata or {},
         }
+        if memory_type is not None:
+            payload["memory_type"] = memory_type
         if ttl_seconds is not None:
             payload["ttl_seconds"] = ttl_seconds
         if tags is not None:
@@ -658,15 +695,28 @@ class AsyncHotMemClient:
 
     async def list_with_disclosure(
         self,
-        identifier: str,
+        identifier: str | None = None,
         *,
+        namespace: str | None = None,
+        source: str | None = None,
+        memory_type: str | None = None,
+        cursor: str | None = None,
         order: str = "asc",
         limit: int = 100,
         valid_as_of: str | None = None,
         known_as_of: str | None = None,
     ) -> dict[str, Any]:
         """Return the complete exact-identifier envelope, including disclosure counts."""
-        params: dict[str, Any] = {"identifier": identifier, "order": order, "limit": limit}
+        params: dict[str, Any] = {"order": order, "limit": limit}
+        for key, value in (
+            ("identifier", identifier),
+            ("namespace", namespace),
+            ("source", source),
+            ("memory_type", memory_type),
+            ("cursor", cursor),
+        ):
+            if value is not None:
+                params[key] = value
         if valid_as_of is not None:
             params["valid_as_of"] = valid_as_of
         if known_as_of is not None:
@@ -680,8 +730,12 @@ class AsyncHotMemClient:
 
     async def list(
         self,
-        identifier: str,
+        identifier: str | None = None,
         *,
+        namespace: str | None = None,
+        source: str | None = None,
+        memory_type: str | None = None,
+        cursor: str | None = None,
         order: str = "asc",
         limit: int = 100,
         valid_as_of: str | None = None,
@@ -691,12 +745,22 @@ class AsyncHotMemClient:
         return (
             await self.list_with_disclosure(
                 identifier,
+                namespace=namespace,
+                source=source,
+                memory_type=memory_type,
+                cursor=cursor,
                 order=order,
                 limit=limit,
                 valid_as_of=valid_as_of,
                 known_as_of=known_as_of,
             )
         )["memories"]
+
+    async def delete(self, memory_id: str, reason: str = "") -> dict[str, Any]:
+        """Delete a memory and persist a tombstone."""
+        resp = await self._client.delete(f"/v1/memory/{memory_id}", params={"reason": reason})
+        resp.raise_for_status()
+        return resp.json()
 
     async def hydrate(self, file: str | None = None) -> dict[str, Any]:
         """Trigger swap file or v2 directory hydration."""

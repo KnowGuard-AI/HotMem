@@ -64,6 +64,7 @@ def test_minimal_and_extended_add_produce_identical_search_masks(tmp_path):
                 "role": "<str>",
                 "content": "<str>",
                 "memory_id": "<uuid>",
+                "memory_type": "<str>",
                 "identifier": "<str>",
                 "score": "<float>",
                 "created_at": "<ts>",

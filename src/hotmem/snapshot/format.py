@@ -528,7 +528,7 @@ def semantic_record_projection(
     raw_summary = normalized.get("fact_summary")
     proj_summary = _nfc(str(raw_summary)) if raw_summary is not None else None
 
-    mem_type = "file" if normalized.get("memory_type") == "file" else "fact"
+    mem_type = normalized.get("memory_type") or "fact"
 
     raw_uri_str = "" if raw.get("source_uri") is None else str(raw.get("source_uri")).strip()
     proj_uri = normalize_source_uri(_nfc(raw_uri_str)) if raw_uri_str else ""

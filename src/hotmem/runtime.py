@@ -10,9 +10,11 @@ Purpose:
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import hashlib
 import json
+import re
 import threading
 import time
 import uuid
@@ -35,6 +37,7 @@ from hotmem.events import (
     EventType,
     _build_memory_created_payload,
     append_event,
+    delete_memory_record,
     emit_import_event,
     query_events,
 )
@@ -758,6 +761,7 @@ class HotMemRuntime:
         ctx: CallerContext,
         *,
         identifier: str,
+        memory_type: str | None = None,
         fact: str | None = None,
         file_uri: str | None = None,
         byte_offset: int | None = None,
@@ -780,6 +784,12 @@ class HotMemRuntime:
     ) -> dict[str, Any]:
         self._require_db()
         ctx.require_operation("write")
+        if memory_type is not None and (
+            not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", memory_type)
+            or (file_uri is None and memory_type == "file")
+            or (file_uri is not None and memory_type != "file")
+        ):
+            raise PolicyError(400, "invalid_memory_type", "invalid memory type for payload")
         target_namespace = ctx.effective_write_namespace
         effective_session, effective_harness, effective_version = (
             self.policy.validate_write_session_and_harness(
@@ -843,6 +853,8 @@ class HotMemRuntime:
             "ttl_seconds": ttl_seconds,
             "namespace": target_namespace,
         }
+        if memory_type is not None:
+            req_canonical_dict["memory_type"] = memory_type
         req_canonical_dict.update(times)
         if tag_list:
             req_canonical_dict["tags"] = tag_list
@@ -872,6 +884,9 @@ class HotMemRuntime:
                     return {
                         "memory_id": saved["memory_id"],
                         "content_hash": saved["content_hash"],
+                        "memory_type": saved.get(
+                            "memory_type", "file" if file_uri is not None else "fact"
+                        ),
                         "trace_ms": round(t.ms, 2),
                     }
 
@@ -890,6 +905,10 @@ class HotMemRuntime:
                     db, target_namespace, identifier, ref, base_dir=self.base_dir
                 )
                 if existing_row is not None:
+                    if memory_type is not None and existing_row.get("memory_type") != memory_type:
+                        raise PolicyError(
+                            409, "memory_type_conflict", "existing memory has a different type"
+                        )
                     if not matches_derivation(existing_row, meta_dict):
                         raise PolicyError(
                             409, "derivation_conflict", "existing memory has different derivation"
@@ -955,6 +974,10 @@ class HotMemRuntime:
                 content_hash = compute_content_hash(identifier, fact or "")
                 existing_row = db.find_by_namespace_and_hash(target_namespace, content_hash)
                 if existing_row is not None:
+                    if memory_type is not None and existing_row.get("memory_type") != memory_type:
+                        raise PolicyError(
+                            409, "memory_type_conflict", "existing memory has a different type"
+                        )
                     if not matches_derivation(existing_row, meta_dict):
                         raise PolicyError(
                             409, "derivation_conflict", "existing memory has different derivation"
@@ -1009,6 +1032,7 @@ class HotMemRuntime:
                         content_hash=content_hash,
                         ttl_seconds=ttl_seconds,
                         namespace=target_namespace,
+                        memory_type=memory_type or "fact",
                         tags=tags_json,
                         provenance_json=json.dumps(provenance_dict, sort_keys=True)
                         if provenance_dict
@@ -1026,6 +1050,7 @@ class HotMemRuntime:
                         _commit=not bool(ctx.idempotency_key),
                     )
 
+            stored_type = db.get_memory(memory_id)["memory_type"]
             if ctx.idempotency_key:
                 db.put_operation_ledger(
                     caller_id=ctx.caller_id,
@@ -1036,7 +1061,11 @@ class HotMemRuntime:
                     memory_id=memory_id,
                     content_hash=content_hash,
                     response_json=json.dumps(
-                        {"memory_id": memory_id, "content_hash": content_hash},
+                        {
+                            "memory_id": memory_id,
+                            "content_hash": content_hash,
+                            "memory_type": stored_type,
+                        },
                         sort_keys=True,
                     ),
                     _commit=True,
@@ -1045,6 +1074,7 @@ class HotMemRuntime:
         response = {
             "memory_id": memory_id,
             "content_hash": content_hash,
+            "memory_type": stored_type,
             "trace_ms": round(t.ms, 2),
         }
         if deduplicated:
@@ -1317,7 +1347,11 @@ class HotMemRuntime:
         self,
         ctx: CallerContext,
         *,
-        identifier: str,
+        identifier: str | None,
+        namespace: str | None = None,
+        source: str | None = None,
+        memory_type: str | None = None,
+        cursor: str | None = None,
         order: str = "asc",
         limit: int = 100,
         valid_as_of: str | None = None,
@@ -1325,12 +1359,56 @@ class HotMemRuntime:
         correction_view: bool = False,
     ) -> dict[str, Any]:
         ctx.require_operation("read")
+        if not identifier and not namespace:
+            raise PolicyError(422, "selector_required", "identifier or namespace is required")
+        scope = hashlib.sha256(
+            json.dumps(
+                [
+                    identifier,
+                    namespace,
+                    source,
+                    memory_type,
+                    order,
+                    valid_as_of,
+                    known_as_of,
+                    correction_view,
+                    ctx.caller_id,
+                    ctx.namespace,
+                ]
+            ).encode()
+        ).hexdigest()
+        after = None
+        if cursor is not None:
+            try:
+                digest, timestamp, memory_id = json.loads(
+                    base64.b64decode(cursor, altchars=b"-_", validate=True)
+                )
+                if (
+                    digest != scope
+                    or not isinstance(timestamp, str)
+                    or not isinstance(memory_id, str)
+                ):
+                    raise ValueError
+                after = timestamp, memory_id
+            except (TypeError, ValueError):
+                raise PolicyError(400, "invalid_cursor", "invalid list cursor") from None
+        paged = (
+            namespace is not None
+            or source is not None
+            or memory_type is not None
+            or cursor is not None
+        )
         time_filters = _validated_time_filters(valid_as_of, known_as_of)
         row_filter = (
             (lambda row: ctx.can_access_row(row, operation="read"))
             if (ctx.policy_enforced or ctx.namespace is not None)
             else None
         )
+        if namespace is not None and ctx.namespace is not None and namespace != ctx.namespace:
+
+            def row_filter(row):
+                return False
+
         report = DisclosureReport() if ctx.policy_enforced else None
         row_transform = (
             (lambda row: ctx.apply_disclosure_to_row(row, report=report, operation="read"))
@@ -1347,7 +1425,9 @@ class HotMemRuntime:
 
                 def visible(row):
                     if not ctx.policy_enforced and ctx.namespace is not None:
-                        return row["namespace"] == ctx.namespace
+                        return row["namespace"] == ctx.namespace and (
+                            scope_filter is None or scope_filter(row)
+                        )
                     return (scope_filter is None or scope_filter(row)) and (
                         not ctx.policy_enforced
                         or ctx.apply_disclosure_to_row(
@@ -1367,20 +1447,54 @@ class HotMemRuntime:
             rows = db.list_by_identifier(
                 identifier,
                 order=order,
-                limit=limit,
+                limit=limit + int(paged),
+                namespace=namespace,
+                source=source,
+                memory_type=memory_type,
+                stable_order=paged,
+                after=after,
                 row_filter=row_filter,
                 row_transform=row_transform,
                 **time_filters,
             )
+        has_more = paged and len(rows) > limit
+        rows = rows[:limit]
         result: dict[str, Any] = {
             "memories": rows,
             "count": len(rows),
             "trace_ms": round(t.ms, 2),
         }
+        if has_more:
+            last = rows[-1]
+            result["next_cursor"] = base64.urlsafe_b64encode(
+                json.dumps([scope, last["created_at"], last["id"]]).encode()
+            ).decode()
         if ctx.policy_enforced and report is not None:
             result["disclosure"] = report.to_dict()
             result["policy_revision"] = self.policy.revision
         return result
+
+    def delete_memory(self, ctx: CallerContext, memory_id: str, *, reason: str = ""):
+        ctx.require_operation("write")
+        with self._write_slot() as db:
+            row = db.get_memory(memory_id)
+            if row is None:
+                raise PolicyError(404, "not_found", "memory not found")
+            if (
+                ctx.namespace is not None and ctx.namespace != row["namespace"]
+            ) or not ctx.can_access_namespace(row["namespace"], operation="write"):
+                raise PolicyError(403, "scope_denied", "namespace write access required")
+            delete_memory_record(db, memory_id, reason=reason)
+            if self.vector_index is not None:
+                try:
+                    self.vector_index.delete([memory_id])
+                except Exception as err:
+                    _trace.warn(
+                        "delete",
+                        "vector cleanup failed; rebuild the derived index",
+                        detail={"error": str(err)},
+                    )
+        return {"deleted": True, "memory_id": memory_id}
 
     def get_memory(self, ctx: CallerContext, memory_id: str) -> dict[str, Any] | None:
         ctx.require_operation("read")
@@ -1807,6 +1921,18 @@ class HotMemRuntime:
                         )
             return disclosed
 
+        def export_tombstones(db):
+            for row in db.list_tombstones():
+                if ctx.namespace is not None and row["namespace"] != ctx.namespace:
+                    continue
+                if row_filter is not None and not row_filter(row):
+                    continue
+                disclosed = ctx.apply_disclosure_to_row(
+                    {**row, "fact_text": row["reason"]}, operation="export"
+                )
+                if disclosed is not None:
+                    yield {**row, "reason": disclosed["fact_text"]}
+
         export_scope: dict[str, Any] | None = None
         report: DisclosureReport | None = None
         with self._write_slot() as db:
@@ -1858,6 +1984,26 @@ class HotMemRuntime:
                 row_transform=_prepare_export_row if ctx.policy_enforced else None,
                 redact_host_paths=ctx.redact_host_paths_enabled,
                 export_scope=export_scope,
+                tombstones=[
+                    {
+                        key: row[key]
+                        for key in (
+                            "memory_id",
+                            "namespace",
+                            "identifier",
+                            "content_hash",
+                            "reason",
+                            "deleted_at",
+                            "deleted_at_seq",
+                            "delete_event_id",
+                            "record_fingerprint",
+                            "origin_mount_id",
+                            "origin_replica_id",
+                            "origin_history_id",
+                        )
+                    }
+                    for row in export_tombstones(db)
+                ],
             )
         out: dict[str, Any] = {
             "exported": result.exported,

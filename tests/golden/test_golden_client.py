@@ -203,14 +203,16 @@ def test_sync_client_return_shapes(tmp_path):
         )
 
         added = client.add("v", "invoice risk")
-        assert_keys_exact(added, {"memory_id", "content_hash", "trace_ms"}, "client.add()")
+        assert_keys_exact(
+            added, {"memory_id", "content_hash", "memory_type", "trace_ms"}, "client.add()"
+        )
 
         client.add("v", "payment terms")
         results = client.search("invoice", top_k=1)
         assert isinstance(results, list)
         assert_keys_exact(
             results[0],
-            {"role", "content", "memory_id", "identifier", "score", "created_at"},
+            {"role", "content", "memory_id", "memory_type", "identifier", "score", "created_at"},
             "client.search()[0]",
         )
 
@@ -221,11 +223,13 @@ def test_sync_client_return_shapes(tmp_path):
             {
                 "id",
                 "identifier",
+                "memory_type",
                 "fact_text",
                 "importance",
                 "metadata_json",
                 "source",
                 "created_at",
+                "namespace",
             },
             "client.list()[0]",
         )

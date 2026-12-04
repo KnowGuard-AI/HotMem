@@ -262,3 +262,21 @@ def test_sync_and_async_sdk_context_and_tags_propagation(tmp_path: Path):
                 assert m1["provenance"]["harness_id"] == "codex"
 
         asyncio.run(verify_with_async_client())
+
+
+def test_add_custom_memory_type(mock_client: HotMemClient):
+    result = mock_client.add("character-a", "A character", memory_type="character")
+    assert result["memory_type"] == "character"
+    assert mock_client.get_memory(result["memory_id"])["memory_type"] == "character"
+
+
+def test_typed_add_retries_and_conflicts(mock_client: HotMemClient):
+    result = mock_client.add("typed", "body", memory_type="character", idempotency_key="typed-1")
+    retry = mock_client.add("typed", "body", memory_type="character", idempotency_key="typed-1")
+    assert retry["memory_id"] == result["memory_id"]
+    assert retry["memory_type"] == "character"
+
+    for memory_type, status in (("Character", 400), ("file", 400), ("note", 409)):
+        with pytest.raises(httpx.HTTPStatusError) as error:
+            mock_client.add("typed", "body", memory_type=memory_type)
+        assert error.value.response.status_code == status

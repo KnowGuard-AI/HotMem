@@ -61,6 +61,7 @@ DAEMON_ROUTE_INVENTORY: tuple[tuple[str, str, str], ...] = (
     ("POST", "/v1/search", "read"),
     ("GET", "/v1/memories", "read"),
     ("GET", "/v1/memory/{memory_id}", "read"),
+    ("DELETE", "/v1/memory/{memory_id}", "write"),
     ("GET", "/v1/memory/{memory_id}/lineage", "read"),
     ("POST", "/v1/memory/{memory_id}/hydrate", "read"),
     ("POST", "/v1/memory/hydrate-batch", "read"),
@@ -95,6 +96,7 @@ class AddRequest(BaseModel):
     """Add an inline fact OR a file reference."""
 
     identifier: str
+    memory_type: str | None = None
     fact: str | None = None
     file_uri: str | None = Field(
         default=None, description="file://, absolute, or relative path to backing file"
@@ -382,6 +384,7 @@ def create_app(
                 owned_runtime.add,
                 ctx,
                 identifier=req.identifier,
+                memory_type=req.memory_type,
                 fact=req.fact,
                 file_uri=req.file_uri,
                 byte_offset=req.byte_offset,
@@ -454,7 +457,11 @@ def create_app(
     @app.get("/v1/memories")
     async def list_memories(
         request: Request,
-        identifier: str,
+        identifier: str | None = None,
+        namespace: str | None = None,
+        source: str | None = None,
+        memory_type: str | None = None,
+        cursor: str | None = None,
         order: str = "asc",
         limit: int = 100,
         valid_as_of: str | None = None,
@@ -469,12 +476,23 @@ def create_app(
         return owned_runtime.list_memories(
             ctx,
             identifier=identifier,
+            namespace=namespace,
+            source=source,
+            memory_type=memory_type,
+            cursor=cursor,
             order=order,
             limit=limit,
             valid_as_of=valid_as_of,
             known_as_of=known_as_of,
             correction_view=correction_view,
         )
+
+    @app.delete("/v1/memory/{memory_id}")
+    async def delete_memory(memory_id: str, request: Request, reason: str = ""):
+        import asyncio
+
+        ctx = _resolve_caller(owned_runtime, request)
+        return await asyncio.to_thread(owned_runtime.delete_memory, ctx, memory_id, reason=reason)
 
     @app.get("/v1/memory/{memory_id}/lineage")
     async def derivation_detail(request: Request, memory_id: str, limit: int = MAX_SOURCES):

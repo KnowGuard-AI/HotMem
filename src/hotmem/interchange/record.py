@@ -27,6 +27,7 @@ from __future__ import annotations
 import base64
 import json
 import math
+import re
 import uuid
 from dataclasses import dataclass
 from typing import Any
@@ -45,7 +46,7 @@ VALID_TIERS: frozenset[str] = frozenset({"hot", "warm", "cold"})
 VALID_PROMOTION_STATES: frozenset[str] = frozenset(
     {"HOT", "WARM", "READY", "PROMOTED", "COLD", "ARCHIVED"}
 )
-VALID_MEMORY_TYPES: frozenset[str] = frozenset({"fact", "inline", "file"})
+MEMORY_TYPE_PATTERN = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 
 
 @dataclass(frozen=True)
@@ -600,13 +601,16 @@ def normalize_record(raw: dict[str, Any], *, default_source: str = "swap") -> di
     if (
         raw_memory_type is not None
         and raw_memory_type != ""
-        and (not isinstance(raw_memory_type, str) or raw_memory_type not in VALID_MEMORY_TYPES)
+        and (
+            not isinstance(raw_memory_type, str)
+            or not MEMORY_TYPE_PATTERN.fullmatch(raw_memory_type)
+        )
     ):
         _append_issue(
             validation_issues,
-            "invalid memory_type: expected 'fact' or 'file'",
+            "invalid memory_type: expected a lowercase type name",
         )
-    memory_type = "file" if raw_memory_type == "file" else "fact"
+    memory_type = "fact" if raw_memory_type in (None, "", "inline") else raw_memory_type
 
     raw_byte_offset = raw.get("byte_offset")
     byte_offset = _as_int(raw_byte_offset)
@@ -899,8 +903,8 @@ def validate_record(record: dict[str, Any]) -> list[str]:
         _append_issue(issues, "record has neither identifier nor fact_text")
 
     memory_type = record.get("memory_type", "fact")
-    if memory_type not in VALID_MEMORY_TYPES:
-        _append_issue(issues, "invalid memory_type: expected 'fact' or 'file'")
+    if not isinstance(memory_type, str) or not MEMORY_TYPE_PATTERN.fullmatch(memory_type):
+        _append_issue(issues, "invalid memory_type: expected a lowercase type name")
 
     if memory_type == "file":
         if not record.get("source_uri"):
