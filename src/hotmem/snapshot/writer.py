@@ -138,6 +138,7 @@ def write_snapshot_v2(
     row_transform: Any | None = None,
     redact_host_paths: bool = False,
     export_scope: dict[str, Any] | None = None,
+    tombstones: list[dict[str, Any]] | None = None,
 ) -> SnapshotResult:
     """Write the full v2 snapshot directory.
 
@@ -269,6 +270,15 @@ def write_snapshot_v2(
         per_file: dict[str, FileEntry] = {
             MEMORIES_NAME: FileEntry(size=payload_bytes, sha256=payload_hasher.hexdigest()),
         }
+        tombstone_path = out_dir / "tombstones.jsonl"
+        if tombstones:
+            payload = "".join(json.dumps(row, sort_keys=True) + "\n" for row in tombstones)
+            tombstone_path.write_bytes(payload.encode("utf-8"))
+            per_file[tombstone_path.name] = FileEntry(
+                size=tombstone_path.stat().st_size, sha256=sha256_file(tombstone_path)
+            )
+        else:
+            tombstone_path.unlink(missing_ok=True)
         # List attachment files in deterministic (sorted) order.
         attachment_entries: list[AttachmentEntry] = []
         if attachments_dir.exists():

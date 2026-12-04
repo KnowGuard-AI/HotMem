@@ -484,7 +484,7 @@ def test_legacy_defaults_distinguish_missing_from_explicit_empty_zero_or_false()
         ({"promotion_state": "SUPER_HOT"}, "promotion_state"),
         ({"promotion_candidate": 2}, "promotion_candidate"),
         ({"promotion_candidate": "maybe"}, "promotion_candidate"),
-        ({"memory_type": "executable"}, "memory_type"),
+        ({"memory_type": "Invalid Type"}, "memory_type"),
         ({"byte_offset": -1}, "byte_offset"),
         ({"byte_offset": 1.5}, "byte_offset"),
         ({"byte_length": -5}, "byte_length"),

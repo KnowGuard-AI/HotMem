@@ -125,6 +125,7 @@ def snapshot(
     row_transform: object | None = None,
     redact_host_paths: bool = False,
     export_scope: dict[str, object] | None = None,
+    tombstones: list[dict] | None = None,
 ) -> SnapshotResult:
     """Export the DB to ``path`` using the format inferred from the path.
 
@@ -161,6 +162,7 @@ def snapshot(
         row_transform=row_transform,
         redact_host_paths=redact_host_paths,
         export_scope=export_scope,
+        tombstones=tombstones,
     )
 
 

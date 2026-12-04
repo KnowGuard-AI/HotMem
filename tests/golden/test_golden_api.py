@@ -58,10 +58,13 @@ def test_add_minimal_payload_shape(client):
     )
     assert resp.status_code == 200
     body = resp.json()
-    assert_keys_exact(body, {"memory_id", "content_hash", "trace_ms"}, "POST /v1/add (minimal)")
+    assert_keys_exact(
+        body, {"memory_id", "content_hash", "memory_type", "trace_ms"}, "POST /v1/add (minimal)"
+    )
     assert mask(body) == {
         "memory_id": "<uuid>",
         "content_hash": "<hash>",
+        "memory_type": "<str>",
         "trace_ms": "<float>",
     }
 
@@ -81,10 +84,13 @@ def test_add_extended_payload_shape(client):
     )
     assert resp.status_code == 200
     body = resp.json()
-    assert_keys_exact(body, {"memory_id", "content_hash", "trace_ms"}, "POST /v1/add (extended)")
+    assert_keys_exact(
+        body, {"memory_id", "content_hash", "memory_type", "trace_ms"}, "POST /v1/add (extended)"
+    )
     assert mask(body) == {
         "memory_id": "<uuid>",
         "content_hash": "<hash>",
+        "memory_type": "<str>",
         "trace_ms": "<float>",
     }
 
@@ -118,7 +124,7 @@ def test_search_message_object_keys_locked(client):
     msg = resp.json()["memories"][0]
     assert_keys_exact(
         msg,
-        {"role", "content", "memory_id", "identifier", "score", "created_at"},
+        {"role", "content", "memory_id", "memory_type", "identifier", "score", "created_at"},
         "search message object",
     )
     assert msg["role"] == "system"

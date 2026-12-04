@@ -489,6 +489,17 @@ def hydrate_v2(
             db.delete_replay_watermarks(restored_ids, _commit=False)
             db.delete_meta("last_replay_cursor", _commit=False)
             db.set_meta("history_epoch_start_seq", "0", _commit=False)
+            if "tombstones.jsonl" in manifest.files:
+                with (snapshot_dir / "tombstones.jsonl").open(encoding="utf-8") as entries:
+                    for entry in entries:
+                        tombstone = json.loads(entry)
+                        memory_id = tombstone["memory_id"]
+                        if memory_id in package_ids:
+                            raise ValueError("snapshot contains both a live row and its tombstone")
+                        if target_namespace is not None:
+                            tombstone["namespace"] = target_namespace
+                        if db.get_memory(memory_id) is None and db.get_tombstone(memory_id) is None:
+                            db.record_tombstone(**tombstone, _commit=False)
             if record_clone:
                 from hotmem.interchange.fingerprint import state_fingerprint
 

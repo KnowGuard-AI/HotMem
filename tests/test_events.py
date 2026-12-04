@@ -193,7 +193,7 @@ def test_regression_add_response_unchanged(client: TestClient):
     )
     assert resp.status_code == 200
     data = resp.json()
-    assert set(data.keys()) == {"memory_id", "content_hash", "trace_ms"}
+    assert set(data.keys()) == {"memory_id", "content_hash", "memory_type", "trace_ms"}
 
 
 def test_regression_search_response_unchanged(client: TestClient):

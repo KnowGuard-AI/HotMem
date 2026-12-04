@@ -371,6 +371,7 @@ def search_memories(
                 "role": "system",
                 "content": content,
                 "memory_id": item["id"],
+                "memory_type": item.get("memory_type", "fact"),
                 "identifier": item["identifier"],
                 "score": round(item["final_score"], 4),
                 "created_at": item.get("created_at"),

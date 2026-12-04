@@ -219,7 +219,15 @@ def test_mcp_search_result_shape_locked(tmp_path):
         assert set(payload) == {"memories", "count", "trace_ms"}
         assert payload["count"] == len(payload["memories"])
         msg = payload["memories"][0]
-        assert set(msg) == {"role", "content", "memory_id", "identifier", "score", "created_at"}
+        assert set(msg) == {
+            "role",
+            "content",
+            "memory_id",
+            "memory_type",
+            "identifier",
+            "score",
+            "created_at",
+        }
         assert msg["role"] == "system"
     finally:
         st.db.close()
@@ -240,6 +248,7 @@ def test_mcp_list_result_shape_locked(tmp_path):
         assert set(row) == {
             "id",
             "identifier",
+            "memory_type",
             "fact_text",
             "importance",
             "metadata_json",
