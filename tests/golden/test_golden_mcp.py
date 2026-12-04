@@ -254,6 +254,7 @@ def test_mcp_list_result_shape_locked(tmp_path):
             "metadata_json",
             "source",
             "created_at",
+            "namespace",
         }
     finally:
         st.db.close()

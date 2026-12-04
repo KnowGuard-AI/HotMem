@@ -229,6 +229,7 @@ def test_sync_client_return_shapes(tmp_path):
                 "metadata_json",
                 "source",
                 "created_at",
+                "namespace",
             },
             "client.list()[0]",
         )

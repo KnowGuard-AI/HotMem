@@ -417,7 +417,14 @@ and list responses include the stored type.
 `GET /v1/memories` requires `identifier` or `namespace`. Filters combine
 with exact matches on `source` and `memory_type`. For filtered scans,
 pass the response's `next_cursor` back as `cursor` with the same filters and
-order. In Python, `list_with_disclosure()` returns the page envelope.
+order. In Python, `list_with_disclosure()` returns the page envelope. Each listed row includes its
+`namespace`.
+
+An add whose namespace, `identifier` and fact text match a live row returns
+that row with `deduplicated: true`, even when its metadata differs. An app
+that mirrors changing documents under the same text should put a version or
+content hash in the fact text, so a changed document becomes a new row that
+the app can then replace with `delete()`.
 
 `DELETE /v1/memory/{memory_id}` accepts an optional `reason` query parameter.
 The Python clients expose `delete(memory_id, reason="")`. Deletion requires

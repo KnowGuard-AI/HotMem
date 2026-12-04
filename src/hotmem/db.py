@@ -2916,7 +2916,8 @@ class MemoryDB:
         if row_filter is None and row_transform is None:
             rows = self._conn.execute(
                 f"""SELECT id, identifier, memory_type, fact_text, importance, metadata_json,
-                           source, created_at, tags, provenance_json{self._temporal_select()}
+                           source, created_at, namespace, tags,
+                           provenance_json{self._temporal_select()}
                     FROM memories
                     WHERE {where}
                       AND {_ttl_live()}{temporal_sql}

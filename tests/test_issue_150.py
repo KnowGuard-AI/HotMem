@@ -39,6 +39,8 @@ def test_daemon_mirror(tmp_path):
             }
 
         assert listed() == set(ids)
+        rows = client.get("/v1/memories", params=params).raise_for_status().json()["memories"]
+        assert {row["namespace"] for row in rows} == {"herofactory/demo"}
         page = client.get("/v1/memories", params={**params, "limit": 1}).raise_for_status().json()
         assert len(page["memories"]) == 1
         rest = (
