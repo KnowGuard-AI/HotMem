@@ -197,7 +197,13 @@ Closing or restarting the MCP host closes only the `stdio` relay; the daemon and
     tombstone. Access is rebuilt from the daemon's last loaded policy: if
     `policy.json` changed, reload first. A literal `revoked: true` in the
     policy file stays in force and is listed in the response's
-    `still_revoked`.
+    `still_revoked`. Revoking a caller also revokes approvals whose audience
+    names it, so an unrevoked approval can stay denied by a caller tombstone:
+    the response lists it in `blocked_by_revoked_callers` and the `note` says
+    to unrevoke those callers.
+  - The CLI prints `durable` and `audit_recorded` for every revoke/unrevoke,
+    and any `warning` or `note` on stderr. It exits nonzero when the change
+    is not durable (a persistence failure, or an in-memory database).
   - If the store cannot be written, the request fails with
     `revocation_not_durable` / `unrevoke_not_durable`, the in-memory denial
     remains, and `store_state` says whether the file is `unchanged` or

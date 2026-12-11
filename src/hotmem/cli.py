@@ -2579,6 +2579,46 @@ def policy():
     """Manage daemon policy at runtime (#110: immediate revocation)."""
 
 
+def _raise_policy_mutation_error(err: Exception) -> None:
+    """Like _raise_cli_http_error, but keep revoke/unrevoke outcome fields (#163)."""
+    import httpx
+
+    if isinstance(err, httpx.HTTPStatusError):
+        try:
+            body = err.response.json()
+        except Exception:
+            body = None
+        if isinstance(body, dict) and "durable" in body:
+            outcome = ", ".join(
+                f"{k}={str(body[k]).lower() if isinstance(body[k], bool) else body[k]}"
+                for k in ("durable", "store_state", "audit_recorded")
+                if k in body
+            )
+            code = body.get("error") or f"http_{err.response.status_code}"
+            raise click.ClickException(f"{code}: {body.get('message')} ({outcome})") from err
+    _raise_cli_http_error(err)
+
+
+def _report_policy_mutation(label: str, res: dict[str, Any], **kv: Any) -> None:
+    """Print a revoke/unrevoke result; exit nonzero unless it is durable (#163)."""
+    durable = res.get("durable") is True
+    get_renderer().summary(
+        label,
+        **kv,
+        durable=str(durable).lower(),
+        audit_recorded=str(res.get("audit_recorded") is True).lower(),
+    )
+    for key in ("warning", "note"):
+        if res.get(key):
+            click.echo(f"{key}: {res[key]}", err=True)
+    if not durable:
+        state = res.get("store_state") or "unknown"
+        raise click.ClickException(
+            f"{label} applied but not durable (store_state={state}); "
+            "it may not survive a daemon restart"
+        )
+
+
 @policy.command("revoke")
 @click.option("--url", required=True, help="Running daemon URL.")
 @click.option("--token", "daemon_token", default=None, envvar="HOTMEM_TOKEN")
@@ -2606,9 +2646,10 @@ def policy_revoke(
         ) as client:
             res = client.revoke_policy(caller_id=caller_id, approval_id=approval_id)
     except Exception as err:
-        _raise_cli_http_error(err)
-    get_renderer().summary(
+        _raise_policy_mutation_error(err)
+    _report_policy_mutation(
         "policy-revoke",
+        res,
         revoked=res["revoked"],
         caller_id=res.get("caller_id") or "-",
         approval_id=res.get("approval_id") or "-",
@@ -2643,10 +2684,11 @@ def policy_unrevoke(
         ) as client:
             res = client.unrevoke_policy(caller_id=caller_id, approval_id=approval_id)
     except Exception as err:
-        _raise_cli_http_error(err)
+        _raise_policy_mutation_error(err)
     still = res.get("still_revoked") or {}
-    get_renderer().summary(
+    _report_policy_mutation(
         "policy-unrevoke",
+        res,
         unrevoked=res["unrevoked"],
         caller_id=res.get("caller_id") or "-",
         approval_id=res.get("approval_id") or "-",

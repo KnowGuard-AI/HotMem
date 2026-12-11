@@ -1296,6 +1296,189 @@ def test_policy_audit_events_are_allow_listed_and_management_only(
         _assert_no_any_secrets(json.dumps(client.get("/v1/events", headers=_OPS).json()))
 
 
+def test_unrevoked_approval_blocked_by_caller_tombstone_reports_caller(tmp_path: Path):
+    with TestClient(_share_app(tmp_path)) as client:
+        ids = _seed(client)
+        client.post("/v1/policy/revoke", headers=_OPS, json={"approval_id": "share-x"})
+        client.post("/v1/policy/revoke", headers=_OPS, json={"caller_id": "recipient"})
+        res = client.post("/v1/policy/unrevoke", headers=_OPS, json={"approval_id": "share-x"})
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["still_revoked"] == {"caller_ids": [], "approval_ids": ["share-x"]}
+        assert body["blocked_by_revoked_callers"] == {"share-x": ["recipient"]}
+        assert "unrevoke those callers" in body["note"]
+        assert "'recipient'" in body["note"]
+        assert "policy.json" not in body["note"]
+
+        res = client.post("/v1/policy/unrevoke", headers=_OPS, json={"caller_id": "recipient"})
+        assert res.status_code == 200 and "note" not in res.json()
+        assert _access(client, ids) == _OPEN
+
+
+def test_unrevoke_audit_failure_keeps_durable_result_and_warns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from hotmem import runtime as runtime_mod
+
+    with TestClient(_app(tmp_path)) as client:
+        client.post("/v1/policy/revoke", headers=_OPS, json={"caller_id": "caller-a"})
+
+        def no_audit(*_a, **_k):
+            raise RuntimeError("audit down")
+
+        monkeypatch.setattr(runtime_mod, "append_event", no_audit)
+        res = client.post("/v1/policy/unrevoke", headers=_OPS, json={"caller_id": "caller-a"})
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["durable"] is True and body["unrevoked"] == 1
+        assert body["audit_recorded"] is False
+        assert "audit event was not recorded" in body["warning"]
+        assert client.post("/v1/search", headers=_A, json=_SEARCH).status_code == 200
+    assert RevocationStore.for_db(tmp_path / "hotmem.sqlite").load() == RevocationState()
+
+
+def test_unrevoke_during_reload_waits_and_is_not_undone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from hotmem import runtime as runtime_mod
+
+    app = _app(tmp_path)
+    store = RevocationStore.for_db(tmp_path / "hotmem.sqlite")
+    with TestClient(app) as client:
+        client.post("/v1/policy/revoke", headers=_OPS, json={"caller_id": "caller-a"})
+        rt = app.state.runtime
+        ops = rt.resolve_caller(token=_TOKEN_OPS)
+        lock = _TrackingLock(rt._policy_lock, "reload", "unrevoke")
+        snapshot_taken = threading.Event()
+        release_reload = threading.Event()
+        errors: list[BaseException] = []
+        real_apply = runtime_mod.apply_persisted_revocations
+
+        def apply_then_pause(*args, **kwargs):
+            # Reload has snapshotted caller-a's tombstone; hold it here.
+            result = real_apply(*args, **kwargs)
+            snapshot_taken.set()
+            assert release_reload.wait(timeout=5)
+            return result
+
+        def run(fn, *args, **kwargs):
+            try:
+                fn(*args, **kwargs)
+            except BaseException as err:  # surfaced below
+                errors.append(err)
+
+        with monkeypatch.context() as m:
+            m.setattr(rt, "_policy_lock", lock)
+            m.setattr(runtime_mod, "apply_persisted_revocations", apply_then_pause)
+            reloader = threading.Thread(target=run, args=(rt.reload_policy, ops), name="reload")
+            unrevoker = threading.Thread(
+                target=run,
+                args=(rt.unrevoke_policy, ops),
+                kwargs={"caller_id": "caller-a"},
+                name="unrevoke",
+            )
+            try:
+                reloader.start()
+                assert snapshot_taken.wait(timeout=5)
+                unrevoker.start()
+                assert lock.attempted["unrevoke"].wait(timeout=5)
+                assert not lock.acquired["unrevoke"].is_set()
+                assert "caller-a" in store.load().callers
+            finally:
+                release_reload.set()
+                reloader.join(timeout=5)
+                unrevoker.join(timeout=5)
+            assert not reloader.is_alive() and not unrevoker.is_alive()
+            assert errors == []
+            assert lock.order == ["reload", "unrevoke"]
+
+        # The stale reload snapshot did not re-revoke caller-a.
+        assert client.post("/v1/search", headers=_A, json=_SEARCH).status_code == 200
+        assert client.post("/v1/policy/reload", headers=_OPS).status_code == 200
+        assert client.post("/v1/search", headers=_A, json=_SEARCH).status_code == 200
+    assert store.load() == RevocationState()
+
+
+class _AppDaemonClient:
+    """Stand-in for the CLI's daemon client, routed through a TestClient."""
+
+    def __init__(self, client: TestClient, token: str) -> None:
+        self._client = client
+        self._headers = {"Authorization": f"Bearer {token}"}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc) -> None:
+        return None
+
+    def _post(self, path: str, caller_id, approval_id) -> dict:
+        body = {k: v for k, v in (("caller_id", caller_id), ("approval_id", approval_id)) if v}
+        resp = self._client.post(path, headers=self._headers, json=body)
+        resp.raise_for_status()
+        return resp.json()
+
+    def revoke_policy(self, *, caller_id=None, approval_id=None) -> dict:
+        return self._post("/v1/policy/revoke", caller_id, approval_id)
+
+    def unrevoke_policy(self, *, caller_id=None, approval_id=None) -> dict:
+        return self._post("/v1/policy/unrevoke", caller_id, approval_id)
+
+
+def _cli(monkeypatch: pytest.MonkeyPatch, client: TestClient, *args: str):
+    from hotmem import cli as cli_mod
+
+    monkeypatch.setattr(
+        cli_mod, "_make_daemon_client", lambda _url, **kw: _AppDaemonClient(client, kw["token"])
+    )
+    return CliRunner().invoke(
+        main, ["policy", *args, "--url", "http://testserver", "--token", _TOKEN_OPS]
+    )
+
+
+def test_cli_reports_durability_audit_and_notes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from hotmem import runtime as runtime_mod
+
+    with TestClient(_share_app(tmp_path)) as client:
+        ok = _cli(monkeypatch, client, "revoke", "--caller", "recipient")
+        assert ok.exit_code == 0, ok.output
+        assert "durable=true" in ok.output and "audit_recorded=true" in ok.output
+
+        note = _cli(monkeypatch, client, "unrevoke", "--approval", "share-x")
+        assert note.exit_code == 0, note.output
+        assert "note: approval 'share-x'" in note.stderr
+        assert "unrevoke those callers" in note.stderr
+
+        with monkeypatch.context() as m:
+            m.setattr(runtime_mod, "append_event", mock.Mock(side_effect=RuntimeError("down")))
+            unaudited = _cli(m, client, "unrevoke", "--caller", "recipient")
+            assert unaudited.exit_code == 0, unaudited.output
+            assert "durable=true" in unaudited.output
+            assert "audit_recorded=false" in unaudited.output
+            assert "warning: policy change applied, but its audit event" in unaudited.stderr
+
+            _inject(m, "replace")
+            failed = _cli(m, client, "revoke", "--caller", "caller-a")
+            assert failed.exit_code != 0
+            assert "revocation_not_durable" in failed.output
+            assert "durable=false, store_state=unchanged, audit_recorded=false" in failed.output
+
+
+def test_cli_nondurable_in_memory_mutation_exits_nonzero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    policy_path = _write_share_policy(tmp_path / "policy.json")
+    app = create_app(db_path=":memory:", policy=PolicyConfig.load(policy_path))
+    with TestClient(app) as client:
+        res = _cli(monkeypatch, client, "revoke", "--caller", "caller-a")
+        assert res.exit_code != 0
+        assert "durable=false" in res.output
+        assert "in-memory database" in res.stderr
+        assert "not durable (store_state=in_memory)" in res.output
+        # The denial itself still applied in this process.
+        assert client.post("/v1/search", headers=_A, json=_SEARCH).status_code == 403
+
+
 def test_async_client_unrevoke_wrapper(tmp_path: Path):
     import asyncio
 

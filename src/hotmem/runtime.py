@@ -784,6 +784,17 @@ class HotMemRuntime:
                     )
                 ),
             }
+            # A caller tombstone cascades to approvals naming it in their
+            # audience, so a cleared approval can stay denied by one.
+            blocked_by = {
+                a: sorted(set(sa.audience) & self._pinned.callers)
+                for a in still_revoked["approval_ids"]
+                for cr in self._source_policy.credentials
+                for sa in cr.share_approvals
+                if sa.approval_id == a
+                and not sa.revoked
+                and set(sa.audience) & self._pinned.callers
+            }
         if failure is not None:
             uncertain = isinstance(failure, RevocationCommitUncertain)
             store_state = "indeterminate" if uncertain else "unchanged"
@@ -840,11 +851,24 @@ class HotMemRuntime:
             "still_revoked": still_revoked,
             "policy_revision": revision,
         }
+        if blocked_by:
+            out["blocked_by_revoked_callers"] = blocked_by
         notes: list[str] = []
-        if still_revoked["caller_ids"] or still_revoked["approval_ids"]:
+        for a, callers in sorted(blocked_by.items()):
+            names = ", ".join(repr(c) for c in callers)
             notes.append(
-                "tombstone cleared, but the loaded policy still revokes these targets; "
-                "edit policy.json and reload to restore them"
+                f"approval {a!r} tombstone cleared, but it stays revoked because audience "
+                f"caller(s) {names} are still revoked; unrevoke those callers to restore it"
+            )
+        by_policy = [
+            *still_revoked["caller_ids"],
+            *(a for a in still_revoked["approval_ids"] if a not in blocked_by),
+        ]
+        if by_policy:
+            notes.append(
+                f"tombstone cleared, but the loaded policy still revokes "
+                f"{', '.join(repr(t) for t in by_policy)}; edit policy.json and reload "
+                f"to restore"
             )
         if not durable:
             out["store_state"] = "in_memory"
