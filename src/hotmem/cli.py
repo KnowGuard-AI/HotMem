@@ -87,6 +87,41 @@ def _resolve_embedder_or_fail(
     return embedder
 
 
+def _flag_origin(name: str, envvar: str) -> str:
+    """Name where a store option came from, for error messages."""
+    ctx = click.get_current_context(silent=True)
+    if ctx is not None:
+        source = ctx.get_parameter_source(name)
+        if source is click.core.ParameterSource.ENVIRONMENT:
+            return f"{envvar} (environment)"
+    return f"--{name.removesuffix('_path')}"
+
+
+def _reconcile_mount_and_db(mount: str | None, db_path: str | None) -> str | None:
+    """Accept --mount with a --db that names the mount's own database.
+
+    A mount always serves ``<mount>/hotmem.sqlite``. Passing that same path
+    with --db (often through ``HOTMEM_DB``) is redundant, not a conflict, so
+    it is accepted and the mount wins. A --db pointing anywhere else is
+    refused, naming where each value came from, because silently ignoring it
+    would serve a different store than the caller asked for. Returns the
+    db_path to keep: ``None`` when the mount supplies it.
+    """
+    if not (mount and db_path):
+        return db_path
+    # Resolve exactly as serve, mcp and bootstrap_mount do (no ~ expansion),
+    # then follow a symlinked database file on both sides.
+    mount_db = (_Path(mount).resolve() / "hotmem.sqlite").resolve()
+    if _Path(db_path).resolve() == mount_db:
+        return None
+    raise click.ClickException(
+        f"{_flag_origin('mount', 'HOTMEM_MOUNT')} serves {mount_db}, but "
+        f"{_flag_origin('db_path', 'HOTMEM_DB')} names a different store ({db_path}). "
+        "Drop --db (or unset HOTMEM_DB) to serve the mount, or drop --mount to serve "
+        "that database directly."
+    )
+
+
 def _guard_default_embedding_space(
     embedder, embedder_spec: str | None, db_path, *, model_path: str | None = None
 ) -> None:
@@ -1127,8 +1162,7 @@ def serve(
     from hotmem.policy import PolicyConfig
     from hotmem.server import create_app
 
-    if mount and db_path:
-        raise click.ClickException("pass either --mount or --db, not both")
+    db_path = _reconcile_mount_and_db(mount, db_path)
     if not mount and not db_path:
         raise click.ClickException(
             "serve requires an explicit store: pass --mount DIR or --db PATH "
@@ -1349,6 +1383,8 @@ def mcp(
         raise click.ClickException(
             "pass either --url (daemon relay mode) or --mount/--db (embedded mode), not both"
         )
+    if not url:
+        db_path = _reconcile_mount_and_db(mount, db_path)
     if not url and not mount and not db_path:
         raise click.ClickException(
             "mcp requires an explicit target: pass --url URL for daemon relay mode "
@@ -1919,6 +1955,18 @@ def add(
     help="Abstain from results below this inclusive final-score threshold.",
 )
 @click.option(
+    "--tag",
+    "tags",
+    multiple=True,
+    help="Keep memories carrying this tag (repeatable; any tag matches).",
+)
+@click.option(
+    "--reserve-tag",
+    "reserve_tags",
+    multiple=True,
+    help="Memories carrying this tag take the first result slots (repeatable).",
+)
+@click.option(
     "--json",
     "as_json",
     is_flag=True,
@@ -1932,6 +1980,8 @@ def search(
     url: str | None,
     top_k: int,
     min_score: float | None,
+    tags: tuple[str, ...],
+    reserve_tags: tuple[str, ...],
     valid_as_of: str | None,
     known_as_of: str | None,
     as_json: bool,
@@ -1948,6 +1998,8 @@ def search(
     With --db the query is embedded locally under --embedder (default: hash);
     with --url the running daemon's embedder applies. --namespace scopes the
     results; --min-score lets the search abstain below a final-score cutoff.
+    --tag keeps memories carrying a tag; --reserve-tag puts memories carrying
+    a tag in the first result slots.
     """
     rows = _run_search(
         query,
@@ -1955,6 +2007,8 @@ def search(
         url=url,
         top_k=top_k,
         min_score=min_score,
+        tags=list(tags) or None,
+        reserve_tags=list(reserve_tags) or None,
         valid_as_of=valid_as_of,
         known_as_of=known_as_of,
         embedder_spec=embedder_spec,
@@ -1989,6 +2043,8 @@ def _run_search(
     expected_store_id: str | None = None,
     embedder_spec: str | None = None,
     embedder_model_path: str | None = None,
+    tags: list[str] | None = None,
+    reserve_tags: list[str] | None = None,
 ) -> list[dict]:
     """Resolve backend (HTTP server or local DB) and return search rows."""
     if url is not None and db_path is not None:
@@ -1998,11 +2054,15 @@ def _run_search(
             "--embedder applies to --db searches; with --url the daemon's embedder is used"
         )
 
-    time_filters = {
+    search_options = {
         name: value
         for name, value in (("valid_as_of", valid_as_of), ("known_as_of", known_as_of))
         if value is not None
     }
+    # Passed only when given, so existing call shapes are unchanged.
+    search_options.update(
+        {name: value for name, value in (("tags", tags), ("reserve_tags", reserve_tags)) if value}
+    )
 
     if url is not None:
         try:
@@ -2019,7 +2079,7 @@ def _run_search(
                 top_k=top_k,
                 namespace=namespace,
                 min_score=min_score,
-                **time_filters,
+                **search_options,
             )
         except Exception as err:
             _raise_cli_http_error(err)
@@ -2039,7 +2099,7 @@ def _run_search(
             embedder=embedder,
             namespace=namespace,
             min_score=min_score,
-            **time_filters,
+            **search_options,
         )
     except ValueError as err:
         raise click.ClickException(str(err)) from err
@@ -2990,6 +3050,147 @@ def handoff_hydrate(
         already_applied=result.already_applied,
         brief=result.brief_identifier,
         **result.disposition(),
+    )
+
+
+@handoff.command("receive")
+@click.argument("package", type=click.Path(exists=True))
+@click.option("--db", "db_path", default=None, type=click.Path(), help="Target database path.")
+@click.option("--url", default=None, help="Running daemon URL (e.g. http://127.0.0.1:8711).")
+@click.option(
+    "--query",
+    "queries",
+    multiple=True,
+    help="Search the target after hydrating (repeatable), in the same process.",
+)
+@click.option("--top-k", "top_k", default=5, type=click.IntRange(1, 100), help="Results per query.")
+@click.option("--json", "as_json", is_flag=True, help="Emit one JSON report.")
+@_daemon_client_options
+@_embedder_options
+def handoff_receive(
+    package: str,
+    db_path: str | None,
+    url: str | None,
+    queries: tuple[str, ...],
+    top_k: int,
+    as_json: bool,
+    daemon_token: str | None,
+    daemon_session_id: str | None,
+    daemon_source: str | None,
+    daemon_namespace: str | None,
+    expected_store_id: str | None,
+    embedder_spec: str | None,
+    embedder_model_path: str | None,
+):
+    """Verify, hydrate and optionally search a handoff package in one process.
+
+    Equivalent to `handoff verify`, `handoff hydrate` and `search`, without
+    paying process start-up, store opening and embedder loading three times.
+    Verification is fail-closed and happens before any write; a repeated
+    receive of the same package is a no-op (already_applied).
+    """
+    if url is not None and db_path is not None:
+        raise click.ClickException("pass either --db or --url, not both")
+    if url is None and db_path is None:
+        raise click.ClickException("handoff receive requires --db PATH or --url URL")
+    if url is not None and (embedder_spec or embedder_model_path):
+        raise click.ClickException(
+            "--embedder applies to --db targets; with --url the daemon's embedder is used"
+        )
+
+    from hotmem.trace import Timer
+
+    searches: list[dict[str, Any]] = []
+    with Timer() as t:
+        if url is not None:
+            try:
+                with _make_daemon_client(
+                    url,
+                    token=daemon_token,
+                    session_id=daemon_session_id,
+                    source=daemon_source,
+                    namespace=daemon_namespace,
+                    expected_store_id=expected_store_id,
+                ) as client:
+                    res = client.handoff_hydrate(package)
+                    for query in queries:
+                        found = client.search(query, top_k=top_k, namespace=daemon_namespace)
+                        rows = found["memories"] if isinstance(found, dict) else found
+                        searches.append({"query": query, "memories": rows})
+            except Exception as err:
+                _raise_cli_http_error(err)
+            hydrate = {
+                "loaded": res["loaded"],
+                "skipped": res["skipped"],
+                "invalid": res.get("invalid", 0),
+                "already_applied": res.get("already_applied", False),
+                "brief": res.get("brief"),
+            }
+            identity = {
+                "handoff_id": res["handoff_id"],
+                "package_id": res["package_id"],
+                "mode": res.get("mode"),
+            }
+        else:
+            assert db_path is not None
+            from hotmem.db import MemoryDB
+            from hotmem.handoff.hydrate import hydrate_handoff as do_hydrate
+            from hotmem.handoff.verify import HandoffError
+            from hotmem.mount import StoreOwnershipError, store_ownership
+            from hotmem.search import search_memories
+
+            embedder = _resolve_embedder_or_fail(
+                embedder_spec, embedder_model_path, db_path=db_path
+            )
+            try:
+                with store_ownership(db_path):
+                    db = MemoryDB(db_path)
+                    try:
+                        result = do_hydrate(db, package, embedder=embedder)
+                        for query in queries:
+                            rows = search_memories(db, query, top_k=top_k, embedder=embedder)
+                            searches.append({"query": query, "memories": rows})
+                    except HandoffError as err:
+                        raise click.ClickException(
+                            f"hydration not applied — verification failed ({err.reason}): {err}"
+                        ) from err
+                    finally:
+                        db.close()
+            except StoreOwnershipError as err:
+                raise click.ClickException(str(err)) from err
+            hydrate = {
+                "loaded": result.loaded,
+                "skipped": result.skipped_dupes,
+                "invalid": result.invalid,
+                "already_applied": result.already_applied,
+                "brief": result.brief_identifier,
+                **result.disposition(),
+            }
+            identity = {
+                "handoff_id": result.handoff_id,
+                "package_id": result.package_id,
+                "mode": result.mode,
+            }
+
+    report = {
+        "verified": True,
+        **identity,
+        "hydrate": hydrate,
+        "searches": searches,
+        "trace_ms": round(t.ms, 2),
+    }
+    if as_json:
+        click.echo(json.dumps(report, indent=2, default=str))
+        return
+    get_renderer().summary(
+        "handoff-receive",
+        handoff_id=identity["handoff_id"],
+        package_id=str(identity["package_id"])[:12],
+        loaded=hydrate["loaded"],
+        skipped=hydrate["skipped"],
+        already_applied=hydrate["already_applied"],
+        searches=len(searches),
+        hits=sum(len(s["memories"]) for s in searches),
     )
 
 

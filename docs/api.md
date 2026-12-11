@@ -114,6 +114,15 @@ Content-Type: application/json
 
 Returns ranked `memories` (LLM-ready message objects) with `count` and `trace_ms`.
 
+Optional fields: `namespace`, `min_score`, `valid_as_of`, `known_as_of`,
+`correction_view`, and (#113) `tags` and `reserve_tags`. `tags` keeps
+memories carrying any of the listed tags. `reserve_tags` gives eligible
+memories carrying any of them the first result slots, in score order, and
+adds `"reserved": true|false` to every returned memory. Each list holds at
+most 32 non-empty strings; a malformed list returns `422`. Reservation never
+changes a score or bypasses another filter. See
+[tag filters and reserved slots](retrieval-quality.md#tag-filters-and-reserved-slots-113).
+
 ### Exact-identifier recall: `GET /v1/memories`
 
 ```http

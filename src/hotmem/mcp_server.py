@@ -103,6 +103,21 @@ _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             "min_score": {"type": "number", "minimum": 0.0, "maximum": 1.0},
             "valid_as_of": {"type": "string", "format": "date-time"},
             "known_as_of": {"type": "string", "format": "date-time"},
+            "tags": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1},
+                "maxItems": 32,
+                "description": "Keep memories carrying any of these tags.",
+            },
+            "reserve_tags": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1},
+                "maxItems": 32,
+                "description": (
+                    "Memories carrying any of these tags take the first result slots "
+                    "and are marked reserved."
+                ),
+            },
         },
         "required": ["query"],
     },
@@ -598,7 +613,11 @@ def create_relay_server(
                     payload["namespace"] = effective_namespace
                 if min_score is not None:
                     payload["min_score"] = min_score
-                payload.update(_supplied_options(arguments, ("valid_as_of", "known_as_of")))
+                payload.update(
+                    _supplied_options(
+                        arguments, ("valid_as_of", "known_as_of", "tags", "reserve_tags")
+                    )
+                )
                 resp = await owned_client._client.post("/v1/search", json=payload)
                 resp.raise_for_status()
                 return _ok(resp.json())
@@ -984,7 +1003,7 @@ def _handle_search_memories(state: _ServerState, arguments: dict[str, Any]) -> C
             namespace=scope_namespace,
             min_score=min_score,
             row_filter=namespace_guard,
-            **_supplied_options(arguments, ("valid_as_of", "known_as_of")),
+            **_supplied_options(arguments, ("valid_as_of", "known_as_of", "tags", "reserve_tags")),
         )
 
     payload = {

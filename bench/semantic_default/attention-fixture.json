@@ -1,0 +1,27 @@
+{
+  "development": {
+    "query": "glass resonance trace for harmonic peaks calibration",
+    "events": [
+      {"id":"anchor","text":"Glass harmonics walkthrough anchor at 02:14","age_hours":36,"pinned":true,"revisits":0,"importance":0.5},
+      {"id":"trace","text":"Comparison of the two resonance traces at 02:14","age_hours":12,"revisits":2,"importance":0.5},
+      {"id":"correction","text":"Calibration correction: the fixture position has changed","age_hours":1,"revisits":0,"critical":true,"importance":0.5},
+      {"id":"tangent","text":"Glass resonance trace for harmonic peaks calibration discussion","age_hours":0,"revisits":0,"interrupt_candidate":true,"importance":0.9},
+      {"id":"noise","text":"Walkthrough title typography options","age_hours":0.5,"revisits":0,"importance":0.5},
+      {"id":"withdrawn","text":"Withdrawn calibration finding","age_hours":0,"revisits":0,"withdrawn":true,"importance":0.9},
+      {"id":"private","text":"Private resonance note","age_hours":0,"revisits":0,"private":true,"importance":0.9}
+    ],
+    "useful": ["anchor","trace","correction"]
+  },
+  "held_out": {
+    "query": "gauge baseline offset drift sensor temperature",
+    "events": [
+      {"id":"anchor","text":"Tidal gauge walkthrough anchor at 03:08","age_hours":60,"pinned":true,"revisits":0,"importance":0.5},
+      {"id":"offset","text":"Compare the baseline readings before and after the sensor adjustment","age_hours":4,"revisits":1,"importance":0.5},
+      {"id":"warning","text":"Tide gauge saturation makes the current reading unusable","age_hours":1,"revisits":0,"critical":true,"importance":0.5},
+      {"id":"tangent","text":"Gauge baseline offset drift sensor temperature in an unrelated harbour","age_hours":0,"revisits":0,"interrupt_candidate":true,"importance":0.9},
+      {"id":"noise","text":"Rename the folder that holds gauge recordings","age_hours":0.5,"revisits":0,"importance":0.5},
+      {"id":"private","text":"Private temperature note","age_hours":0,"revisits":0,"private":true,"importance":0.9}
+    ],
+    "useful": ["anchor","offset","warning"]
+  }
+}

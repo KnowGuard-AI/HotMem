@@ -17,11 +17,11 @@ from contextlib import asynccontextmanager
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as pkg_version
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from hotmem.annotations import AnnotationValidationError
 from hotmem.derivation import MAX_SOURCES
@@ -146,6 +146,9 @@ class CorrectionRequest(BaseModel):
     valid_until: str | None = None
 
 
+SearchTag = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
 class SearchRequest(BaseModel):
     query: str
     top_k: int = Field(default=5, ge=1, le=100)
@@ -155,6 +158,14 @@ class SearchRequest(BaseModel):
     known_as_of: str | None = None
     correction_view: bool = False
     min_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    tags: list[SearchTag] | None = Field(
+        default=None, max_length=32, description="Keep memories carrying any of these tags."
+    )
+    reserve_tags: list[SearchTag] | None = Field(
+        default=None,
+        max_length=32,
+        description="Memories carrying any of these tags take the first result slots.",
+    )
 
 
 class HydrateRequest(BaseModel):
@@ -452,6 +463,8 @@ def create_app(
             valid_as_of=req.valid_as_of,
             known_as_of=req.known_as_of,
             correction_view=req.correction_view,
+            tags=req.tags,
+            reserve_tags=req.reserve_tags,
         )
 
     @app.get("/v1/memories")

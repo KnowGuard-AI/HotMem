@@ -278,6 +278,35 @@ For the six scoped cross-project semantic queries, wrong-namespace results
 move from 8/30 returned slots to 0/9. The benchmark's default run remains
 unscoped.
 
+## Tag filters and reserved slots (#113)
+
+Two opt-in search options let a caller state what must be shown, instead of
+hoping the ranker infers it:
+
+- `tags` keeps only memories carrying at least one of the given tags.
+- `reserve_tags` is a placement rule. Eligible memories carrying any of those
+  tags take the first result slots, in their own score order and up to
+  `top_k`. The remaining slots are ranked as usual, including any reranker.
+  Each returned memory then carries `"reserved": true` or `false`.
+
+```bash
+hotmem search "glass resonance trace" --db ./hotmem.sqlite \
+  --reserve-tag critical --reserve-tag pinned --top-k 3
+```
+
+HTTP, MCP and both Python clients take the same `tags` and `reserve_tags`
+lists (at most 32 non-empty strings each). Reservation never changes a score
+and never bypasses another filter: namespace, `min_score`, time selectors and
+caller policy all still apply, and tags are matched as the caller is allowed
+to see them after disclosure. Without these options, ranking and the response
+shape are unchanged. Like the other scoped options, they use an exact
+candidate scan.
+
+Motivation: in the KnowB Lucid Loop spike, a near-verbatim, high-importance
+tangent outranked a pinned anchor and a critical correction on both labelled
+loops, because the labels had no way to reach HotMem. Deciding whether a
+reserved result should interrupt the user stays with the caller.
+
 The current evidence does not isolate a fusion-weight ablation. WP2 retains
 cosine 0.6 / FTS5 BM25 0.2 / importance 0.2: on the historical fixture, the
 semantic report shows semantic-paraphrase Recall@5 rising from 0.333 to 1.000

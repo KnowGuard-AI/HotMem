@@ -215,6 +215,8 @@ hotmem handoff prepare --source ./codex_export --out ./handoff \
 hotmem handoff verify ./handoff
 hotmem handoff inspect ./handoff --json
 hotmem handoff hydrate ./handoff --db ./claude.sqlite
+# or verify + hydrate + search in one process:
+hotmem handoff receive ./handoff --db ./claude.sqlite --query "resume brief" --json
 ```
 
 ### 4.8 `model` and `reembed`

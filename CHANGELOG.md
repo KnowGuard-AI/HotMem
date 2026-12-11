@@ -18,6 +18,27 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   was recorded. Exact recall and search accept either or both time selectors.
   Snapshots, interchange, legacy swap files, and event replay preserve the
   assertions. See the [temporal API contract](docs/api.md#temporal-retrieval-142).
+- **Search tag filters and reserved slots (#113):** `tags` keeps memories
+  carrying any of the given tags; `reserve_tags` gives memories carrying any of
+  them the first result slots and marks each result `reserved`. Both are
+  opt-in on the CLI (`--tag`, `--reserve-tag`), HTTP, MCP and Python clients,
+  never change scores, and respect every other filter and caller policy. See
+  [tag filters and reserved slots](docs/retrieval-quality.md#tag-filters-and-reserved-slots-113).
+- **`hotmem handoff receive` (#113):** verify, hydrate and optionally search a
+  handoff package in one process, against `--db` or a running daemon
+  (`--url`), with one JSON report. Separate verify, hydrate and search CLI
+  calls each paid process start-up, store opening and embedder loading; the
+  KnowB Lucid Loop spike measured roughly 60–80 ms per step for that.
+- **Semantic-default qualification bench (#113):**
+  [`bench/semantic_default`](bench/semantic_default/README.md) measures cold
+  start, serving RSS, warm search latency and labelled ranking per embedder.
+  Both embedders are recorded. Compared with hash, `potion-base-8M` roughly
+  doubles cold start (881 ms against 425 ms median) and adds about 87 MiB of
+  serving RSS (152 MiB against 65 MiB). Warm search is nearly unchanged
+  (1.44 against 1.22 ms p50). On plain ranking it catches the critical
+  correction that hash missed, but it drops the pinned anchor from the top
+  three in both loops. `reserve_tags` restores the anchor and leaves no
+  critical or pinned item missing under either embedder.
 
 ### Changed
 
@@ -51,6 +72,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   Memory Arena and LongMemEval with the pinned local `potion-base-8M` semantic
   profile, which is also the runtime default since #158. Benchmark runs still
   select it explicitly. Neither external suite was run for #158.
+
+### Fixed
+
+- **`--mount` with `--db` (#113):** v0.2.7 `serve` refused the pair outright,
+  even when `--db` (often a global `HOTMEM_DB`) named the mount's own
+  `hotmem.sqlite`. That redundant pair is now accepted and the mount is
+  served. A `--db` naming any other store is refused by both `serve` and
+  embedded `mcp`, and the error says whether each value came from a flag or
+  the environment. Previously embedded `mcp` silently ignored a conflicting
+  `--db`. **v0.2.7 users:** pass only `--mount DIR`, or unset `HOTMEM_DB`.
 
 ## [0.2.7] - 2026-11-04
 

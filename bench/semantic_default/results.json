@@ -1,0 +1,134 @@
+{
+  "hotmem_version": "0.2.7",
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "python": "3.11.9",
+  "workload": "two labelled synthetic loops; no network beyond loopback",
+  "embedders": {
+    "hash": {
+      "status": "run",
+      "cold_start_ms": {
+        "samples": 5,
+        "median": 424.683,
+        "max": 468.02
+      },
+      "warm_search_ms": {
+        "samples": 100,
+        "p50": 1.216,
+        "p95": 1.599
+      },
+      "serve_rss_mib": 65.219,
+      "ranking": {
+        "development": {
+          "plain": {
+            "top": [
+              "tangent",
+              "trace",
+              "anchor"
+            ],
+            "useful_in_top_three": 2,
+            "missed_critical": [
+              "correction"
+            ],
+            "missing_pins": []
+          },
+          "reserved": {
+            "top": [
+              "anchor",
+              "correction",
+              "tangent"
+            ],
+            "useful_in_top_three": 2,
+            "missed_critical": [],
+            "missing_pins": []
+          }
+        },
+        "held_out": {
+          "plain": {
+            "top": [
+              "tangent",
+              "anchor",
+              "warning"
+            ],
+            "useful_in_top_three": 2,
+            "missed_critical": [],
+            "missing_pins": []
+          },
+          "reserved": {
+            "top": [
+              "anchor",
+              "warning",
+              "tangent"
+            ],
+            "useful_in_top_three": 2,
+            "missed_critical": [],
+            "missing_pins": []
+          }
+        }
+      }
+    },
+    "local-semantic": {
+      "status": "run",
+      "cold_start_ms": {
+        "samples": 5,
+        "median": 881.156,
+        "max": 1154.209
+      },
+      "warm_search_ms": {
+        "samples": 100,
+        "p50": 1.439,
+        "p95": 1.801
+      },
+      "serve_rss_mib": 152.312,
+      "ranking": {
+        "development": {
+          "plain": {
+            "top": [
+              "tangent",
+              "trace",
+              "correction"
+            ],
+            "useful_in_top_three": 2,
+            "missed_critical": [],
+            "missing_pins": [
+              "anchor"
+            ]
+          },
+          "reserved": {
+            "top": [
+              "correction",
+              "anchor",
+              "tangent"
+            ],
+            "useful_in_top_three": 2,
+            "missed_critical": [],
+            "missing_pins": []
+          }
+        },
+        "held_out": {
+          "plain": {
+            "top": [
+              "tangent",
+              "offset",
+              "warning"
+            ],
+            "useful_in_top_three": 2,
+            "missed_critical": [],
+            "missing_pins": [
+              "anchor"
+            ]
+          },
+          "reserved": {
+            "top": [
+              "warning",
+              "anchor",
+              "tangent"
+            ],
+            "useful_in_top_three": 2,
+            "missed_critical": [],
+            "missing_pins": []
+          }
+        }
+      }
+    }
+  }
+}

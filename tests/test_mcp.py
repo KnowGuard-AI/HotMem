@@ -831,3 +831,22 @@ def test_embedded_hydrate_propagates_state_namespace(state: _ServerState, tmp_pa
     second = _text(_handle_hydrate(state, {"file": str(swap)}))
     assert second["loaded"] == 0
     assert second["skipped_dupes"] == 1
+
+
+def test_search_memories_reserve_tags_and_tag_filter(state: _ServerState):
+    _handle_add_memory(state, {"identifier": "tangent", "fact": "glass resonance trace peaks"})
+    _handle_add_memory(
+        state,
+        {"identifier": "anchor", "fact": "walkthrough anchor at 02:14", "tags": ["pinned"]},
+    )
+    payload = _text(
+        _handle_search_memories(
+            state, {"query": "glass resonance trace peaks", "top_k": 2, "reserve_tags": ["pinned"]}
+        )
+    )
+    assert payload["memories"][0]["identifier"] == "anchor"
+    assert payload["memories"][0]["reserved"] is True
+    filtered = _text(
+        _handle_search_memories(state, {"query": "glass resonance", "tags": ["pinned"]})
+    )
+    assert [m["identifier"] for m in filtered["memories"]] == ["anchor"]
