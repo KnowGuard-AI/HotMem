@@ -1953,6 +1953,18 @@ def add(
     help="Abstain from results below this inclusive final-score threshold.",
 )
 @click.option(
+    "--tag",
+    "tags",
+    multiple=True,
+    help="Keep memories carrying this tag (repeatable; any tag matches).",
+)
+@click.option(
+    "--reserve-tag",
+    "reserve_tags",
+    multiple=True,
+    help="Memories carrying this tag take the first result slots (repeatable).",
+)
+@click.option(
     "--json",
     "as_json",
     is_flag=True,
@@ -1966,6 +1978,8 @@ def search(
     url: str | None,
     top_k: int,
     min_score: float | None,
+    tags: tuple[str, ...],
+    reserve_tags: tuple[str, ...],
     valid_as_of: str | None,
     known_as_of: str | None,
     as_json: bool,
@@ -1982,6 +1996,8 @@ def search(
     With --db the query is embedded locally under --embedder (default: hash);
     with --url the running daemon's embedder applies. --namespace scopes the
     results; --min-score lets the search abstain below a final-score cutoff.
+    --tag keeps memories carrying a tag; --reserve-tag puts memories carrying
+    a tag in the first result slots.
     """
     rows = _run_search(
         query,
@@ -1989,6 +2005,8 @@ def search(
         url=url,
         top_k=top_k,
         min_score=min_score,
+        tags=list(tags) or None,
+        reserve_tags=list(reserve_tags) or None,
         valid_as_of=valid_as_of,
         known_as_of=known_as_of,
         embedder_spec=embedder_spec,
@@ -2023,6 +2041,8 @@ def _run_search(
     expected_store_id: str | None = None,
     embedder_spec: str | None = None,
     embedder_model_path: str | None = None,
+    tags: list[str] | None = None,
+    reserve_tags: list[str] | None = None,
 ) -> list[dict]:
     """Resolve backend (HTTP server or local DB) and return search rows."""
     if url is not None and db_path is not None:
@@ -2032,11 +2052,15 @@ def _run_search(
             "--embedder applies to --db searches; with --url the daemon's embedder is used"
         )
 
-    time_filters = {
+    search_options = {
         name: value
         for name, value in (("valid_as_of", valid_as_of), ("known_as_of", known_as_of))
         if value is not None
     }
+    # Passed only when given, so existing call shapes are unchanged.
+    search_options.update(
+        {name: value for name, value in (("tags", tags), ("reserve_tags", reserve_tags)) if value}
+    )
 
     if url is not None:
         try:
@@ -2053,7 +2077,7 @@ def _run_search(
                 top_k=top_k,
                 namespace=namespace,
                 min_score=min_score,
-                **time_filters,
+                **search_options,
             )
         except Exception as err:
             _raise_cli_http_error(err)
@@ -2073,7 +2097,7 @@ def _run_search(
             embedder=embedder,
             namespace=namespace,
             min_score=min_score,
-            **time_filters,
+            **search_options,
         )
     except ValueError as err:
         raise click.ClickException(str(err)) from err

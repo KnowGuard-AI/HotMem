@@ -18,6 +18,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   was recorded. Exact recall and search accept either or both time selectors.
   Snapshots, interchange, legacy swap files, and event replay preserve the
   assertions. See the [temporal API contract](docs/api.md#temporal-retrieval-142).
+- **Search tag filters and reserved slots (#113):** `tags` keeps memories
+  carrying any of the given tags; `reserve_tags` gives memories carrying any of
+  them the first result slots and marks each result `reserved`. Both are
+  opt-in on the CLI (`--tag`, `--reserve-tag`), HTTP, MCP and Python clients,
+  never change scores, and respect every other filter and caller policy. See
+  [tag filters and reserved slots](docs/retrieval-quality.md#tag-filters-and-reserved-slots-113).
 
 ### Changed
 

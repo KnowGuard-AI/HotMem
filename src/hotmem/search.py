@@ -68,6 +68,38 @@ def _search_text(row: dict[str, Any]) -> str:
     return row.get("fact_summary") or ""
 
 
+MAX_SEARCH_TAGS = 32
+
+
+def _validated_tags(name: str, tags: Any) -> frozenset[str] | None:
+    """Normalize an optional tag list; reject anything but non-empty strings."""
+    if tags is None:
+        return None
+    if isinstance(tags, str) or not isinstance(tags, (list, tuple, set, frozenset)):
+        raise ValueError(f"{name} must be a list of strings")
+    if len(tags) > MAX_SEARCH_TAGS:
+        raise ValueError(f"{name} accepts at most {MAX_SEARCH_TAGS} tags")
+    cleaned = set()
+    for tag in tags:
+        if not isinstance(tag, str) or not tag.strip():
+            raise ValueError(f"{name} must contain only non-empty strings")
+        cleaned.add(tag.strip())
+    return frozenset(cleaned) if cleaned else None
+
+
+def _row_tags(row: dict[str, Any]) -> frozenset[str]:
+    raw = row.get("tags")
+    if not raw:
+        return frozenset()
+    try:
+        loaded = json.loads(raw) if isinstance(raw, str) else raw
+    except (json.JSONDecodeError, TypeError):
+        return frozenset()
+    if not isinstance(loaded, list):
+        return frozenset()
+    return frozenset(str(tag) for tag in loaded)
+
+
 def _fetch_candidates(
     db: MemoryDB,
     query_vec: list[float],
@@ -216,6 +248,8 @@ def search_memories(
     correction_visibility: Callable[[dict[str, Any]], bool] | None = None,
     row_filter: Callable[[dict[str, Any]], bool] | None = None,
     row_transform: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
+    tags: list[str] | None = None,
+    reserve_tags: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Search memories and return ranked, LLM-ready message objects.
 
@@ -241,11 +275,23 @@ def search_memories(
     abstains from returning candidates below the inclusive final-score cutoff;
     both are opt-in and leave the historical default ranking unchanged.
 
+    ``tags`` keeps only memories carrying at least one of the given tags.
+    ``reserve_tags`` is a deterministic placement rule, not a relevance
+    boost: eligible memories carrying any of those tags take the first
+    result slots (in score order, up to ``top_k``) and are marked
+    ``"reserved": true``; the remaining slots are ranked as usual. Reserved
+    rows still pass every other filter (namespace, ``tags``, time,
+    ``min_score``, disclosure). Both match on the tags the caller is allowed
+    to see, after disclosure, and are opt-in. Without them, ranking and the
+    response shape are unchanged.
+
     Returns:
         List of dicts with keys: role, content, memory_id, identifier, score
     """
     if namespace is not None and not isinstance(namespace, str):
         raise ValueError("namespace must be a string")
+    tag_filter = _validated_tags("tags", tags)
+    reserved_tags = _validated_tags("reserve_tags", reserve_tags)
     if min_score is not None:
         if isinstance(min_score, bool) or not isinstance(min_score, (int, float)):
             raise ValueError("min_score must be a number between 0 and 1")
@@ -299,7 +345,13 @@ def search_memories(
         # vector index only supplies an oversample window, which can hide
         # in-scope rows or high-score hybrid matches outside that window.
         candidate_index = (
-            None if namespace is not None or min_score is not None or time_filters else vector_index
+            None
+            if namespace is not None
+            or min_score is not None
+            or time_filters
+            or tag_filter
+            or reserved_tags
+            else vector_index
         )
         candidates = _fetch_candidates(
             db,
@@ -325,6 +377,11 @@ def search_memories(
                 allowed_ids.add(str(transformed["id"]))
             candidates = disclosed_candidates
             fts_rows = [r for r in fts_rows if str(r["id"]) in allowed_ids]
+        if tag_filter:
+            # Match only the tags the caller may see (after disclosure).
+            candidates = [r for r in candidates if _row_tags(r) & tag_filter]
+            kept_ids = {str(r["id"]) for r in candidates}
+            fts_rows = [r for r in fts_rows if str(r["id"]) in kept_ids]
         fts_scores = _normalize_bm25(fts_rows)
 
         # Apply hybrid scoring
@@ -350,11 +407,17 @@ def search_memories(
         # Optional bounded second-stage selection (#80): disabled/identity is
         # the zero-work fast path — the pre-#80 order and response shape are
         # exactly preserved. Truncation to top_k happens AFTER selection.
-        if reranker is not None and not isinstance(reranker, IdentityReranker):
+        reserved: list[dict[str, Any]] = []
+        if reserved_tags:
+            reserved = [row for row in scored if _row_tags(row) & reserved_tags][:top_k]
+            reserved_ids = {row["id"] for row in reserved}
+            scored = [row for row in scored if row["id"] not in reserved_ids]
+        open_slots = top_k - len(reserved)
+        if open_slots > 0 and reranker is not None and not isinstance(reranker, IdentityReranker):
             scored = _apply_reranker(
-                db, reranker, query, scored, top_k, active_descriptor=active.descriptor
+                db, reranker, query, scored, open_slots, active_descriptor=active.descriptor
             )
-        top = scored[:top_k]
+        top = [{**row, "_reserved": True} for row in reserved] + scored[:open_slots]
 
         # Build message objects
         messages = []
@@ -397,6 +460,8 @@ def search_memories(
                     parsed_tags = []
             if parsed_tags or parsed_prov is not None:
                 msg["tags"] = parsed_tags
+            if reserved_tags:
+                msg["reserved"] = bool(item.get("_reserved"))
             messages.append(msg)
 
     _trace.info(

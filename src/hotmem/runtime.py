@@ -1191,6 +1191,8 @@ class HotMemRuntime:
         valid_as_of: str | None = None,
         known_as_of: str | None = None,
         correction_view: bool = False,
+        tags: list[str] | None = None,
+        reserve_tags: list[str] | None = None,
     ) -> dict[str, Any]:
         ctx.require_operation("read")
         time_filters = _validated_time_filters(valid_as_of, known_as_of)
@@ -1237,6 +1239,8 @@ class HotMemRuntime:
                     row_transform=run_transform,
                     correction_view=correction_view,
                     correction_visibility=disclosure_visible if ctx.policy_enforced else None,
+                    tags=tags,
+                    reserve_tags=reserve_tags,
                     **time_filters,
                 )
             return run_messages, run_report, run_timer

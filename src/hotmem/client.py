@@ -228,8 +228,14 @@ class HotMemClient:
         min_score: float | None = None,
         valid_as_of: str | None = None,
         known_as_of: str | None = None,
+        tags: list[str] | None = None,
+        reserve_tags: list[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Search memories and return LLM-ready message objects."""
+        """Search memories and return LLM-ready message objects.
+
+        ``tags`` keeps memories carrying any of the tags; ``reserve_tags``
+        gives memories carrying any of them the first result slots.
+        """
         payload: dict[str, Any] = {"query": query, "top_k": top_k}
         if max_chars is not None:
             payload["max_chars"] = max_chars
@@ -241,6 +247,10 @@ class HotMemClient:
             payload["valid_as_of"] = valid_as_of
         if known_as_of is not None:
             payload["known_as_of"] = known_as_of
+        if tags is not None:
+            payload["tags"] = list(tags)
+        if reserve_tags is not None:
+            payload["reserve_tags"] = list(reserve_tags)
         resp = self._client.post("/v1/search", json=payload)
         resp.raise_for_status()
         return resp.json()["memories"]
@@ -664,8 +674,14 @@ class AsyncHotMemClient:
         min_score: float | None = None,
         valid_as_of: str | None = None,
         known_as_of: str | None = None,
+        tags: list[str] | None = None,
+        reserve_tags: list[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Search memories and return LLM-ready message objects."""
+        """Search memories and return LLM-ready message objects.
+
+        ``tags`` keeps memories carrying any of the tags; ``reserve_tags``
+        gives memories carrying any of them the first result slots.
+        """
         payload: dict[str, Any] = {"query": query, "top_k": top_k}
         if max_chars is not None:
             payload["max_chars"] = max_chars
@@ -677,6 +693,10 @@ class AsyncHotMemClient:
             payload["valid_as_of"] = valid_as_of
         if known_as_of is not None:
             payload["known_as_of"] = known_as_of
+        if tags is not None:
+            payload["tags"] = list(tags)
+        if reserve_tags is not None:
+            payload["reserve_tags"] = list(reserve_tags)
         resp = await self._client.post("/v1/search", json=payload)
         resp.raise_for_status()
         return resp.json()["memories"]
