@@ -128,6 +128,33 @@ def test_new_runtime_on_same_mount_applies_store(tmp_path: Path):
         assert client.post("/v1/search", headers=_B, json=_SEARCH).status_code == 200
 
 
+def test_reissued_token_stays_revoked_until_authorized_unrevoke(tmp_path: Path):
+    rotated = "synthetic-caller-a-rotated-token-24680"
+    new_a = {"Authorization": f"Bearer {rotated}"}
+    with TestClient(_app(tmp_path)) as client:
+        client.post("/v1/policy/revoke", headers=_OPS, json={"caller_id": "caller-a"})
+        policy = PolicyConfig.load(tmp_path / "policy.json")
+        policy.credentials[0] = CallerCredential.from_token(token=rotated, caller_id="caller-a")
+        policy.save(tmp_path / "policy.json")
+        assert client.post("/v1/policy/reload", headers=_OPS).status_code == 200
+
+        denied = client.post("/v1/search", headers=new_a, json=_SEARCH)
+        assert denied.status_code == 403
+        assert denied.json()["error"] == "revoked_credential"
+        body = {"caller_id": "caller-a"}
+        assert client.post("/v1/policy/unrevoke", headers=_B, json=body).status_code == 403
+        assert client.post("/v1/search", headers=new_a, json=_SEARCH).status_code == 403
+
+        res = client.post("/v1/policy/unrevoke", headers=_OPS, json=body)
+        assert res.status_code == 200, res.text
+        assert client.post("/v1/search", headers=new_a, json=_SEARCH).status_code == 200
+        assert client.post("/v1/search", headers=_A, json=_SEARCH).status_code == 401
+        assert client.post("/v1/search", headers=_B, json=_SEARCH).status_code == 200
+    raw = _store_path(tmp_path).read_text(encoding="utf-8")
+    _assert_no_secrets(raw)
+    assert rotated not in raw and hash_token(rotated) not in raw
+
+
 _TOKEN_OPS2 = "synthetic-ops2-mgmt-token-fedcba9876"
 
 
