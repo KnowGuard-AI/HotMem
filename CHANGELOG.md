@@ -52,6 +52,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   profile, which is also the runtime default since #158. Benchmark runs still
   select it explicitly. Neither external suite was run for #158.
 
+### Fixed
+
+- **`--mount` with `--db` (#113):** v0.2.7 `serve` refused the pair outright,
+  even when `--db` (often a global `HOTMEM_DB`) named the mount's own
+  `hotmem.sqlite`. That redundant pair is now accepted and the mount is
+  served. A `--db` naming any other store is refused by both `serve` and
+  embedded `mcp`, and the error says whether each value came from a flag or
+  the environment. Previously embedded `mcp` silently ignored a conflicting
+  `--db`. **v0.2.7 users:** pass only `--mount DIR`, or unset `HOTMEM_DB`.
+
 ## [0.2.7] - 2026-11-04
 
 ### Added

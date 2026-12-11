@@ -87,6 +87,39 @@ def _resolve_embedder_or_fail(
     return embedder
 
 
+def _flag_origin(name: str, envvar: str) -> str:
+    """Name where a store option came from, for error messages."""
+    ctx = click.get_current_context(silent=True)
+    if ctx is not None:
+        source = ctx.get_parameter_source(name)
+        if source is click.core.ParameterSource.ENVIRONMENT:
+            return f"{envvar} (environment)"
+    return f"--{name.removesuffix('_path')}"
+
+
+def _reconcile_mount_and_db(mount: str | None, db_path: str | None) -> str | None:
+    """Accept --mount with a --db that names the mount's own database.
+
+    A mount always serves ``<mount>/hotmem.sqlite``. Passing that same path
+    with --db (often through ``HOTMEM_DB``) is redundant, not a conflict, so
+    it is accepted and the mount wins. A --db pointing anywhere else is
+    refused, naming where each value came from, because silently ignoring it
+    would serve a different store than the caller asked for. Returns the
+    db_path to keep: ``None`` when the mount supplies it.
+    """
+    if not (mount and db_path):
+        return db_path
+    mount_db = _Path(mount).expanduser().resolve() / "hotmem.sqlite"
+    if _Path(db_path).expanduser().resolve() == mount_db:
+        return None
+    raise click.ClickException(
+        f"{_flag_origin('mount', 'HOTMEM_MOUNT')} serves {mount_db}, but "
+        f"{_flag_origin('db_path', 'HOTMEM_DB')} names a different store ({db_path}). "
+        "Drop --db (or unset HOTMEM_DB) to serve the mount, or drop --mount to serve "
+        "that database directly."
+    )
+
+
 def _guard_default_embedding_space(
     embedder, embedder_spec: str | None, db_path, *, model_path: str | None = None
 ) -> None:
@@ -1127,8 +1160,7 @@ def serve(
     from hotmem.policy import PolicyConfig
     from hotmem.server import create_app
 
-    if mount and db_path:
-        raise click.ClickException("pass either --mount or --db, not both")
+    db_path = _reconcile_mount_and_db(mount, db_path)
     if not mount and not db_path:
         raise click.ClickException(
             "serve requires an explicit store: pass --mount DIR or --db PATH "
@@ -1349,9 +1381,11 @@ def mcp(
         raise click.ClickException(
             "pass either --url (daemon relay mode) or --mount/--db (embedded mode), not both"
         )
+    if not url:
+        db_path = _reconcile_mount_and_db(mount, db_path)
     if not url and not mount and not db_path:
         raise click.ClickException(
-            "mcp requires an explicit target: pass --url URL for daemon relay mode "
+            "mcp requires an explicit target:pass --url URL for daemon relay mode "
             "or --mount DIR / --db PATH for embedded mode"
         )
 
