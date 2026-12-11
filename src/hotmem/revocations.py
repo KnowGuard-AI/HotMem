@@ -10,7 +10,8 @@ Purpose:
 Interface:
     RevocationStore.for_db(db_path) — store beside a database file
     RevocationStore.load() — persisted caller IDs; missing file = none
-    RevocationStore.add_caller(caller_id) — durable, atomic, idempotent add
+    RevocationStore.add_caller(caller_id) — durable, atomic, idempotent add;
+        an already-stored ID is re-synced so a retry confirms durability
     apply_persisted_revocations(policy, store, extra) — the one seam both
         startup and reload use before remote-auth validation/assignment
 
@@ -89,15 +90,27 @@ class RevocationStore:
     def add_caller(self, caller_id: str) -> bool:
         """Durably record ``caller_id``; return False if it was already stored.
 
+        An already-stored ID is re-synced (file and directory) before
+        returning, so a retry after a failed post-replace directory fsync
+        re-establishes durability instead of trusting the earlier attempt.
         Raises RevocationStoreError or OSError when durability is not
         established; the previous store file is left intact.
         """
         with self._lock:
             current = self.load()
             if caller_id in current:
+                self._sync_existing()
                 return False
             self._write(current | {caller_id})
             return True
+
+    def _sync_existing(self) -> None:
+        fd = os.open(self.path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        fsync_dir(self.path.parent)
 
     def _write(self, caller_ids: Iterable[str]) -> None:
         payload = json.dumps(

@@ -224,6 +224,9 @@ class HotMemRuntime:
         self._revoked_caller_ids: frozenset[str] = apply_persisted_revocations(
             self.policy, self.revocation_store
         )
+        # Serializes revoke with reload's apply/swap so a reload cannot swap
+        # in a policy snapshotted before a concurrent revoke (#163).
+        self._policy_lock = threading.Lock()
         if store_id and self.policy.store_id and store_id != self.policy.store_id:
             raise StoreIdentityError(
                 f"--store-id {store_id!r} contradicts the policy store_id "
@@ -544,30 +547,31 @@ class HotMemRuntime:
                 "invalid_request",
                 "provide caller_id and/or approval_id to revoke",
             )
-        revoked = 0
-        if caller_id:
-            # Deny in memory first so denial holds even if persistence fails.
-            revoked += self.policy.revoke_caller(caller_id)
-            self._revoked_caller_ids |= {caller_id}
-        if approval_id:
-            revoked += self.policy.revoke_share_approval(approval_id)
-        if caller_id:
-            try:
-                self.revocation_store.add_caller(caller_id)
-            except (OSError, RevocationStoreError) as err:
-                raise PolicyError(
-                    500,
-                    "revocation_not_durable",
-                    f"caller {caller_id!r} is denied in this daemon process, but the "
-                    f"revocation was not durably persisted ({type(err).__name__}); "
-                    "it will not survive a daemon restart",
-                    detail={
-                        "caller_id": caller_id,
-                        "revoked_in_memory": True,
-                        "durable": False,
-                        "policy_revision": self.policy.revision,
-                    },
-                ) from err
+        with self._policy_lock:
+            revoked = 0
+            if caller_id:
+                # Deny in memory first so denial holds even if persistence fails.
+                revoked += self.policy.revoke_caller(caller_id)
+                self._revoked_caller_ids |= {caller_id}
+            if approval_id:
+                revoked += self.policy.revoke_share_approval(approval_id)
+            if caller_id:
+                try:
+                    self.revocation_store.add_caller(caller_id)
+                except (OSError, RevocationStoreError) as err:
+                    raise PolicyError(
+                        500,
+                        "revocation_not_durable",
+                        f"caller {caller_id!r} is denied in this daemon process, but "
+                        f"durability of the revocation could not be confirmed "
+                        f"({type(err).__name__}); the in-memory denial remains",
+                        detail={
+                            "caller_id": caller_id,
+                            "revoked_in_memory": True,
+                            "durable": False,
+                            "policy_revision": self.policy.revision,
+                        },
+                    ) from err
         return {
             "revoked": revoked,
             "caller_id": caller_id,
@@ -592,28 +596,29 @@ class HotMemRuntime:
                 f"policy file store_id {reloaded.store_id!r} does not match "
                 f"active store {self.store_id!r}",
             )
-        try:
-            self._revoked_caller_ids = apply_persisted_revocations(
-                reloaded, self.revocation_store, self._revoked_caller_ids
-            )
-        except RevocationStoreError as err:
-            raise PolicyError(
-                500,
-                "revocation_store_unreadable",
-                f"reload rejected: {err}; previous policy kept",
-            ) from err
-        if self.remote_exposure:
-            problem = reloaded.remote_exposure_problem()
-            if problem is not None:
-                # Keep the current policy; remote mode must never drop auth.
-                raise PolicyError(
-                    409,
-                    "remote_auth_required",
-                    f"reload rejected in remote mode: {problem}; previous policy kept",
+        with self._policy_lock:
+            try:
+                self._revoked_caller_ids = apply_persisted_revocations(
+                    reloaded, self.revocation_store, self._revoked_caller_ids
                 )
-        reloaded.store_id = reloaded.store_id or self.store_id
-        reloaded.revision = self.policy.revision + 1
-        self.policy = reloaded
+            except RevocationStoreError as err:
+                raise PolicyError(
+                    500,
+                    "revocation_store_unreadable",
+                    f"reload rejected: {err}; previous policy kept",
+                ) from err
+            if self.remote_exposure:
+                problem = reloaded.remote_exposure_problem()
+                if problem is not None:
+                    # Keep the current policy; remote mode must never drop auth.
+                    raise PolicyError(
+                        409,
+                        "remote_auth_required",
+                        f"reload rejected in remote mode: {problem}; previous policy kept",
+                    )
+            reloaded.store_id = reloaded.store_id or self.store_id
+            reloaded.revision = self.policy.revision + 1
+            self.policy = reloaded
         return {
             "reloaded": True,
             "policy_revision": reloaded.revision,

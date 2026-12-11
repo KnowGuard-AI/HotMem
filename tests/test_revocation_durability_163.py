@@ -8,6 +8,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from unittest import mock
@@ -147,7 +148,8 @@ def test_persist_failure_keeps_memory_denial_and_reports_not_durable(
         body = res.json()
         assert body["error"] == "revocation_not_durable"
         assert body["durable"] is False and body["revoked_in_memory"] is True
-        assert "not durably persisted" in body["message"]
+        assert "could not be confirmed" in body["message"]
+        assert "in-memory denial remains" in body["message"]
         assert "revoked" not in body
         _assert_no_secrets(res.text)
 
@@ -159,6 +161,104 @@ def test_persist_failure_keeps_memory_denial_and_reports_not_durable(
 
     assert _store_path(tmp_path).read_bytes() == before
     assert not [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
+
+
+def test_retry_after_post_replace_dir_fsync_failure_reestablishes_durability(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    real_fsync_dir = revocations.fsync_dir
+    synced: list[Path] = []
+
+    def fail_dir_fsync(path: Path) -> None:
+        raise OSError("injected directory fsync failure")
+
+    def spy_dir_fsync(path: Path) -> None:
+        real_fsync_dir(path)
+        synced.append(path)
+
+    with TestClient(_app(tmp_path)) as client:
+        monkeypatch.setattr(revocations, "fsync_dir", fail_dir_fsync)
+        res = client.post("/v1/policy/revoke", headers=_OPS, json={"caller_id": "caller-a"})
+        assert res.status_code == 500
+        body = res.json()
+        assert body["error"] == "revocation_not_durable"
+        assert body["durable"] is False and body["revoked_in_memory"] is True
+        assert "could not be confirmed" in body["message"]
+        assert "in-memory denial remains" in body["message"]
+        # os.replace already ran, so the ID is present but not confirmed durable.
+        assert "caller-a" in RevocationStore.for_db(tmp_path / "hotmem.sqlite").load()
+        assert client.post("/v1/search", headers=_A, json=_SEARCH).status_code == 403
+        assert client.post("/v1/search", headers=_B, json=_SEARCH).status_code == 200
+
+        # The retry must run the directory sync before reporting success.
+        monkeypatch.setattr(revocations, "fsync_dir", spy_dir_fsync)
+        again = client.post("/v1/policy/revoke", headers=_OPS, json={"caller_id": "caller-a"})
+        assert again.status_code == 200, again.text
+        assert again.json()["revoked"] == 0
+        assert synced == [tmp_path.resolve()]
+        assert client.post("/v1/search", headers=_A, json=_SEARCH).status_code == 403
+        assert client.post("/v1/search", headers=_B, json=_SEARCH).status_code == 200
+
+    assert json.loads(_store_path(tmp_path).read_text(encoding="utf-8")) == {
+        "version": 1,
+        "revoked_caller_ids": ["caller-a"],
+    }
+
+
+def test_revoke_during_reload_cannot_be_undone_by_stale_swap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from hotmem import runtime as runtime_mod
+
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        rt = app.state.runtime
+        ops = rt.resolve_caller(token=_TOKEN_OPS)
+        snapshot_taken = threading.Event()
+        revoke_done = threading.Event()
+        revoke_finished_inside_reload: list[bool] = []
+        errors: list[BaseException] = []
+        real_apply = runtime_mod.apply_persisted_revocations
+
+        def apply_then_pause(*args, **kwargs):
+            # Reload has snapshotted revocations; give a revoke the chance to
+            # complete before reload swaps its policy in.
+            result = real_apply(*args, **kwargs)
+            snapshot_taken.set()
+            revoke_finished_inside_reload.append(revoke_done.wait(timeout=0.5))
+            return result
+
+        def run(fn, *args, **kwargs):
+            try:
+                fn(*args, **kwargs)
+            except BaseException as err:  # surfaced below
+                errors.append(err)
+
+        def revoke():
+            run(rt.revoke_policy, ops, caller_id="caller-a")
+            revoke_done.set()
+
+        monkeypatch.setattr(runtime_mod, "apply_persisted_revocations", apply_then_pause)
+        reloader = threading.Thread(target=run, args=(rt.reload_policy, ops))
+        reloader.start()
+        assert snapshot_taken.wait(timeout=5)
+        revoker = threading.Thread(target=revoke)
+        revoker.start()
+        reloader.join(timeout=5)
+        revoker.join(timeout=5)
+        assert not reloader.is_alive() and not revoker.is_alive()
+        assert errors == []
+        # Revoke was held off until reload had swapped and released the lock.
+        assert revoke_finished_inside_reload == [False]
+        monkeypatch.undo()
+
+        assert client.post("/v1/search", headers=_A, json=_SEARCH).status_code == 403
+        assert client.post("/v1/search", headers=_B, json=_SEARCH).status_code == 200
+        assert client.post("/v1/policy/reload", headers=_OPS).status_code == 200
+        assert client.post("/v1/search", headers=_A, json=_SEARCH).status_code == 403
+        assert client.post("/v1/search", headers=_B, json=_SEARCH).status_code == 200
+
+    assert "caller-a" in RevocationStore.for_db(tmp_path / "hotmem.sqlite").load()
 
 
 def test_corrupt_store_rejects_reload_and_keeps_current_policy(tmp_path: Path):
