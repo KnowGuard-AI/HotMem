@@ -166,10 +166,21 @@ Closing or restarting the MCP host closes only the `stdio` relay; the daemon and
 - **Revocation is immediate and durable (#163).** Management callers can revoke at runtime:
   `hotmem policy revoke --url ... --caller caller-b` or `--approval <id>`, and
   `hotmem policy reload --url ...` to re-read the policy file.
-  - Revocations are stored as caller/approval ID tombstones in
-    `revocations.json` beside the database (no tokens or digests). Startup and
+  - Revocations are stored as caller/approval ID tombstones in a
+    per-database file beside the database, `<db file>.revocations.json`
+    (for a mount, `hotmem.sqlite.revocations.json`; no tokens or digests), so
+    two databases in one directory never share tombstones. Startup and
     every reload apply them, so neither a reload, a restart on the same mount,
-    nor restoring an older `policy.json` brings the access back.
+    nor restoring an older `policy.json` brings the access back. An
+    in-memory database (`--db :memory:`) keeps revocations only for the
+    process: responses report `durable: false` and `store_state: "in_memory"`,
+    and no file is read or written.
+  - Migration: an earlier directory-wide `revocations.json` (format 1 or 2) is
+    never deleted. Every database in that directory without its own store
+    starts from its tombstones (fail closed); clear them per database with
+    unrevoke. The first per-database write rewrites `revocations.json` as a
+    format 3 marker that keeps the same IDs, so older binaries refuse to
+    start in that directory instead of ignoring the per-database tombstones.
   - Naming both `--caller` and `--approval` in one request persists both in a
     single atomic store replacement, or neither.
   - `hotmem policy unrevoke --url ... --caller <id>` / `--approval <id>`
@@ -182,9 +193,7 @@ Closing or restarting the MCP host closes only the `stdio` relay; the daemon and
     `revocation_not_durable` / `unrevoke_not_durable`, the in-memory denial
     remains, and `store_state` says whether the file is `unchanged` or
     `indeterminate` (replaced but not confirmed synced; retry to confirm). A
-    corrupt or unsupported store stops startup and rejects reload. The store
-    is written as format version 2; older binaries that read only version 1
-    refuse to start on it instead of dropping approval tombstones.
+    corrupt or unsupported store stops startup and rejects reload.
   - Each revoke, unrevoke and persistence failure appends a non-secret
     `policy.revoked`, `policy.unrevoked` or `policy.persistence_failed` event
     (IDs, result, policy revision, exception class name). Only management

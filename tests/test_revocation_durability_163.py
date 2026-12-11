@@ -25,7 +25,12 @@ from fastapi.testclient import TestClient
 from hotmem import revocations
 from hotmem.cli import main
 from hotmem.policy import CallerCredential, PolicyConfig, ShareApproval, hash_token
-from hotmem.revocations import REVOCATIONS_FILENAME, RevocationState, RevocationStore
+from hotmem.revocations import (
+    REVOCATIONS_FILENAME,
+    STORE_SUFFIX,
+    RevocationState,
+    RevocationStore,
+)
 from hotmem.server import create_app
 
 _TOKEN_A = "synthetic-caller-a-token-0123456789"
@@ -66,8 +71,8 @@ def _app(mount: Path, **kwargs):
     )
 
 
-def _store_path(mount: Path) -> Path:
-    return mount / REVOCATIONS_FILENAME
+def _store_path(mount: Path, db_name: str = "hotmem.sqlite") -> Path:
+    return mount / f"{db_name}{STORE_SUFFIX}"
 
 
 def _assert_no_secrets(text: str) -> None:
@@ -280,15 +285,19 @@ def test_windows_publish_uses_write_through_move(tmp_path: Path, monkeypatch: py
     # A retry on Windows re-publishes through the same write-through move.
     assert store.add_caller("caller-a") is False
 
-    assert loads == [("kernel32", {"use_last_error": True})] * 2
+    # First write: the legacy migration marker, then the per-database store.
+    assert loads == [("kernel32", {"use_last_error": True})] * 3
     assert move_file.argtypes == (wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD)
     assert move_file.restype is wintypes.BOOL
-    assert len(move_file.calls) == 2
+    assert [dst for _src, dst, _flags in move_file.calls] == [
+        str(store.legacy_path),
+        str(store.path),
+        str(store.path),
+    ]
     for src, dst, flags in move_file.calls:
         assert flags == 0x1 | 0x8  # MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
-        assert dst == str(store.path)
         assert Path(src).parent == store.path.parent
-        assert Path(src).name.startswith(f".{REVOCATIONS_FILENAME}.")
+        assert Path(src).name.startswith(f".{Path(dst).name}.")
     assert store.load().callers == {"caller-a"}
     assert not [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
 
@@ -981,6 +990,150 @@ def test_v1_store_is_read_and_rewritten_as_v2(tmp_path: Path):
         "revoked_caller_ids": ["caller-a"],
         "revoked_approval_ids": ["share-x"],
     }
+
+
+def _db_app(mount: Path, db_name: str):
+    policy_path = mount / "policy.json"
+    if not policy_path.exists():
+        _write_share_policy(policy_path)
+    return create_app(
+        db_path=mount / db_name,
+        policy=PolicyConfig.load(policy_path),
+        policy_path=str(policy_path),
+    )
+
+
+def _search_status(app, headers) -> int:
+    with TestClient(app) as client:
+        return client.post("/v1/search", headers=headers, json=_SEARCH).status_code
+
+
+def test_two_databases_in_one_directory_do_not_share_tombstones(tmp_path: Path):
+    for name in ("one.sqlite", "two.sqlite"):
+        with TestClient(_db_app(tmp_path, name)) as client:
+            res = client.post("/v1/policy/revoke", headers=_OPS, json={"caller_id": "caller-a"})
+            assert res.status_code == 200, res.text
+    # Revoking in one database only: caller-b stays open in the other.
+    with TestClient(_db_app(tmp_path, "one.sqlite")) as client:
+        client.post("/v1/policy/revoke", headers=_OPS, json={"caller_id": "caller-b"})
+    assert _search_status(_db_app(tmp_path, "two.sqlite"), _B) == 200
+
+    with TestClient(_db_app(tmp_path, "one.sqlite")) as client:
+        res = client.post("/v1/policy/unrevoke", headers=_OPS, json={"caller_id": "caller-a"})
+        assert res.status_code == 200, res.text
+        assert res.json()["durable"] is True
+
+    # The unrevoke restores caller-a only in "one", across restarts.
+    assert _search_status(_db_app(tmp_path, "one.sqlite"), _A) == 200
+    assert _search_status(_db_app(tmp_path, "two.sqlite"), _A) == 403
+    assert json.loads(_store_path(tmp_path, "one.sqlite").read_text()) == {
+        "version": 2,
+        "revoked_caller_ids": ["caller-b"],
+        "revoked_approval_ids": [],
+    }
+    assert json.loads(_store_path(tmp_path, "two.sqlite").read_text()) == {
+        "version": 2,
+        "revoked_caller_ids": ["caller-a"],
+        "revoked_approval_ids": [],
+    }
+
+
+def test_in_memory_database_has_no_cwd_store_and_no_shared_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    # A directory-wide store in the working directory must not be read.
+    (cwd / REVOCATIONS_FILENAME).write_text(
+        json.dumps({"version": 1, "revoked_caller_ids": ["caller-a"]}), encoding="utf-8"
+    )
+    before = {p.name: p.read_bytes() for p in cwd.iterdir()}
+    monkeypatch.chdir(cwd)
+    policy_path = _write_share_policy(tmp_path / "policy.json")
+
+    def memory_app():
+        return create_app(db_path=":memory:", policy=PolicyConfig.load(policy_path))
+
+    assert RevocationStore.for_db(":memory:").durable is False
+    with TestClient(memory_app()) as client:
+        assert client.post("/v1/search", headers=_A, json=_SEARCH).status_code == 200
+        res = client.post("/v1/policy/revoke", headers=_OPS, json={"caller_id": "caller-b"})
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["durable"] is False
+        assert body["store_state"] == "in_memory"
+        assert "not durable" in body["note"]
+        assert client.post("/v1/search", headers=_B, json=_SEARCH).status_code == 403
+        res = client.post("/v1/policy/unrevoke", headers=_OPS, json={"caller_id": "caller-b"})
+        assert res.json()["durable"] is False
+        client.post("/v1/policy/revoke", headers=_OPS, json={"caller_id": "caller-b"})
+        # A second in-memory runtime does not see this process's revocation.
+        assert _search_status(memory_app(), _B) == 200
+    assert {p.name: p.read_bytes() for p in cwd.iterdir()} == before
+
+
+@pytest.mark.parametrize(
+    "legacy",
+    [
+        {"version": 1, "revoked_caller_ids": ["caller-a"]},
+        {"version": 2, "revoked_caller_ids": ["caller-a"], "revoked_approval_ids": ["share-x"]},
+    ],
+    ids=["v1", "v2"],
+)
+def test_directory_store_migrates_per_database_and_old_binaries_fail_closed(
+    tmp_path: Path, legacy: dict
+):
+    legacy_path = tmp_path / REVOCATIONS_FILENAME
+    legacy_path.write_text(json.dumps(legacy), encoding="utf-8")
+    seed = RevocationState.of(legacy["revoked_caller_ids"], legacy.get("revoked_approval_ids", ()))
+    one = RevocationStore.for_db(tmp_path / "one.sqlite")
+    two = RevocationStore.for_db(tmp_path / "two.sqlite")
+    # Every database that shared the directory keeps the old tombstones.
+    assert one.load() == seed
+    assert two.load() == seed
+
+    one.update(remove=RevocationState.of(["caller-a"]))
+    assert one.load() == seed - RevocationState.of(["caller-a"])
+    assert two.load() == seed
+    assert RevocationStore.for_db(tmp_path / "later.sqlite").load() == seed
+
+    # The directory file keeps its IDs but becomes a version older binaries reject.
+    marker = json.loads(legacy_path.read_text(encoding="utf-8"))
+    assert marker == {
+        "version": 3,
+        "revoked_caller_ids": sorted(seed.callers),
+        "revoked_approval_ids": sorted(seed.approvals),
+        "per_database_stores": True,
+    }
+    # A pre-migration binary read this file as its only store (v1 or v2).
+    with pytest.raises(revocations.RevocationStoreError):
+        RevocationStore(legacy_path).load()
+
+    # Further writes leave the marker alone.
+    before = legacy_path.read_bytes()
+    two.update(add=RevocationState.of(["caller-b"]))
+    assert legacy_path.read_bytes() == before
+    assert two.load() == seed | RevocationState.of(["caller-b"])
+
+
+def test_failed_store_write_after_marker_keeps_effective_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    legacy_path = tmp_path / REVOCATIONS_FILENAME
+    legacy_path.write_text(json.dumps({"version": 1, "revoked_caller_ids": ["caller-a"]}))
+    store = RevocationStore.for_db(tmp_path / "hotmem.sqlite")
+    real_write = RevocationStore._write
+
+    def fail_store_write(path, payload):
+        if path == store.path:
+            raise OSError("injected")
+        real_write(path, payload)
+
+    monkeypatch.setattr(RevocationStore, "_write", staticmethod(fail_store_write))
+    with pytest.raises(OSError):
+        store.update(remove=RevocationState.of(["caller-a"]))
+    assert not store.path.exists()
+    assert store.load() == RevocationState.of(["caller-a"])
 
 
 _MALFORMED_V2 = {

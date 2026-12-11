@@ -15,8 +15,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   both claim versions, and opt into correction-aware current and historical
   retrieval. Snapshot and interchange restore validate correction links.
 - **Durable revocations (#163):** Caller and share approval revocations persist
-  in `revocations.json` beside the database and survive policy reload, daemon
-  restart and restoring an older policy file. `POST /v1/policy/unrevoke`
+  in a per-database `<db file>.revocations.json` beside the database and survive
+  policy reload, daemon restart and restoring an older policy file. A legacy
+  directory-wide `revocations.json` seeds every database in its directory and is
+  kept as a marker older binaries refuse to start on; `:memory:` databases keep
+  revocations in process only and report them as not durable. `POST /v1/policy/unrevoke`
   (`hotmem policy unrevoke`) is the explicit clearing path. Persistence is
   atomic and fails closed, and management-only `policy.*` audit events record
   revoke, unrevoke and persistence failure without credential values.

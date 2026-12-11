@@ -4,21 +4,36 @@ Purpose:
     Keep revocation tombstones outside the source policy document so neither
     ``/v1/policy/reload``, a daemon restart on the same mount, nor restoring
     an older policy file can silently restore a revoked caller or share
-    approval. The store lives next to the database (``revocations.json`` in
-    the mount/database directory) and records only stable, non-secret caller
+    approval. Each database has its own store beside it
+    (``<db file name>.revocations.json``), so two databases in one directory
+    never share tombstones. The store records only stable, non-secret caller
     and approval IDs, never token values or digests. Only an explicit
-    authorized unrevoke removes a tombstone.
+    authorized unrevoke removes a tombstone. An in-memory database
+    (``:memory:``) gets a process-local store that never touches the
+    filesystem and never reports a change as durable.
 
 Format:
-    Version 2: ``{"version": 2, "revoked_caller_ids": [...],
-    "revoked_approval_ids": [...]}``, both lists required, sorted and unique.
-    Version 1 (``revoked_caller_ids`` only) is read as callers plus no
-    approvals. Writes always produce version 2, so an older binary that only
-    understands version 1 refuses to start instead of dropping approvals.
+    Per-database store, version 2: ``{"version": 2, "revoked_caller_ids":
+    [...], "revoked_approval_ids": [...]}``, both lists required, sorted and
+    unique. Version 1 (``revoked_caller_ids`` only) is read as callers plus
+    no approvals.
+
+Migration from the directory-wide store:
+    Earlier builds kept one ``revocations.json`` (v1 or v2) per directory. It
+    is never deleted or narrowed. A database without its own store reads it
+    as its starting state, so every database that shared the directory keeps
+    the old tombstones (fail closed). The first write for any database first
+    rewrites ``revocations.json`` in place as a version 3 marker that keeps
+    the same ID lists, then writes the per-database store. Older binaries
+    accept only versions 1 (and 2), so they refuse to start against a
+    migrated directory instead of ignoring the per-database tombstones. A
+    database created later in that directory also starts from the marker's
+    lists; clear them per database with unrevoke.
 
 Interface:
     RevocationState — immutable (callers, approvals) pair of ID sets
-    RevocationStore.for_db(db_path) — store beside a database file
+    RevocationStore.for_db(db_path) — the store for one database
+    RevocationStore.durable — False for the process-local ``:memory:`` store
     RevocationStore.load() — persisted RevocationState; missing file = empty
     RevocationStore.update(add=..., remove=..., pinned=...) — one atomic
         replacement of (persisted | pinned | add) - remove; an unchanged
@@ -30,11 +45,12 @@ Interface:
         startup and reload use before remote-auth validation/assignment
 
 Failure semantics:
-    A corrupt or unreadable store raises RevocationStoreError; callers fail
-    startup or reject reload. A failure before the replace step raises the
-    original error and leaves the previous store intact. A failure after the
-    replace step (directory sync) raises RevocationCommitUncertain: the new
-    file is in place and valid, but may not survive a crash.
+    A corrupt or unreadable store (or legacy file) raises
+    RevocationStoreError; callers fail startup or reject reload. A failure
+    before the replace step raises the original error and leaves the
+    previous store intact. A failure after the replace step (directory sync)
+    raises RevocationCommitUncertain: the new file is in place and valid,
+    but may not survive a crash.
 
 Platform durability:
     POSIX: fsync the temp file, os.replace it over the store, then fsync the
@@ -65,8 +81,12 @@ from hotmem.fsutil import fsync_dir
 if TYPE_CHECKING:
     from hotmem.policy import PolicyConfig
 
+# Directory-wide store of earlier builds; after migration a version 3 marker.
 REVOCATIONS_FILENAME = "revocations.json"
+STORE_SUFFIX = ".revocations.json"
 _FORMAT_VERSION = 2
+_MARKER_VERSION = 3
+_IN_MEMORY_DB_PATHS = ("", ":memory:")
 _CALLERS_KEY = "revoked_caller_ids"
 _APPROVALS_KEY = "revoked_approval_ids"
 
@@ -136,44 +156,73 @@ def _id_list(data: dict, key: str) -> list[str] | None:
     return ids
 
 
-class RevocationStore:
-    """Atomic JSON sets of revoked caller and approval IDs on the data mount."""
+def _read_state(path: Path, *, versions: tuple[int, ...]) -> tuple[int, RevocationState] | None:
+    """Parse a store file as ``(version, state)``; None if it is missing.
 
-    def __init__(self, path: str | Path) -> None:
-        self.path = Path(path)
+    Raises RevocationStoreError if it is unreadable, corrupt, or of a
+    version outside ``versions``.
+    """
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as err:
+        raise RevocationStoreError(
+            f"revocation store {path} is unreadable: {type(err).__name__}"
+        ) from err
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as err:
+        raise RevocationStoreError(f"revocation store {path} is corrupt: invalid JSON") from err
+    version = data.get("version") if isinstance(data, dict) else None
+    callers = _id_list(data, _CALLERS_KEY) if version in versions else None
+    if version == 1 and callers is not None and _APPROVALS_KEY not in data:
+        return 1, RevocationState.of(callers)
+    approvals = _id_list(data, _APPROVALS_KEY) if version in versions and version != 1 else None
+    if callers is None or approvals is None:
+        raise RevocationStoreError(f"revocation store {path} is corrupt: unexpected structure")
+    return version, RevocationState.of(callers, approvals)
+
+
+class RevocationStore:
+    """Atomic JSON sets of revoked caller and approval IDs for one database."""
+
+    def __init__(self, path: str | Path | None, legacy_path: str | Path | None = None) -> None:
+        # ``path`` None is a process-local, non-durable store (``:memory:``).
+        self.path = Path(path) if path is not None else None
+        self.legacy_path = Path(legacy_path) if legacy_path is not None else None
+        self._memory = RevocationState()
         self._lock = threading.Lock()
 
     @classmethod
     def for_db(cls, db_path: str | Path) -> RevocationStore:
-        """Return the store in the directory that holds ``db_path``."""
-        return cls(Path(db_path).resolve().parent / REVOCATIONS_FILENAME)
+        """Return the store for ``db_path``; ``:memory:`` gets a process-local one."""
+        if str(db_path) in _IN_MEMORY_DB_PATHS:
+            return cls(None)
+        db = Path(db_path).resolve()
+        return cls(db.parent / f"{db.name}{STORE_SUFFIX}", db.parent / REVOCATIONS_FILENAME)
+
+    @property
+    def durable(self) -> bool:
+        """False when changes live only in this process."""
+        return self.path is not None
 
     def load(self) -> RevocationState:
-        """Return persisted revocations; a missing store means none."""
-        try:
-            raw = self.path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return RevocationState()
-        except (OSError, UnicodeDecodeError) as err:
-            raise RevocationStoreError(
-                f"revocation store {self.path} is unreadable: {type(err).__name__}"
-            ) from err
-        try:
-            data = json.loads(raw)
-        except json.JSONDecodeError as err:
-            raise RevocationStoreError(
-                f"revocation store {self.path} is corrupt: invalid JSON"
-            ) from err
-        version = data.get("version") if isinstance(data, dict) else None
-        callers = _id_list(data, _CALLERS_KEY) if isinstance(data, dict) else None
-        if version == 1 and callers is not None and _APPROVALS_KEY not in data:
-            return RevocationState.of(callers)
-        approvals = _id_list(data, _APPROVALS_KEY) if version == 2 else None
-        if callers is None or approvals is None:
-            raise RevocationStoreError(
-                f"revocation store {self.path} is corrupt: unexpected structure"
-            )
-        return RevocationState.of(callers, approvals)
+        """Return persisted revocations; a missing store means none.
+
+        A database without its own store starts from the legacy
+        directory-wide file (v1, v2, or a v3 migration marker).
+        """
+        if self.path is None:
+            return self._memory
+        found = _read_state(self.path, versions=(1, _FORMAT_VERSION))
+        if found is None and self.legacy_path is not None:
+            found = self._read_legacy()
+        return found[1] if found is not None else RevocationState()
+
+    def _read_legacy(self) -> tuple[int, RevocationState] | None:
+        assert self.legacy_path is not None
+        return _read_state(self.legacy_path, versions=(1, _FORMAT_VERSION, _MARKER_VERSION))
 
     def update(
         self,
@@ -198,8 +247,11 @@ class RevocationStore:
         with self._lock:
             current = self.load()
             target = (current | pinned | add) - remove
-            if target != current:
-                self._write(target)
+            if self.path is None:
+                self._memory = target
+            elif target != current:
+                self._mark_legacy_migrated()
+                self._write(self.path, _payload(_FORMAT_VERSION, target))
             elif self.path.exists():
                 self._sync_existing(target)
             return target
@@ -210,11 +262,31 @@ class RevocationStore:
         self.update(add=RevocationState.of([caller_id]))
         return not known
 
+    def _mark_legacy_migrated(self) -> None:
+        """Rewrite the directory-wide file as a v3 marker keeping its IDs.
+
+        Runs before the first per-database write, so an older binary refuses
+        to start rather than ignore the per-database tombstones.
+        """
+        if self.legacy_path is None:
+            return
+        found = self._read_legacy()
+        if found is not None and found[0] == _MARKER_VERSION:
+            return
+        seed = found[1] if found is not None else RevocationState()
+        payload = _payload(_MARKER_VERSION, seed)
+        payload["per_database_stores"] = True
+        # A failed directory sync here is covered by the per-database write,
+        # which syncs the same directory before reporting durability.
+        with contextlib.suppress(RevocationCommitUncertain):
+            self._write(self.legacy_path, payload)
+
     def _sync_existing(self, state: RevocationState) -> None:
+        assert self.path is not None
         if _WINDOWS:
             # No directory fsync on Windows; re-publish via a write-through
             # move request (crash durability not independently verified).
-            self._write(state)
+            self._write(self.path, _payload(_FORMAT_VERSION, state))
             return
         try:
             # O_RDWR is a portability choice: fsync on a read-only descriptor
@@ -229,32 +301,31 @@ class RevocationStore:
             # The file already holds ``state``; only its durability is unknown.
             raise RevocationCommitUncertain(type(err).__name__) from err
 
-    def _write(self, state: RevocationState) -> None:
-        payload = json.dumps(
-            {
-                "version": _FORMAT_VERSION,
-                _CALLERS_KEY: sorted(state.callers),
-                _APPROVALS_KEY: sorted(state.approvals),
-            },
-            indent=2,
-        )
-        fd, tmp = tempfile.mkstemp(
-            prefix=f".{REVOCATIONS_FILENAME}.", suffix=".tmp", dir=self.path.parent
-        )
+    @staticmethod
+    def _write(path: Path, payload: dict) -> None:
+        fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(payload + "\n")
+                fh.write(json.dumps(payload, indent=2) + "\n")
                 fh.flush()
                 os.fsync(fh.fileno())
-            _replace_file(tmp, self.path)
+            _replace_file(tmp, path)
         except BaseException:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(tmp)
             raise
         try:
-            fsync_dir(self.path.parent)  # no-op on Windows; it relies on WRITE_THROUGH
+            fsync_dir(path.parent)  # no-op on Windows; it relies on WRITE_THROUGH
         except OSError as err:
             raise RevocationCommitUncertain(type(err).__name__) from err
+
+
+def _payload(version: int, state: RevocationState) -> dict:
+    return {
+        "version": version,
+        _CALLERS_KEY: sorted(state.callers),
+        _APPROVALS_KEY: sorted(state.approvals),
+    }
 
 
 def apply_revocations(policy: PolicyConfig | None, state: RevocationState) -> None:

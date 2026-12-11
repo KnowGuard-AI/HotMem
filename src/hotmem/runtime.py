@@ -176,6 +176,11 @@ def _validated_time_filters(valid_as_of: str | None, known_as_of: str | None) ->
     return {name: value for name, value in filters.items() if value is not None}
 
 
+_IN_MEMORY_NOTE = (
+    "in-memory database: this change lasts only for this daemon process and is not durable"
+)
+
+
 class HotMemRuntime:
     """Instance-owned HotMem runtime and common operation boundary."""
 
@@ -223,7 +228,8 @@ class HotMemRuntime:
         # Remote auth guard (#162): `serve --remote` or a native non-loopback
         # bind. Startup validation is in the CLI.
         self.remote_exposure = remote_exposure
-        # Durable caller/approval revocations (#163) beside the database.
+        # Durable caller/approval revocations (#163) in a per-database store
+        # beside the database (process-local, never durable, for :memory:).
         # ``_source_policy`` is the policy as loaded, before tombstones, so
         # unrevoke rebuilds from it and never mistakes a tombstone for a
         # literal ``revoked: true``. ``_pinned`` is every denial in force in
@@ -676,25 +682,28 @@ class HotMemRuntime:
                     "audit_recorded": recorded,
                 },
             ) from failure
+        durable = self.revocation_store.durable
         recorded = self._audit_policy_event(
             EventType.POLICY_REVOKED,
             ctx,
             action="revoke",
             caller_id=caller_id,
             approval_id=approval_id,
-            result="durable",
+            result="durable" if durable else "in_memory",
+            store_state=None if durable else "in_memory",
             policy_revision=revision,
         )
-        return self._with_audit_status(
-            {
-                "revoked": revoked,
-                "caller_id": caller_id,
-                "approval_id": approval_id,
-                "durable": True,
-                "policy_revision": revision,
-            },
-            recorded,
-        )
+        out: dict[str, Any] = {
+            "revoked": revoked,
+            "caller_id": caller_id,
+            "approval_id": approval_id,
+            "durable": durable,
+            "policy_revision": revision,
+        }
+        if not durable:
+            out["store_state"] = "in_memory"
+            out["note"] = _IN_MEMORY_NOTE
+        return self._with_audit_status(out, recorded)
 
     def unrevoke_policy(
         self,
@@ -784,28 +793,36 @@ class HotMemRuntime:
                     "audit_recorded": recorded,
                 },
             ) from failure
+        durable = self.revocation_store.durable
         recorded = self._audit_policy_event(
             EventType.POLICY_UNREVOKED,
             ctx,
             action="unrevoke",
             caller_id=caller_id,
             approval_id=approval_id,
-            result="durable",
+            result="durable" if durable else "in_memory",
+            store_state=None if durable else "in_memory",
             policy_revision=revision,
         )
         out: dict[str, Any] = {
             "unrevoked": cleared,
             "caller_id": caller_id,
             "approval_id": approval_id,
-            "durable": True,
+            "durable": durable,
             "still_revoked": still_revoked,
             "policy_revision": revision,
         }
+        notes: list[str] = []
         if still_revoked["caller_ids"] or still_revoked["approval_ids"]:
-            out["note"] = (
+            notes.append(
                 "tombstone cleared, but the loaded policy still revokes these targets; "
                 "edit policy.json and reload to restore them"
             )
+        if not durable:
+            out["store_state"] = "in_memory"
+            notes.append(_IN_MEMORY_NOTE)
+        if notes:
+            out["note"] = "; ".join(notes)
         return self._with_audit_status(out, recorded)
 
     def reload_policy(self, ctx: CallerContext) -> dict[str, Any]:
