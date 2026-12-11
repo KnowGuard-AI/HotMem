@@ -1,0 +1,75 @@
+{
+  "hotmem_version": "0.2.7",
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "python": "3.11.9",
+  "workload": "two labelled synthetic loops; no network beyond loopback",
+  "embedders": {
+    "hash": {
+      "status": "run",
+      "cold_start_ms": {
+        "samples": 5,
+        "median": 413.807,
+        "max": 446.34
+      },
+      "warm_search_ms": {
+        "samples": 100,
+        "p50": 1.155,
+        "p95": 1.552
+      },
+      "serve_rss_mib": 65.547,
+      "ranking": {
+        "development": {
+          "plain": {
+            "top": [
+              "tangent",
+              "trace",
+              "anchor"
+            ],
+            "useful_in_top_three": 2,
+            "missed_critical": [
+              "correction"
+            ],
+            "missing_pins": []
+          },
+          "reserved": {
+            "top": [
+              "anchor",
+              "correction",
+              "tangent"
+            ],
+            "useful_in_top_three": 2,
+            "missed_critical": [],
+            "missing_pins": []
+          }
+        },
+        "held_out": {
+          "plain": {
+            "top": [
+              "tangent",
+              "anchor",
+              "warning"
+            ],
+            "useful_in_top_three": 2,
+            "missed_critical": [],
+            "missing_pins": []
+          },
+          "reserved": {
+            "top": [
+              "anchor",
+              "warning",
+              "tangent"
+            ],
+            "useful_in_top_three": 2,
+            "missed_critical": [],
+            "missing_pins": []
+          }
+        }
+      }
+    },
+    "local-semantic": {
+      "status": "not run",
+      "reason": "serve exited: potion-base-8M is not provisioned on the measuring machine",
+      "detail": "Run `hotmem model fetch`, then rerun with --embedder local-semantic."
+    }
+  }
+}

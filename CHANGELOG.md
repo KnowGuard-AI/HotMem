@@ -29,6 +29,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   (`--url`), with one JSON report. Separate verify, hydrate and search CLI
   calls each paid process start-up, store opening and embedder loading; the
   KnowB Lucid Loop spike measured roughly 60–80 ms per step for that.
+- **Semantic-default qualification bench (#113):**
+  [`bench/semantic_default`](bench/semantic_default/README.md) measures cold
+  start, serving RSS, warm search latency and labelled ranking per embedder.
+  Hash results are recorded. **The `potion-base-8M` run is outstanding and
+  gates the v0.2.8 cut.**
 
 ### Changed
 
