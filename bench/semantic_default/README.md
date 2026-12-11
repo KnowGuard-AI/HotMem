@@ -22,27 +22,33 @@ never substituted with another model or an unverified artifact.
 ## Current results
 
 [`results.json`](results.json) was measured on macOS arm64, Python 3.11.9,
-from the #113 branch (package version still 0.2.7).
+from the #113 branch (package version still 0.2.7). `potion-base-8M` was
+provisioned with `hotmem model fetch`, and its pinned checksums were verified.
 
-| Embedder | Cold start median | Warm p50 / p95 | Serve RSS |
+| Embedder | Cold start median / max | Warm p50 / p95 | Serve RSS |
 | --- | ---: | ---: | ---: |
-| hash | 413.8 ms | 1.155 / 1.552 ms | 65.5 MiB |
-| local-semantic | not run | not run | not run |
+| hash | 424.7 / 468.0 ms | 1.216 / 1.599 ms | 65.2 MiB |
+| local-semantic (`potion-base-8M`) | 881.2 / 1154.2 ms | 1.439 / 1.801 ms | 152.3 MiB |
 
-**local-semantic is not measured yet.** The pinned model was not provisioned
-on the measuring machine. A local copy existed but failed the pinned
-checksums, so it was not used. Run `hotmem model fetch` and rerun before the
-v0.2.8 cut. That run is the release gate this harness exists for.
+The semantic default roughly doubles cold start (about 456 ms more at the
+median) and adds about 87 MiB of resident memory. Warm search is nearly
+unchanged. A reconnect-heavy caller pays the cold-start cost on every new
+process. That is the case for a resident daemon, not a reason to keep hash.
 
-Ranking on hash:
+Ranking (top three; useful items counted out of three):
 
-| Loop | Plain top three | With `reserve_tags` |
-| --- | --- | --- |
-| development | tangent, trace, anchor (2 useful; misses the critical correction) | anchor, correction, tangent (2 useful; nothing critical or pinned missing) |
-| held out | tangent, anchor, warning (2 useful) | anchor, warning, tangent (2 useful) |
+| Loop | Embedder | Plain | With `reserve_tags` |
+| --- | --- | --- | --- |
+| development | hash | tangent, trace, anchor (2; misses the critical correction) | anchor, correction, tangent (2; nothing missing) |
+| development | semantic | tangent, trace, correction (2; drops the pinned anchor) | correction, anchor, tangent (2; nothing missing) |
+| held out | hash | tangent, anchor, warning (2) | anchor, warning, tangent (2) |
+| held out | semantic | tangent, offset, warning (2; drops the pinned anchor) | warning, anchor, tangent (2; nothing missing) |
 
-Plain ranking reproduces the spike's released-ranker result exactly.
-Reservation removes the misses it is designed for: no critical cue or pinned
-item is left out. It does not make the remaining slot more useful. The
-near-verbatim tangent still outranks the useful trace, which is a relevance
-question for the embedder comparison, not for reservation.
+Hash plain ranking reproduces the spike's released-ranker result exactly.
+The semantic model fixes one miss and creates another: it surfaces the
+critical correction but pushes the pinned anchor out of the top three in
+both loops. Reservation removes both kinds of miss under either embedder.
+Neither embedder makes the remaining slot more useful: the near-verbatim
+tangent still ranks first in plain mode. That points to `reserve_tags` as
+the safer recall contract under the new default, independent of which
+embedder ships.

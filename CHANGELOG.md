@@ -32,8 +32,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - **Semantic-default qualification bench (#113):**
   [`bench/semantic_default`](bench/semantic_default/README.md) measures cold
   start, serving RSS, warm search latency and labelled ranking per embedder.
-  Hash results are recorded. **The `potion-base-8M` run is outstanding and
-  gates the v0.2.8 cut.**
+  Both embedders are recorded. Compared with hash, `potion-base-8M` roughly
+  doubles cold start (881 ms against 425 ms median) and adds about 87 MiB of
+  serving RSS (152 MiB against 65 MiB). Warm search is nearly unchanged
+  (1.44 against 1.22 ms p50). On plain ranking it catches the critical
+  correction that hash missed, but it drops the pinned anchor from the top
+  three in both loops. `reserve_tags` restores the anchor and leaves no
+  critical or pinned item missing under either embedder.
 
 ### Changed
 
