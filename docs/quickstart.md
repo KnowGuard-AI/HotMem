@@ -139,7 +139,8 @@ and any container on the same Docker network can reach it. On Linux,
 host-network mode (`--network host`) bypasses `-p` and can expose the
 `0.0.0.0` listener on host interfaces.
 
-Outside Docker, `hotmem serve` binds to `127.0.0.1` by default.
+Outside Docker, `hotmem serve` binds to `127.0.0.1` by default, and any
+non-loopback `--host` refuses to start without an auth-enforcing policy.
 
 See [CLI](cli.md) for the full command reference and [API Reference](api.md)
 for endpoints.

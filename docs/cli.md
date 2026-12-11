@@ -64,9 +64,9 @@ Start the HotMem sidecar server.
 | `--port` | 8711 | Port to listen on |
 | `--mount` | — | Mount directory path |
 | `--db` | — | Explicit database path |
-| `--host` | 127.0.0.1 | Host to bind to |
+| `--host` | 127.0.0.1 | Host to bind to. Any non-loopback host applies the `--remote` auth check |
 | `--policy` | `<mount>/policy.json` if present | Daemon policy JSON file (or `HOTMEM_POLICY`) |
-| `--remote` | off | Explicit remote exposure (or `HOTMEM_REMOTE=1`). Refuses to start, and rejects `/v1/policy/reload`, unless the policy sets `require_auth: true` and has an active credential. See [Production Hardening](production-hardening.md#daemon-credential-boundary) |
+| `--remote` | off | Explicit remote exposure (or `HOTMEM_REMOTE=1`), required for Docker publication beyond host loopback. Refuses to start, and rejects `/v1/policy/reload`, unless the policy sets `require_auth: true` and has an active credential. See [Production Hardening](production-hardening.md#intentional-remote-exposure) |
 | `--embedder` | `HOTMEM_EMBEDDER`, else `local-semantic` | Runtime embedder: `local-semantic` (potion-base-8M via model2vec) or the explicit legacy `hash` |
 | `--embedder-model-path` | verified `hotmem model fetch` artifact | Explicitly provisioned artifact for `local-semantic` (or `HOTMEM_EMBEDDER_MODEL_PATH`) |
 

@@ -209,7 +209,8 @@ class HotMemRuntime:
         self.reranker: Reranker | None = reranker
         self.policy: PolicyConfig = policy if policy is not None else PolicyConfig()
         self.policy_path = policy_path
-        # Explicit `serve --remote` opt-in (#162); startup validation is in the CLI.
+        # Remote auth guard (#162): `serve --remote` or a native non-loopback
+        # bind. Startup validation is in the CLI.
         self.remote_exposure = remote_exposure
         if store_id and self.policy.store_id and store_id != self.policy.store_id:
             raise StoreIdentityError(

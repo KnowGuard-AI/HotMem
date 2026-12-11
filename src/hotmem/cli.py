@@ -15,6 +15,7 @@ Extension: add new subcommands (e.g. `hotmem inspect`, `hotmem gc`) here.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import os
 import sqlite3
@@ -1058,6 +1059,16 @@ def _task_sync_process(
     return None
 
 
+def _is_loopback_host(host: str) -> bool:
+    """True only for binds that cannot accept off-host connections (#162)."""
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
 @main.command()
 @click.option("--port", default=8711, type=int, help="Port to listen on.")
 @click.option(
@@ -1090,7 +1101,16 @@ def _task_sync_process(
     default=False,
     envvar="HOTMEM_REMOTE",
     help="Opt in to remote exposure: refuse to start (and reject reloads) unless "
-    "the policy sets require_auth: true with an active credential (#162).",
+    "the policy sets require_auth: true with an active credential (#162). "
+    "Any non-loopback --host applies the same check.",
+)
+@click.option(
+    "--container-listener",
+    is_flag=True,
+    default=False,
+    hidden=True,
+    help="Internal: the official Docker ENTRYPOINT's container-local 0.0.0.0 "
+    "listener. Host-side publication is not observable here (#162).",
 )
 @click.option(
     "--store-id",
@@ -1116,6 +1136,7 @@ def serve(
     host: str,
     policy_path: str | None,
     remote: bool,
+    container_listener: bool,
     store_id: str | None,
     vector_backend: str,
     embedder_spec: str | None,
@@ -1154,15 +1175,19 @@ def serve(
         policy_path = str(_Path(mount).resolve() / "policy.json")
     if policy_path is not None:
         policy = PolicyConfig.load(policy_path)
-    # Fail closed before any store or mount side effect (#162).
-    if remote:
+    # Fail closed before any store or mount side effect (#162). A native
+    # non-loopback bind is remote exposure; only the Docker ENTRYPOINT's
+    # container-local listener is exempt, and it still honors --remote.
+    remote_auth = remote or not (container_listener or _is_loopback_host(host))
+    if remote_auth:
         problem = (
             "no policy file loaded (pass --policy or place policy.json in the mount)"
             if policy is None
             else policy.remote_exposure_problem()
         )
         if problem is not None:
-            raise click.ClickException(f"--remote requires an auth-enforcing policy: {problem}")
+            requester = "--remote" if remote else f"non-loopback --host {host!r}"
+            raise click.ClickException(f"{requester} requires an auth-enforcing policy: {problem}")
 
     if mount:
         # Inspect a pre-existing store before bootstrap can write a manifest.
@@ -1195,7 +1220,7 @@ def serve(
             policy=policy,
             store_id=store_id,
             policy_path=policy_path,
-            remote_exposure=remote,
+            remote_exposure=remote_auth,
         )
     except (StoreOwnershipError, StoreIdentityError) as err:
         raise click.ClickException(str(err)) from err
@@ -1207,7 +1232,8 @@ def serve(
             "db": db_path,
             "mount": mount,
             "store_id": app.state.runtime.store_id,
-            "remote": remote,
+            "remote": remote_auth,
+            "container_listener": container_listener,
         },
     )
     try:

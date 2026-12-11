@@ -388,6 +388,8 @@ def test_quickstart_docker_example_publishes_on_host_loopback():
     root = Path(__file__).resolve().parents[1]
     dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
     assert '"--host", "0.0.0.0"' in dockerfile
+    # Only the official ENTRYPOINT uses the hidden container-listener exemption.
+    assert '"--container-listener"]' in dockerfile
     quickstart = (root / "docs" / "quickstart.md").read_text(encoding="utf-8")
     assert "docker run -p 127.0.0.1:8711:8711 " in quickstart
     assert "docker run -p 8711:8711" not in quickstart
@@ -495,8 +497,10 @@ def test_remote_requests_and_reload_keep_auth(tmp_path: Path):
         assert client.post("/v1/search", headers=ok, json=search).status_code == 200
         missing = client.post("/v1/search", json=search)
         assert missing.status_code == 401
+        assert missing.json()["error"] == "missing_credential"
         wrong = client.post("/v1/search", headers={"Authorization": "Bearer wrong"}, json=search)
         assert wrong.status_code == 401
+        assert wrong.json()["error"] == "invalid_credential"
 
         # A reload that would drop auth is rejected and the old policy stays.
         _remote_policy(policy_path, require_auth=False)
@@ -518,6 +522,139 @@ def test_remote_requests_and_reload_keep_auth(tmp_path: Path):
         _remote_policy(policy_path)
         assert client.post("/v1/policy/reload", headers=mgmt).status_code == 200
         assert app.state.runtime.policy.revision == 2
+
+
+def test_remote_reload_with_unreadable_or_malformed_policy_keeps_current(tmp_path: Path):
+    from fastapi.testclient import TestClient
+
+    from hotmem.policy import PolicyConfig
+    from hotmem.server import create_app
+
+    policy_path = _remote_policy(tmp_path / "policy.json")
+    app = create_app(
+        db_path=tmp_path / "r.sqlite",
+        policy=PolicyConfig.load(policy_path),
+        policy_path=str(policy_path),
+        remote_exposure=True,
+    )
+    search = {"query": "anything", "top_k": 1}
+    ok = {"Authorization": f"Bearer {_REMOTE_TOKEN}"}
+    mgmt = {"Authorization": f"Bearer {_REMOTE_MGMT_TOKEN}"}
+    with TestClient(app, raise_server_exceptions=False) as client:
+        policy_path.write_text("{not json", encoding="utf-8")
+        assert client.post("/v1/policy/reload", headers=mgmt).status_code >= 400
+        assert app.state.runtime.policy.revision == 1
+        assert client.post("/v1/search", json=search).status_code == 401
+        assert client.post("/v1/search", headers=ok, json=search).status_code == 200
+
+        if os.name != "nt" and os.geteuid() != 0:
+            _remote_policy(policy_path)
+            policy_path.chmod(0)
+            try:
+                assert client.post("/v1/policy/reload", headers=mgmt).status_code >= 400
+            finally:
+                policy_path.chmod(0o600)
+            assert app.state.runtime.policy.revision == 1
+            assert client.post("/v1/search", json=search).status_code == 401
+
+
+def test_serve_mount_autodiscovers_remote_policy(tmp_path: Path):
+    mount = tmp_path / "mnt"
+    mount.mkdir()
+    _remote_policy(mount / "policy.json")
+    with mock.patch("uvicorn.run") as run:
+        result = CliRunner().invoke(
+            main, ["serve", "--mount", str(mount), "--embedder", "hash", "--remote"]
+        )
+    assert result.exit_code == 0, result.output
+    runtime = run.call_args.args[0].state.runtime
+    assert runtime.remote_exposure is True
+    assert runtime.policy.require_auth is True
+    assert runtime.policy_path == str((mount / "policy.json").resolve())
+
+
+@pytest.mark.parametrize("with_policy", [False, True], ids=["no-policy", "no-auth-policy"])
+def test_serve_mount_remote_refusal_has_no_mount_side_effects(tmp_path: Path, with_policy: bool):
+    mount = tmp_path / "mnt"
+    mount.mkdir()
+    if with_policy:
+        _remote_policy(mount / "policy.json", require_auth=False)
+    before = sorted(p.name for p in mount.iterdir())
+    with mock.patch("uvicorn.run") as run:
+        result = CliRunner().invoke(
+            main, ["serve", "--mount", str(mount), "--embedder", "hash", "--remote"]
+        )
+    assert result.exit_code != 0
+    run.assert_not_called()
+    assert sorted(p.name for p in mount.iterdir()) == before
+
+
+def test_serve_remote_refusal_does_not_create_mount(tmp_path: Path):
+    mount = tmp_path / "absent"
+    with mock.patch("uvicorn.run") as run:
+        result = CliRunner().invoke(
+            main, ["serve", "--mount", str(mount), "--embedder", "hash", "--host", "0.0.0.0"]
+        )
+    assert result.exit_code != 0
+    run.assert_not_called()
+    assert not mount.exists()
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.168.1.20", "hotmem.example.internal", ""])
+def test_serve_native_non_loopback_requires_auth_policy(tmp_path: Path, host: str):
+    result, run = _serve_remote(tmp_path, "--host", host)
+    assert result.exit_code != 0
+    assert "non-loopback --host" in result.output
+    assert "no policy file loaded" in result.output
+    run.assert_not_called()
+    assert not (tmp_path / "r.sqlite").exists()
+
+    no_auth = _remote_policy(tmp_path / "policy.json", require_auth=False)
+    result, run = _serve_remote(tmp_path, "--host", host, "--policy", str(no_auth))
+    assert result.exit_code != 0
+    assert "require_auth: true" in result.output
+    run.assert_not_called()
+
+
+def test_serve_native_non_loopback_starts_with_auth_policy(tmp_path: Path):
+    policy = _remote_policy(tmp_path / "policy.json")
+    result, run = _serve_remote(tmp_path, "--host", "0.0.0.0", "--policy", str(policy))
+    assert result.exit_code == 0, result.output
+    assert run.call_args.kwargs["host"] == "0.0.0.0"
+    # Reload is guarded too, exactly as with --remote.
+    assert run.call_args.args[0].state.runtime.remote_exposure is True
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "127.0.0.2", "::1", "[::1]", "localhost"])
+def test_serve_loopback_hosts_need_no_policy(tmp_path: Path, host: str):
+    result, run = _serve_remote(tmp_path, "--host", host)
+    assert result.exit_code == 0, result.output
+    assert run.call_args.args[0].state.runtime.remote_exposure is False
+
+
+def test_serve_container_listener_exempts_bind_but_honors_remote(tmp_path: Path):
+    args = ("--host", "0.0.0.0", "--container-listener")
+    result, run = _serve_remote(tmp_path, *args)
+    assert result.exit_code == 0, result.output
+    assert run.call_args.args[0].state.runtime.remote_exposure is False
+
+    result, run = _serve_remote(tmp_path, *args, env={"HOTMEM_REMOTE": "1"})
+    assert result.exit_code != 0
+    assert "--remote requires an auth-enforcing policy" in result.output
+    run.assert_not_called()
+
+    policy = _remote_policy(tmp_path / "policy.json")
+    result, run = _serve_remote(
+        tmp_path, *args, "--policy", str(policy), env={"HOTMEM_REMOTE": "1"}
+    )
+    assert result.exit_code == 0, result.output
+    assert run.call_args.args[0].state.runtime.remote_exposure is True
+
+
+def test_serve_container_listener_is_hidden():
+    result = CliRunner().invoke(main, ["serve", "--help"])
+    assert result.exit_code == 0
+    assert "--container-listener" not in result.output
 
 
 # Real installed entry points, sockets, persistence, and file handles (#118).

@@ -54,4 +54,8 @@ USER hotmem
 VOLUME ["/data"]
 EXPOSE 8711
 
-ENTRYPOINT ["hotmem", "serve", "--mount", "/data", "--host", "0.0.0.0", "--port", "8711"]
+# The listener is container-local; --container-listener (internal to this image)
+# exempts it from the native non-loopback auth gate because the process cannot
+# observe or enforce host-side -p publication. HOTMEM_REMOTE=1 still applies
+# the remote auth check (#162).
+ENTRYPOINT ["hotmem", "serve", "--mount", "/data", "--host", "0.0.0.0", "--port", "8711", "--container-listener"]

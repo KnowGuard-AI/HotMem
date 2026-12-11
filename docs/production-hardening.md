@@ -89,21 +89,26 @@ memories, so keep local mode on loopback.
 
 ### Intentional remote exposure
 
-Remote exposure is supported only with the explicit `--remote` flag (or
-`HOTMEM_REMOTE=1`). In remote mode, `hotmem serve` exits non-zero before
-binding unless a policy is loaded, it sets `require_auth: true`, and it has at
-least one credential that is not revoked. A policy file alone is not enough.
-While remote mode is on, `/v1/policy/reload` rejects a policy that fails the
-same check (`409 remote_auth_required`) and keeps the current policy.
+Native `hotmem serve` treats every non-loopback bind as remote exposure:
+`--remote` (or `HOTMEM_REMOTE=1`), or any `--host` other than `127.0.0.0/8`,
+`::1` or `localhost` (for example `0.0.0.0`, a LAN address or a hostname).
+With remote exposure, `hotmem serve` exits non-zero before binding, and before
+creating or opening the mount or database, unless a policy is loaded, it sets
+`require_auth: true`, and it has at least one credential that is not revoked. A
+policy file alone is not enough. `/v1/policy/reload` then rejects a policy that
+fails the same check (`409 remote_auth_required`) and keeps the current policy.
+
+The Docker image is the one exception, described in
+[Docker host publication](#docker-host-publication).
 
 1. Create a high-entropy token (at least 32 random bytes) and keep it in your
-   secret manager. Write a policy that stores only its SHA-256 digest:
+   secret manager. Save this policy script as `make_policy.py`. The policy
+   stores only the token's SHA-256 digest:
 
-   ```bash
-   mkdir -p data/hotmem
-   export HOTMEM_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
-   python - <<'PY'
+   ```python
    import os
+   import sys
+
    from hotmem.policy import CallerCredential, PolicyConfig
 
    PolicyConfig(
@@ -115,24 +120,41 @@ same check (`409 remote_auth_required`) and keeps the current policy.
                operations=("read", "write"),
            )
        ],
-   ).save("data/hotmem/policy.json")
-   PY
+   ).save(sys.argv[1])
    ```
 
-   Grant each client only the namespaces and operations it needs, and make the
-   policy file readable only by the account that runs the daemon.
+   Grant each client only the namespaces and operations it needs.
 
-2. Start the daemon with remote mode. `policy.json` in the mount is loaded
+2. Write the policy and start the daemon. `policy.json` in the mount is loaded
    automatically; pass `--policy PATH` to use another file.
 
+   Native install (`hotmem` on the host):
+
    ```bash
+   mkdir -p data/hotmem
+   export HOTMEM_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+   python make_policy.py data/hotmem/policy.json
+   chmod 600 data/hotmem/policy.json
    hotmem serve --mount ./data/hotmem --host 0.0.0.0 --remote
    ```
 
-   For Docker, choose the host address to publish on and set the opt-in:
+   Docker only (no host Python or `hotmem` needed). The image normally runs
+   as uid 1001, which cannot read a `0600` policy owned by your account or
+   write a bind-mounted directory it does not own. Run both containers as your
+   own uid so the policy and database stay owned by, and readable only by, the
+   same account. Replace `<host-ip>` with the single host address to publish on:
 
    ```bash
-   docker run -p <host-ip>:8711:8711 -e HOTMEM_REMOTE=1 -v ./data/hotmem:/data knowguard/hotmem
+   mkdir -p data/hotmem
+   export HOTMEM_TOKEN="$(docker run --rm --entrypoint python knowguard/hotmem \
+     -c 'import secrets; print(secrets.token_urlsafe(32))')"
+   docker run --rm -i --user "$(id -u):$(id -g)" -e HOTMEM_TOKEN \
+     -v "$PWD/data/hotmem:/data" --entrypoint python knowguard/hotmem \
+     - /data/policy.json < make_policy.py
+   chmod 600 data/hotmem/policy.json
+   docker run -d --name hotmem --user "$(id -u):$(id -g)" \
+     -p <host-ip>:8711:8711 -e HOTMEM_REMOTE=1 \
+     -v "$PWD/data/hotmem:/data" knowguard/hotmem
    ```
 
 3. Clients send the token as `Authorization: Bearer <token>` (or
@@ -143,11 +165,17 @@ same check (`409 remote_auth_required`) and keeps the current policy.
    curl -H "Authorization: Bearer $HOTMEM_TOKEN" http://<host-ip>:8711/v1/health
    ```
 
-The daemon cannot see Docker's host-side port mapping. Inside a container it
-always listens on `0.0.0.0`, so it cannot tell `-p 127.0.0.1:8711:8711` from a
-bare `-p 8711:8711`, and it does not treat its own listen address as remote
-mode. The `-p` publication is the exposure boundary; set `HOTMEM_REMOTE=1`
-whenever you publish beyond host loopback so startup checks the policy.
+### Docker host publication
+
+The image's ENTRYPOINT listens on `0.0.0.0` inside the container's network
+namespace and passes an internal flag that exempts that listener from the
+native non-loopback check, so the local quickstart (`-p 127.0.0.1:8711:8711`)
+runs without a policy. The process cannot observe Docker's host-side port
+mapping, so HotMem can neither detect nor enforce how the port is published:
+it cannot tell `-p 127.0.0.1:8711:8711` from a bare `-p 8711:8711` or
+`--network host`. The `-p` publication is the exposure boundary. Whenever you
+publish beyond host loopback, set `HOTMEM_REMOTE=1` so startup and reload apply
+the remote auth check; HotMem cannot remind you if you forget.
 
 The daemon API is plain HTTP and bearer tokens travel in request headers. For
 any network you do not fully trust, put the daemon behind a transport that
@@ -158,9 +186,13 @@ network), and restrict which hosts can reach the published port.
 use constant-time comparison. Policy serialization writes the digest, not the
 input token. Older policy files that still contain a `token` field are read
 for compatibility and hashed in memory; replace those files with a newly saved
-policy and protect them with restrictive filesystem permissions. Startup and
-reload errors name the failed check, never a credential value. HotMem
-application traces do not include authorization header values. The database,
+policy and protect them with restrictive filesystem permissions. Remote-auth
+validation errors (the startup exit and `409 remote_auth_required`) name the
+failed check, never a credential value. A policy file that is unreadable or
+not valid JSON also fails closed: startup exits non-zero and a reload returns
+an error while the current policy stays active, but those errors carry the
+underlying file or parse error rather than a named check. HotMem application
+traces do not include authorization header values. The database,
 policy file, snapshots, and backups remain readable by operating-system users
 who can access their files.
 
