@@ -116,6 +116,15 @@ class _DirectBackend:
     ) -> None:
         from hotmem.db import MemoryDB
 
+        if embedder is None:
+            # An implicit default never adds to or reads a store through
+            # another embedding space (#158); checked before the store opens.
+            from hotmem.embed import DEFAULT_EMBEDDER
+            from hotmem.reembed import check_default_embedding_space, read_embedding_spaces
+
+            check_default_embedding_space(
+                read_embedding_spaces(db_path), DEFAULT_EMBEDDER, store=str(db_path)
+            )
         self._db = MemoryDB(db_path)
         self._embedder = embedder
         self._reranker = reranker

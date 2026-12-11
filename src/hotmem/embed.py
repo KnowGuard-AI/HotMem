@@ -163,6 +163,7 @@ DEFAULT_EMBEDDER: Embedder = HashEmbedder()
 
 
 _EMBEDDER_CHOICES = ("hash", "local-semantic")
+EMBEDDER_ENV = "HOTMEM_EMBEDDER"
 
 MISSING_MODEL2VEC_HINT = (
     "the local-semantic embedder requires model2vec==0.10.0, a standard HotMem "
@@ -170,6 +171,15 @@ MISSING_MODEL2VEC_HINT = (
     "(for example: uv pip install --reinstall hotmem), or select the legacy "
     "embedder explicitly with --embedder hash"
 )
+
+
+def is_default_embedder_selection(spec: str | None = None) -> bool:
+    """True when neither ``spec`` (a flag) nor ``HOTMEM_EMBEDDER`` chose the embedder.
+
+    Only the implicit default is guarded against existing vectors in another
+    embedding space (#158): an explicit selection is the operator's decision.
+    """
+    return not (spec or "").strip() and not os.environ.get(EMBEDDER_ENV, "").strip()
 
 
 def resolve_embedder_from_config(
@@ -192,7 +202,7 @@ def resolve_embedder_from_config(
     time. The optional adapter loads only when selected and never at module
     import.
     """
-    name = (spec or os.environ.get("HOTMEM_EMBEDDER") or "hash").strip().lower()
+    name = (spec or os.environ.get(EMBEDDER_ENV) or "hash").strip().lower()
     resolved_path = model_path or os.environ.get("HOTMEM_EMBEDDER_MODEL_PATH")
     if name in ("", "hash"):
         return HashEmbedder()

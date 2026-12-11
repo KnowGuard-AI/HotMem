@@ -63,14 +63,62 @@ def _embedder_options(cmd):
     )(cmd)
 
 
-def _resolve_embedder_or_fail(embedder_spec: str | None, embedder_model_path: str | None):
-    """Resolve the runtime embedder, converting config errors to CLI errors."""
+def _resolve_embedder_or_fail(
+    embedder_spec: str | None,
+    embedder_model_path: str | None,
+    *,
+    db_path: str | None = None,
+):
+    """Resolve the runtime embedder, converting config errors to CLI errors.
+
+    With ``db_path`` the selection is also checked against the store's
+    existing vector spaces (see ``_guard_default_embedding_space``).
+    """
     from hotmem.embed import resolve_embedder_from_config
 
     try:
-        return resolve_embedder_from_config(embedder_spec, model_path=embedder_model_path)
+        embedder = resolve_embedder_from_config(embedder_spec, model_path=embedder_model_path)
     except ValueError as err:
         raise click.ClickException(str(err)) from err
+    _guard_default_embedding_space(embedder, embedder_spec, db_path)
+    return embedder
+
+
+def _guard_default_embedding_space(embedder, embedder_spec: str | None, db_path) -> None:
+    """Refuse an implicit default that would mix a store's vector spaces (#158).
+
+    The check reads the store without creating or migrating it. An explicit
+    selection (flag or HOTMEM_EMBEDDER) is the operator's decision and
+    proceeds, but never silently: rows in other spaces are named on stderr
+    because they stay lexical-only until `hotmem reembed` converts them.
+    """
+    from hotmem.embed import is_default_embedder_selection
+    from hotmem.reembed import (
+        EmbeddingSpaceMismatchError,
+        check_default_embedding_space,
+        foreign_embedding_spaces,
+        read_embedding_spaces,
+    )
+
+    if not db_path:
+        return
+    counts = read_embedding_spaces(db_path)
+    if is_default_embedder_selection(embedder_spec):
+        try:
+            check_default_embedding_space(counts, embedder, store=str(db_path))
+        except EmbeddingSpaceMismatchError as err:
+            raise click.ClickException(str(err)) from err
+        return
+    active = embedder.descriptor.key
+    foreign = foreign_embedding_spaces(counts, active)
+    if foreign:
+        stored = ", ".join(f"{key} ({n})" for key, n in foreign.items())
+        click.echo(
+            f"warning: store {db_path} holds vectors outside the selected embedder's "
+            f"space {active!r}: {stored}. Those rows are lexical-only until "
+            "`hotmem reembed` converts them.",
+            err=True,
+        )
 
 
 def _note_hash_default(embedder, embedder_spec: str | None) -> None:
@@ -1116,6 +1164,7 @@ def serve(
             policy_path = str(config.mount_path / "policy.json")
 
     assert db_path is not None
+    _guard_default_embedding_space(embedder, embedder_spec, db_path)
     try:
         ensure_store_available(db_path)
     except StoreOwnershipError as err:
@@ -1375,6 +1424,7 @@ def mcp(
             raise click.ClickException(
                 f"read-only MCP requires an existing database file: {db_path}"
             )
+    _guard_default_embedding_space(embedder, embedder_spec, db_path)
 
     _trace.info(
         "mcp",
@@ -1460,7 +1510,7 @@ def hydrate(
     assert db_path is not None
     from hotmem.mount import StoreOwnershipError, store_ownership
 
-    embedder = _resolve_embedder_or_fail(embedder_spec, embedder_model_path)
+    embedder = _resolve_embedder_or_fail(embedder_spec, embedder_model_path, db_path=db_path)
     try:
         with store_ownership(db_path):
             _hydrate_offline(db_path, swap_file, embedder)
@@ -1815,7 +1865,7 @@ def add(
     from hotmem.policy import PolicyError
     from hotmem.runtime import HotMemRuntime
 
-    embedder = _resolve_embedder_or_fail(embedder_spec, embedder_model_path)
+    embedder = _resolve_embedder_or_fail(embedder_spec, embedder_model_path, db_path=db_path)
     try:
         rt = HotMemRuntime(db_path=db_path, embedder=embedder).open()
     except (StoreOwnershipError, StoreIdentityError) as err:
@@ -1979,10 +2029,9 @@ def _run_search(
 
     if not db_path:
         raise click.ClickException("search requires --db PATH or --url URL")
-    embedder = _resolve_embedder_or_fail(embedder_spec, embedder_model_path)
+    embedder = _resolve_embedder_or_fail(embedder_spec, embedder_model_path, db_path=db_path)
     db = MemoryDB(db_path)
     try:
-        _warn_embedding_space_mismatch(db.embedding_model_counts(), embedder.descriptor.key)
         return search_memories(
             db,
             query=query,
@@ -1996,24 +2045,6 @@ def _run_search(
         raise click.ClickException(str(err)) from err
     finally:
         db.close()
-
-
-def _warn_embedding_space_mismatch(counts: dict[str, int], active_key: str) -> None:
-    """Say so on stderr when no stored vector is in the query's embedding space.
-
-    Such a search still returns lexical/importance matches, but cosine
-    contributes nothing; without the notice that looks like poor retrieval
-    rather than a configuration mismatch.
-    """
-    if not counts or counts.get(active_key):
-        return
-    stored = ", ".join(f"{model} ({n})" for model, n in sorted(counts.items()))
-    click.echo(
-        f"warning: no stored vector uses the active embedder {active_key!r}; "
-        f"store holds {stored}. Results are lexical-only. Pass the matching "
-        "--embedder, or convert the store with `hotmem reembed`.",
-        err=True,
-    )
 
 
 @main.command()
@@ -2169,8 +2200,14 @@ def playground(
     """Interactive terminal UI and detachable management console for add/search/inspect."""
     from hotmem.playground import run_playground
 
-    embedder = _resolve_embedder_or_fail(embedder_spec, embedder_model_path)
-    _note_hash_default(embedder, embedder_spec)
+    # The direct --db backend owns an embedder; --url uses the daemon's.
+    embedder = (
+        _resolve_embedder_or_fail(embedder_spec, embedder_model_path, db_path=db_path)
+        if db_path
+        else None
+    )
+    if embedder is not None:
+        _note_hash_default(embedder, embedder_spec)
     reranker = _resolve_reranker_or_fail(reranker_spec, reranker_lambda, reranker_pool)
     extra_kwargs: dict[str, Any] = {}
     if daemon_token is not None:
@@ -2257,7 +2294,7 @@ def import_cmd(
     from hotmem.swap import hydrate as do_hydrate
     from hotmem.swap import write_record
 
-    embedder = _resolve_embedder_or_fail(embedder_spec, embedder_model_path)
+    embedder = _resolve_embedder_or_fail(embedder_spec, embedder_model_path, db_path=target_db)
     reader = IMPORTERS[source.lower()]
     # OKF records serialize canonically (sorted, compact, UTF-8) so the
     # reviewable JSONL is byte-stable across runs (#68 acceptance); mem0
@@ -2604,7 +2641,7 @@ def delta_apply(
     from hotmem.interchange.hydrate import PackageError
     from hotmem.mount import StoreOwnershipError, store_ownership
 
-    embedder = _resolve_embedder_or_fail(embedder_spec, embedder_model_path)
+    embedder = _resolve_embedder_or_fail(embedder_spec, embedder_model_path, db_path=db_path)
     try:
         with store_ownership(db_path):
             db = MemoryDB(db_path)
@@ -2929,7 +2966,7 @@ def handoff_hydrate(
     from hotmem.handoff.verify import HandoffError
     from hotmem.mount import StoreOwnershipError, store_ownership
 
-    embedder = _resolve_embedder_or_fail(embedder_spec, embedder_model_path)
+    embedder = _resolve_embedder_or_fail(embedder_spec, embedder_model_path, db_path=db_path)
     try:
         with store_ownership(db_path):
             db = MemoryDB(db_path)

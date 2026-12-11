@@ -47,6 +47,7 @@ from hotmem.policy import (
     validate_context_field,
     validate_request_tags,
 )
+from hotmem.reembed import EmbeddingSpaceMismatchError, check_default_embedding_space
 from hotmem.rerank import Reranker
 from hotmem.runtime import HotMemRuntime
 from hotmem.search import search_memories
@@ -292,6 +293,15 @@ async def run(
             raise ValueError(f"read-only MCP requires an existing database file: {db_path}")
         state.db = MemoryDB(db_path, read_only=True)
         state.start_time = time.time()
+        if embedder is None:
+            # An implicit default never reads a store through another space (#158).
+            try:
+                check_default_embedding_space(
+                    state.db.embedding_model_counts(), DEFAULT_EMBEDDER, store=db_path
+                )
+            except EmbeddingSpaceMismatchError:
+                state.db.close()
+                raise
         state.embedder = embedder if embedder is not None else DEFAULT_EMBEDDER
         state.reranker = reranker
         close_store = state.db.close

@@ -72,6 +72,7 @@ from hotmem.policy import (
 )
 from hotmem.profiles import HydrationProfile, hydrate_with_profile
 from hotmem.provenance import ProvenanceError
+from hotmem.reembed import check_default_embedding_space, read_embedding_spaces
 from hotmem.rerank import Reranker
 from hotmem.search import search_memories
 from hotmem.snapshot import hydrate as snapshot_hydrate
@@ -190,6 +191,9 @@ class HotMemRuntime:
         )
         self.vector_backend = vector_backend
         self._vector_index_injected = vector_index
+        # Only an implicitly chosen embedder is checked against the store's
+        # existing vector spaces at open (#158); an injected one is explicit.
+        self._embedder_is_default = embedder is None
         self.embedder: Embedder = embedder if embedder is not None else DEFAULT_EMBEDDER
         self.reranker: Reranker | None = reranker
         self.policy: PolicyConfig = policy if policy is not None else PolicyConfig()
@@ -229,6 +233,12 @@ class HotMemRuntime:
             return self
         self._store_lock.acquire()
         try:
+            if self._embedder_is_default:
+                # Read-only, before the store is opened or migrated: a refused
+                # store is left exactly as it was (#158).
+                check_default_embedding_space(
+                    read_embedding_spaces(self.db_path), self.embedder, store=self.db_path
+                )
             self.db = MemoryDB(self.db_path)
             self.start_time = time.time()
             self._closed = False
