@@ -632,21 +632,60 @@ def test_serve_loopback_hosts_need_no_policy(tmp_path: Path, host: str):
     assert run.call_args.args[0].state.runtime.remote_exposure is False
 
 
-def test_serve_container_listener_exempts_bind_but_honors_remote(tmp_path: Path):
-    args = ("--host", "0.0.0.0", "--container-listener")
-    result, run = _serve_remote(tmp_path, *args)
-    assert result.exit_code == 0, result.output
-    assert run.call_args.args[0].state.runtime.remote_exposure is False
+@contextmanager
+def _docker_marker(tmp_path: Path, *, present: bool):
+    marker = tmp_path / "dockerenv-marker"
+    if present:
+        marker.touch()
+    with mock.patch("hotmem.cli._DOCKER_MARKER", marker):
+        yield
 
-    result, run = _serve_remote(tmp_path, *args, env={"HOTMEM_REMOTE": "1"})
+
+def test_serve_container_listener_refused_natively_without_auth(tmp_path: Path):
+    with _docker_marker(tmp_path, present=False):
+        result, run = _serve_remote(tmp_path, "--host", "0.0.0.0", "--container-listener")
     assert result.exit_code != 0
-    assert "--remote requires an auth-enforcing policy" in result.output
+    assert "non-loopback --host '0.0.0.0'" in result.output
+    assert "inside a Docker container" in result.output
+    run.assert_not_called()
+    assert not (tmp_path / "r.sqlite").exists()
+
+
+@pytest.mark.parametrize("host", ["192.168.1.20", "10.0.0.5", "hotmem.example.internal"])
+def test_serve_container_listener_cannot_exempt_specific_host(tmp_path: Path, host: str):
+    with _docker_marker(tmp_path, present=True):
+        result, run = _serve_remote(tmp_path, "--host", host, "--container-listener")
+    assert result.exit_code != 0
+    assert "no policy file loaded" in result.output
     run.assert_not_called()
 
-    policy = _remote_policy(tmp_path / "policy.json")
-    result, run = _serve_remote(
-        tmp_path, *args, "--policy", str(policy), env={"HOTMEM_REMOTE": "1"}
-    )
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "::"])
+def test_serve_container_listener_exempts_docker_wildcard(tmp_path: Path, host: str):
+    with _docker_marker(tmp_path, present=True):
+        result, run = _serve_remote(tmp_path, "--host", host, "--container-listener")
+    assert result.exit_code == 0, result.output
+    assert run.call_args.kwargs["host"] == host
+    assert run.call_args.args[0].state.runtime.remote_exposure is False
+
+
+def test_serve_container_listener_still_honors_remote(tmp_path: Path):
+    args = ("--host", "0.0.0.0", "--container-listener")
+    with _docker_marker(tmp_path, present=True):
+        result, run = _serve_remote(tmp_path, *args, env={"HOTMEM_REMOTE": "1"})
+        assert result.exit_code != 0
+        assert "--remote requires an auth-enforcing policy" in result.output
+        run.assert_not_called()
+
+        result, run = _serve_remote(tmp_path, *args, "--remote")
+        assert result.exit_code != 0
+        assert "--remote requires an auth-enforcing policy" in result.output
+        run.assert_not_called()
+
+        policy = _remote_policy(tmp_path / "policy.json")
+        result, run = _serve_remote(
+            tmp_path, *args, "--policy", str(policy), env={"HOTMEM_REMOTE": "1"}
+        )
     assert result.exit_code == 0, result.output
     assert run.call_args.args[0].state.runtime.remote_exposure is True
 

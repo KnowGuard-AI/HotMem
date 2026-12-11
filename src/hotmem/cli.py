@@ -1069,6 +1069,21 @@ def _is_loopback_host(host: str) -> bool:
         return False
 
 
+# Docker creates this marker in every container it runs; its absence means the
+# internal-listener exemption cannot apply (#162).
+_DOCKER_MARKER = _Path("/.dockerenv")
+_CONTAINER_WILDCARD_HOSTS = frozenset({"0.0.0.0", "::"})
+
+
+def _container_listener_exempt(container_listener: bool, host: str) -> bool:
+    """True only for the official ENTRYPOINT's wildcard bind inside Docker (#162)."""
+    return (
+        container_listener
+        and host.strip("[]") in _CONTAINER_WILDCARD_HOSTS
+        and _DOCKER_MARKER.exists()
+    )
+
+
 @main.command()
 @click.option("--port", default=8711, type=int, help="Port to listen on.")
 @click.option(
@@ -1110,7 +1125,8 @@ def _is_loopback_host(host: str) -> bool:
     default=False,
     hidden=True,
     help="Internal: the official Docker ENTRYPOINT's container-local 0.0.0.0 "
-    "listener. Host-side publication is not observable here (#162).",
+    "listener; honored only for 0.0.0.0 or :: inside a Docker container. "
+    "Host-side publication is not observable here (#162).",
 )
 @click.option(
     "--store-id",
@@ -1177,8 +1193,10 @@ def serve(
         policy = PolicyConfig.load(policy_path)
     # Fail closed before any store or mount side effect (#162). A native
     # non-loopback bind is remote exposure; only the Docker ENTRYPOINT's
-    # container-local listener is exempt, and it still honors --remote.
-    remote_auth = remote or not (container_listener or _is_loopback_host(host))
+    # wildcard listener inside a Docker container is exempt, and it still
+    # honors --remote.
+    container_exempt = _container_listener_exempt(container_listener, host)
+    remote_auth = remote or not (container_exempt or _is_loopback_host(host))
     if remote_auth:
         problem = (
             "no policy file loaded (pass --policy or place policy.json in the mount)"
@@ -1187,6 +1205,11 @@ def serve(
         )
         if problem is not None:
             requester = "--remote" if remote else f"non-loopback --host {host!r}"
+            if container_listener and not remote:
+                problem += (
+                    "; the internal container listener exemption applies only to "
+                    "0.0.0.0 or :: inside a Docker container"
+                )
             raise click.ClickException(f"{requester} requires an auth-enforcing policy: {problem}")
 
     if mount:
@@ -1233,7 +1256,7 @@ def serve(
             "mount": mount,
             "store_id": app.state.runtime.store_id,
             "remote": remote_auth,
-            "container_listener": container_listener,
+            "container_listener": container_exempt,
         },
     )
     try:
