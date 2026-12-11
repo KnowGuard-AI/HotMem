@@ -209,6 +209,11 @@ Closing or restarting the MCP host closes only the `stdio` relay; the daemon and
     remains, and `store_state` says whether the file is `unchanged` or
     `indeterminate` (replaced but not confirmed synced; retry to confirm). A
     corrupt or unsupported store stops startup and rejects reload.
+  - Platform limits: on POSIX the store is written to a temp file, fsynced,
+    renamed over the store, and the directory is fsynced. Native Windows
+    instead fsyncs the temp file and requests a write-through
+    `MoveFileExW` replace. Its crash durability has not been tested on
+    Windows and is not claimed to match POSIX.
   - Each revoke, unrevoke and persistence failure appends a non-secret
     `policy.revoked`, `policy.unrevoked` or `policy.persistence_failed` event
     (IDs, result, policy revision, exception class name). Only management
