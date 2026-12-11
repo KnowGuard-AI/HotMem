@@ -1,11 +1,11 @@
-"""Optional local semantic embedder — the [semantic] extra (issue #78).
+"""Local semantic embedder — model2vec static embeddings (issues #78, #158).
 
 Purpose:
     One reference implementation of the portable `Embedder` protocol backed
     by a static-embedding model (model2vec): tiny, deterministic, fast cold
-    start, and fully offline. This module is importable only when the
-    optional ``hotmem[semantic]`` extra is installed; the config resolver
-    turns the missing import into an actionable install hint.
+    start, and fully offline. ``model2vec`` is a standard HotMem requirement
+    since v0.2.8 (#158); if it is missing the install is incomplete, and the
+    config resolver turns the import failure into an actionable hint.
 
 Provisioning contract:
     The runtime loads an explicitly provisioned local artifact directory.
@@ -22,7 +22,7 @@ Provisioning contract:
 Interface:
     LocalSemanticEmbedder(model_path) -> Embedder (protocol-compliant)
 
-Deps: model2vec (optional [semantic] extra), hotmem.embed
+Deps: model2vec (standard requirement), hotmem.embed
 Extension: hosted adapters implement the same protocol elsewhere; this
     module stays the one lean local reference.
 """
@@ -34,15 +34,12 @@ import math
 from pathlib import Path
 from typing import Any
 
-try:
-    import model2vec  # noqa: F401 — availability gate for the [semantic] extra
-except ImportError as _err:
-    raise ImportError(
-        "local-semantic embedder requires the optional [semantic] extra. "
-        "Install it with: uv pip install 'hotmem[semantic]'"
-    ) from _err
+from hotmem.embed import MISSING_MODEL2VEC_HINT, EmbeddingDescriptor
 
-from hotmem.embed import EmbeddingDescriptor
+try:
+    import model2vec  # noqa: F401 — availability gate for a complete install
+except ImportError as _err:
+    raise ImportError(MISSING_MODEL2VEC_HINT) from _err
 
 _PIN_NAME = "hotmem-model.json"
 

@@ -19,9 +19,9 @@ Interface:
     EMBEDDING_DIM / EMBEDDING_MODEL - legacy constants for the hash default
 
 Deps: none (stdlib only)
-Extension: one optional local semantic adapter lives behind the [semantic]
-    extra (issue #78); it must load an explicitly provisioned local artifact
-    and implement this protocol. Hosted adapters follow the same seam.
+Extension: the local semantic adapter (`hotmem.semantic`, model2vec - a
+    standard requirement since #158) must load an explicitly provisioned local
+    artifact and implement this protocol. Hosted adapters follow the same seam.
 """
 
 from __future__ import annotations
@@ -164,6 +164,13 @@ DEFAULT_EMBEDDER: Embedder = HashEmbedder()
 
 _EMBEDDER_CHOICES = ("hash", "local-semantic")
 
+MISSING_MODEL2VEC_HINT = (
+    "the local-semantic embedder requires model2vec==0.10.0, a standard HotMem "
+    "requirement that is missing from this environment; reinstall HotMem "
+    "(for example: uv pip install --reinstall hotmem), or select the legacy "
+    "embedder explicitly with --embedder hash"
+)
+
 
 def resolve_embedder_from_config(
     spec: str | None = None,
@@ -193,10 +200,7 @@ def resolve_embedder_from_config(
         try:
             from hotmem.semantic import LocalSemanticEmbedder
         except ImportError as err:
-            raise ValueError(
-                "embedder 'local-semantic' requires the optional [semantic] extra. "
-                "Install it with: uv pip install 'hotmem[semantic]'"
-            ) from err
+            raise ValueError(MISSING_MODEL2VEC_HINT) from err
         if not resolved_path:
             # Fall back to the artifact an operator provisioned explicitly with
             # `hotmem model fetch`. Resolution only ever reads local disk.

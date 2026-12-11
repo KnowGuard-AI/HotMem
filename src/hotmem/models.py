@@ -1,4 +1,4 @@
-"""Explicit local model provisioning for the optional semantic embedder.
+"""Explicit local model provisioning for the local semantic embedder.
 
 Purpose:
     HotMem never downloads a model at import, startup, hydration, search, or
@@ -15,8 +15,8 @@ Interface:
     verify_model(path) -> ModelStatus - pin + checksum state of an artifact
     resolve_provisioned_model_path() -> Path | None - default artifact, if valid
 
-Deps: stdlib; huggingface_hub only inside the default downloader (it ships
-    with the [semantic] extra and is imported lazily).
+Deps: stdlib; huggingface_hub only inside the default downloader (a
+    dependency of the standard model2vec requirement, imported lazily).
 Extension: add a registry entry with its pinned commit and file checksums.
 """
 
@@ -202,8 +202,9 @@ def _hub_downloader(spec: ModelSpec, filename: str) -> Path:
         from huggingface_hub import hf_hub_download
     except ImportError as err:
         raise ModelError(
-            "fetching a model requires the optional [semantic] extra. "
-            "Install it with: uv pip install 'hotmem[semantic]'"
+            "fetching a model requires huggingface_hub, which ships with the standard "
+            "model2vec requirement; reinstall HotMem (for example: "
+            "uv pip install --reinstall hotmem)"
         ) from err
     try:
         return Path(hf_hub_download(spec.repo, filename, revision=spec.commit))

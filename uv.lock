@@ -965,6 +965,7 @@ dependencies = [
     { name = "click" },
     { name = "fastapi" },
     { name = "httpx" },
+    { name = "model2vec" },
     { name = "uvicorn" },
 ]
 
@@ -984,9 +985,6 @@ mcp = [
 okf = [
     { name = "pyyaml" },
 ]
-semantic = [
-    { name = "model2vec" },
-]
 vector = [
     { name = "chromadb" },
 ]
@@ -999,7 +997,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=1.0,<2" },
     { name = "mkdocs-material", marker = "extra == 'docs'", specifier = ">=9,<10" },
-    { name = "model2vec", marker = "extra == 'semantic'", specifier = "==0.10.0" },
+    { name = "model2vec", specifier = "==0.10.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=9,<10" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=6,<7" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6,<7" },

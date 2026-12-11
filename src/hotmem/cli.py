@@ -3021,10 +3021,13 @@ def model_status(db_path: str | None, as_json: bool):
     from hotmem.models import DEFAULT_MODEL, default_model_path, models_dir, verify_model
 
     status = verify_model(default_model_path())
+    model2vec_installed = importlib.util.find_spec("model2vec") is not None
     report: dict[str, Any] = {
         "models_dir": str(models_dir()),
         "default_model": DEFAULT_MODEL,
-        "semantic_extra_installed": importlib.util.find_spec("model2vec") is not None,
+        "model2vec_installed": model2vec_installed,
+        # Kept for report consumers from before model2vec became standard (#158).
+        "semantic_extra_installed": model2vec_installed,
         "default_artifact": status.to_dict(),
     }
     if db_path is not None:
@@ -3042,7 +3045,8 @@ def model_status(db_path: str | None, as_json: bool):
 
     click.echo(f"models dir:       {report['models_dir']}")
     click.echo(
-        f"[semantic] extra: {'installed' if report['semantic_extra_installed'] else 'missing'}"
+        "model2vec:        "
+        + ("installed" if model2vec_installed else "MISSING — reinstall HotMem")
     )
     if not status.provisioned:
         click.echo(f"{DEFAULT_MODEL}: not provisioned — run `hotmem model fetch`")
