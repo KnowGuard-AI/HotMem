@@ -20,12 +20,19 @@ Failure semantics:
     startup or reject reload. A failed write raises, so callers never report
     durable success for it.
 
+Platform durability:
+    POSIX publishes with os.replace followed by a directory fsync. Windows has
+    no directory fsync, so it publishes with MoveFileExW(REPLACE_EXISTING |
+    WRITE_THROUGH) and raises the Win32 error on failure; there is no
+    fallback to os.replace.
+
 Deps: stdlib, hotmem.fsutil.
 """
 
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import json
 import os
 import tempfile
@@ -41,6 +48,31 @@ if TYPE_CHECKING:
 
 REVOCATIONS_FILENAME = "revocations.json"
 _FORMAT_VERSION = 1
+
+_WINDOWS = os.name == "nt"
+_MOVEFILE_REPLACE_EXISTING = 0x1
+_MOVEFILE_WRITE_THROUGH = 0x8
+
+
+def _move_file_write_through(src: str, dst: Path) -> None:
+    """Replace ``dst`` with ``src`` via MoveFileExW write-through; raise on failure."""
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    move_file_ex = kernel32.MoveFileExW
+    move_file_ex.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD)
+    move_file_ex.restype = wintypes.BOOL
+    flags = _MOVEFILE_REPLACE_EXISTING | _MOVEFILE_WRITE_THROUGH
+    if not move_file_ex(src, str(dst), flags):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def _replace_file(src: str, dst: Path) -> None:
+    """Atomically replace ``dst`` with ``src`` (write-through on Windows)."""
+    if _WINDOWS:
+        _move_file_write_through(src, dst)
+    else:
+        os.replace(src, dst)
 
 
 class RevocationStoreError(Exception):
@@ -90,22 +122,28 @@ class RevocationStore:
     def add_caller(self, caller_id: str) -> bool:
         """Durably record ``caller_id``; return False if it was already stored.
 
-        An already-stored ID is re-synced (file and directory) before
-        returning, so a retry after a failed post-replace directory fsync
-        re-establishes durability instead of trusting the earlier attempt.
+        An already-stored ID is re-synced before returning (POSIX: file and
+        directory fsync; Windows: a fresh write-through publish), so a retry
+        after a failed earlier publish re-establishes durability instead of
+        trusting that attempt.
         Raises RevocationStoreError or OSError when durability is not
         established; the previous store file is left intact.
         """
         with self._lock:
             current = self.load()
             if caller_id in current:
-                self._sync_existing()
+                self._sync_existing(current)
                 return False
             self._write(current | {caller_id})
             return True
 
-    def _sync_existing(self) -> None:
-        fd = os.open(self.path, os.O_RDONLY)
+    def _sync_existing(self, caller_ids: Iterable[str]) -> None:
+        if _WINDOWS:
+            # No directory fsync on Windows; re-publish via write-through move.
+            self._write(caller_ids)
+            return
+        # Write access: some platforms reject fsync on a read-only descriptor.
+        fd = os.open(self.path, os.O_RDWR)
         try:
             os.fsync(fd)
         finally:
@@ -125,12 +163,12 @@ class RevocationStore:
                 fh.write(payload + "\n")
                 fh.flush()
                 os.fsync(fh.fileno())
-            os.replace(tmp, self.path)
+            _replace_file(tmp, self.path)
         except BaseException:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(tmp)
             raise
-        fsync_dir(self.path.parent)
+        fsync_dir(self.path.parent)  # no-op on Windows; the move was write-through
 
 
 def apply_persisted_revocations(

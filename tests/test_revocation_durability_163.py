@@ -141,7 +141,7 @@ def test_persist_failure_keeps_memory_denial_and_reports_not_durable(
         elif fail_at == "fsync":
             monkeypatch.setattr(revocations.os, "fsync", boom)
         else:
-            monkeypatch.setattr(revocations.os, "replace", boom)
+            monkeypatch.setattr(revocations, "_replace_file", boom)
 
         res = client.post("/v1/policy/revoke", headers=_OPS, json={"caller_id": "caller-a"})
         assert res.status_code == 500
@@ -203,6 +203,115 @@ def test_retry_after_post_replace_dir_fsync_failure_reestablishes_durability(
         "version": 1,
         "revoked_caller_ids": ["caller-a"],
     }
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX fsync path")
+def test_posix_retry_fsyncs_store_opened_for_write(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    store = RevocationStore.for_db(tmp_path / "hotmem.sqlite")
+    store.add_caller("caller-a")
+    before = store.path.read_bytes()
+    real_open = os.open
+    opened: list[int] = []
+
+    def spy_open(path, flags, *a, **k):
+        if Path(path) == store.path:
+            opened.append(flags)
+        return real_open(path, flags, *a, **k)
+
+    monkeypatch.setattr(revocations.os, "open", spy_open)
+    assert store.add_caller("caller-a") is False
+    assert opened == [os.O_RDWR]
+    assert store.path.read_bytes() == before
+
+
+_REAL_REPLACE = os.replace
+
+
+class _FakeMoveFileExW:
+    def __init__(self, result: int, *, move: bool = True) -> None:
+        self.result = result
+        self.move = move
+        self.calls: list[tuple[str, str, int]] = []
+        self.argtypes = None
+        self.restype = None
+
+    def __call__(self, src: str, dst: str, flags: int) -> int:
+        self.calls.append((src, dst, flags))
+        if self.move:
+            _REAL_REPLACE(src, dst)  # stand in for the real Win32 move
+        return self.result
+
+
+def _stub_windows(monkeypatch: pytest.MonkeyPatch, move_file: _FakeMoveFileExW) -> list:
+    import ctypes
+
+    loads: list = []
+
+    def win_dll(name, **kwargs):
+        loads.append((name, kwargs))
+        return mock.Mock(MoveFileExW=move_file)
+
+    def no_os_replace(*_a, **_k):
+        raise AssertionError("Windows publish must not fall back to os.replace")
+
+    monkeypatch.setattr(revocations, "_WINDOWS", True)
+    monkeypatch.setattr(ctypes, "WinDLL", win_dll, raising=False)
+    monkeypatch.setattr(revocations.os, "replace", no_os_replace)
+    return loads
+
+
+def test_windows_publish_uses_write_through_move(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from ctypes import wintypes
+
+    store = RevocationStore.for_db(tmp_path / "hotmem.sqlite")
+    move_file = _FakeMoveFileExW(result=1)
+    loads = _stub_windows(monkeypatch, move_file)
+
+    assert store.add_caller("caller-a") is True
+    # A retry on Windows re-publishes through the same write-through move.
+    assert store.add_caller("caller-a") is False
+
+    assert loads == [("kernel32", {"use_last_error": True})] * 2
+    assert move_file.argtypes == (wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD)
+    assert move_file.restype is wintypes.BOOL
+    assert len(move_file.calls) == 2
+    for src, dst, flags in move_file.calls:
+        assert flags == 0x1 | 0x8  # MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
+        assert dst == str(store.path)
+        assert Path(src).parent == store.path.parent
+        assert Path(src).name.startswith(f".{REVOCATIONS_FILENAME}.")
+    assert store.load() == {"caller-a"}
+    assert not [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
+
+
+def test_windows_move_failure_raises_win32_error_without_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import ctypes
+
+    store = RevocationStore.for_db(tmp_path / "hotmem.sqlite")
+    store.add_caller("old-caller")
+    before = store.path.read_bytes()
+
+    move_file = _FakeMoveFileExW(result=0, move=False)
+    _stub_windows(monkeypatch, move_file)
+    win_error = OSError("synthetic Win32 error")
+    errors: list[int] = []
+
+    def fake_win_error(code):
+        errors.append(code)
+        return win_error
+
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
+    monkeypatch.setattr(ctypes, "WinError", fake_win_error, raising=False)
+
+    with pytest.raises(OSError) as excinfo:
+        store.add_caller("caller-a")
+    assert excinfo.value is win_error
+    assert errors == [5]  # ERROR_ACCESS_DENIED from GetLastError
+    assert len(move_file.calls) == 1
+    assert store.path.read_bytes() == before
+    assert not [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
 
 
 def test_revoke_during_reload_cannot_be_undone_by_stale_swap(
