@@ -1171,6 +1171,11 @@ def serve(
         ensure_store_available,
     )
     from hotmem.policy import PolicyConfig
+    from hotmem.revocations import (
+        RevocationStore,
+        RevocationStoreError,
+        apply_persisted_revocations,
+    )
     from hotmem.server import create_app
 
     if mount and db_path:
@@ -1191,6 +1196,14 @@ def serve(
         policy_path = str(_Path(mount).resolve() / "policy.json")
     if policy_path is not None:
         policy = PolicyConfig.load(policy_path)
+    # Apply persisted caller revocations before remote validation so a
+    # revoked caller never counts as an active credential (#163). Reading a
+    # missing store creates nothing; a corrupt one fails startup.
+    store_db_path = _Path(mount).resolve() / "hotmem.sqlite" if mount else _Path(db_path)
+    try:
+        apply_persisted_revocations(policy, RevocationStore.for_db(store_db_path))
+    except RevocationStoreError as err:
+        raise click.ClickException(f"{err}; refusing to start") from err
     # Fail closed before any store or mount side effect (#162). A native
     # non-loopback bind is remote exposure; only the Docker ENTRYPOINT's
     # wildcard listener inside a Docker container is exempt, and it still

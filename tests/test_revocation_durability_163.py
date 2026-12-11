@@ -1,0 +1,300 @@
+"""Durable caller revocation across reload and restart (#163, MVT-32)."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+from unittest import mock
+
+import httpx
+import pytest
+from click.testing import CliRunner
+from fastapi.testclient import TestClient
+
+from hotmem import revocations
+from hotmem.cli import main
+from hotmem.policy import CallerCredential, PolicyConfig, hash_token
+from hotmem.revocations import REVOCATIONS_FILENAME, RevocationStore
+from hotmem.server import create_app
+
+_TOKEN_A = "synthetic-caller-a-token-0123456789"
+_TOKEN_B = "synthetic-caller-b-token-9876543210"
+_TOKEN_OPS = "synthetic-ops-mgmt-token-abcdef0123"
+_A = {"Authorization": f"Bearer {_TOKEN_A}"}
+_B = {"Authorization": f"Bearer {_TOKEN_B}"}
+_OPS = {"Authorization": f"Bearer {_TOKEN_OPS}"}
+_SEARCH = {"query": "anything", "top_k": 1}
+_SECRETS = (_TOKEN_A, _TOKEN_B, _TOKEN_OPS, *(hash_token(t) for t in (_TOKEN_A, _TOKEN_B)))
+
+
+def _write_policy(path: Path) -> Path:
+    PolicyConfig(
+        store_id="s-163",
+        require_auth=True,
+        credentials=[
+            CallerCredential.from_token(token=_TOKEN_A, caller_id="caller-a"),
+            CallerCredential.from_token(token=_TOKEN_B, caller_id="caller-b"),
+            CallerCredential.from_token(
+                token=_TOKEN_OPS,
+                caller_id="ops",
+                operations=("read", "manage"),
+                is_management=True,
+            ),
+        ],
+    ).save(path)
+    return path
+
+
+def _app(mount: Path, **kwargs):
+    policy_path = _write_policy(mount / "policy.json")
+    return create_app(
+        db_path=mount / "hotmem.sqlite",
+        policy=PolicyConfig.load(policy_path),
+        policy_path=str(policy_path),
+        **kwargs,
+    )
+
+
+def _store_path(mount: Path) -> Path:
+    return mount / REVOCATIONS_FILENAME
+
+
+def _assert_no_secrets(text: str) -> None:
+    for secret in _SECRETS:
+        assert secret not in text
+
+
+def test_store_missing_means_no_revocations_and_creates_nothing(tmp_path: Path):
+    store = RevocationStore.for_db(tmp_path / "hotmem.sqlite")
+    assert store.load() == frozenset()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_revoke_persists_ids_only_across_reload(tmp_path: Path):
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        assert client.post("/v1/search", headers=_A, json=_SEARCH).status_code == 200
+        res = client.post("/v1/policy/revoke", headers=_OPS, json={"caller_id": "caller-a"})
+        assert res.status_code == 200, res.text
+        assert res.json()["revoked"] == 1
+
+        # Immediately denied; unrelated caller keeps access.
+        denied = client.post("/v1/search", headers=_A, json=_SEARCH)
+        assert denied.status_code == 403
+        assert denied.json()["error"] == "revoked_credential"
+        assert client.post("/v1/search", headers=_B, json=_SEARCH).status_code == 200
+
+        # The source policy still lists caller-a as active; reload must not restore it.
+        assert client.post("/v1/policy/reload", headers=_OPS).status_code == 200
+        assert client.post("/v1/search", headers=_A, json=_SEARCH).status_code == 403
+        assert client.post("/v1/search", headers=_B, json=_SEARCH).status_code == 200
+
+        # Repeated revocation is safe and leaves one entry.
+        again = client.post("/v1/policy/revoke", headers=_OPS, json={"caller_id": "caller-a"})
+        assert again.status_code == 200
+        assert again.json()["revoked"] == 0
+
+    raw = _store_path(tmp_path).read_text(encoding="utf-8")
+    assert json.loads(raw) == {"version": 1, "revoked_caller_ids": ["caller-a"]}
+    _assert_no_secrets(raw)
+    assert not [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
+
+
+def test_new_runtime_on_same_mount_applies_store(tmp_path: Path):
+    with TestClient(_app(tmp_path)) as client:
+        client.post("/v1/policy/revoke", headers=_OPS, json={"caller_id": "caller-a"})
+    with TestClient(_app(tmp_path)) as client:
+        assert client.post("/v1/search", headers=_A, json=_SEARCH).status_code == 403
+        assert client.post("/v1/search", headers=_B, json=_SEARCH).status_code == 200
+
+
+@pytest.mark.parametrize("fail_at", ["write", "fsync", "replace"])
+def test_persist_failure_keeps_memory_denial_and_reports_not_durable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_at: str
+):
+    app = _app(tmp_path)
+    # A prior durable revocation must survive a failed later write intact.
+    RevocationStore.for_db(tmp_path / "hotmem.sqlite").add_caller("old-caller")
+    before = _store_path(tmp_path).read_bytes()
+
+    with TestClient(app) as client:
+
+        def boom(*_a, **_k):
+            raise OSError("injected failure")
+
+        if fail_at == "write":
+            real_fdopen = os.fdopen
+
+            def fdopen(fd, *a, **k):
+                fh = real_fdopen(fd, *a, **k)
+                fh.write = boom
+                return fh
+
+            monkeypatch.setattr(revocations.os, "fdopen", fdopen)
+        elif fail_at == "fsync":
+            monkeypatch.setattr(revocations.os, "fsync", boom)
+        else:
+            monkeypatch.setattr(revocations.os, "replace", boom)
+
+        res = client.post("/v1/policy/revoke", headers=_OPS, json={"caller_id": "caller-a"})
+        assert res.status_code == 500
+        body = res.json()
+        assert body["error"] == "revocation_not_durable"
+        assert body["durable"] is False and body["revoked_in_memory"] is True
+        assert "not durably persisted" in body["message"]
+        assert "revoked" not in body
+        _assert_no_secrets(res.text)
+
+        assert client.post("/v1/search", headers=_A, json=_SEARCH).status_code == 403
+        assert client.post("/v1/policy/reload", headers=_OPS).status_code == 200
+        assert client.post("/v1/search", headers=_A, json=_SEARCH).status_code == 403
+        assert client.post("/v1/search", headers=_B, json=_SEARCH).status_code == 200
+        monkeypatch.undo()
+
+    assert _store_path(tmp_path).read_bytes() == before
+    assert not [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
+
+
+def test_corrupt_store_rejects_reload_and_keeps_current_policy(tmp_path: Path):
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        client.post("/v1/policy/revoke", headers=_OPS, json={"caller_id": "caller-a"})
+        revision = app.state.runtime.policy.revision
+        _store_path(tmp_path).write_text("{not json", encoding="utf-8")
+        res = client.post("/v1/policy/reload", headers=_OPS)
+        assert res.status_code == 500
+        assert res.json()["error"] == "revocation_store_unreadable"
+        assert "previous policy kept" in res.json()["message"]
+        assert app.state.runtime.policy.revision == revision
+        assert client.post("/v1/search", headers=_A, json=_SEARCH).status_code == 403
+        assert client.post("/v1/search", headers=_B, json=_SEARCH).status_code == 200
+
+
+def _serve(tmp_path: Path, *extra: str):
+    args = ["serve", "--mount", str(tmp_path), "--embedder", "hash", *extra]
+    with mock.patch("uvicorn.run") as run:
+        result = CliRunner().invoke(main, args)
+    return result, run
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["{not json", json.dumps({"version": 1, "revoked_caller_ids": "caller-a"}), None],
+    ids=["invalid-json", "bad-structure", "unreadable"],
+)
+def test_corrupt_or_unreadable_store_fails_startup_before_bootstrap(
+    tmp_path: Path, content: str | None
+):
+    _write_policy(tmp_path / "policy.json")
+    store = _store_path(tmp_path)
+    if content is None:
+        store.mkdir()  # a directory in place of the file is unreadable on every OS
+    else:
+        store.write_text(content, encoding="utf-8")
+    result, run = _serve(tmp_path)
+    assert result.exit_code != 0
+    assert "revocation store" in result.output and "refusing to start" in result.output
+    run.assert_not_called()
+    assert not (tmp_path / "hotmem.sqlite").exists()
+
+
+def test_remote_startup_does_not_count_stored_revoked_caller(tmp_path: Path):
+    policy = tmp_path / "policy.json"
+    PolicyConfig(
+        store_id="s-163",
+        require_auth=True,
+        credentials=[CallerCredential.from_token(token=_TOKEN_A, caller_id="caller-a")],
+    ).save(policy)
+    RevocationStore.for_db(tmp_path / "hotmem.sqlite").add_caller("caller-a")
+    result, run = _serve(tmp_path, "--remote")
+    assert result.exit_code != 0
+    assert "no active" in result.output
+    _assert_no_secrets(result.output)
+    run.assert_not_called()
+    assert not (tmp_path / "hotmem.sqlite").exists()
+
+
+# ── Real daemon process stop/start on the same mount ────────────────────
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _start(mount: Path, port: int, log: Path) -> subprocess.Popen:
+    exe = shutil.which("hotmem", path=str(Path(sys.executable).parent))
+    assert exe, "installed hotmem entry point must exist"
+    with log.open("ab") as fh:
+        proc = subprocess.Popen(
+            [exe, "serve", "--mount", str(mount), "--port", str(port), "--embedder", "hash"],
+            stdout=fh,
+            stderr=fh,
+        )
+    deadline = time.monotonic() + 20.0
+    while True:
+        if proc.poll() is not None or time.monotonic() > deadline:
+            _stop(proc)
+            raise AssertionError(f"daemon failed to start: {log.read_text(errors='replace')}")
+        try:
+            if (
+                httpx.get(f"http://127.0.0.1:{port}/v1/health", headers=_OPS, timeout=1).status_code
+                == 200
+            ):
+                return proc
+        except httpx.HTTPError:
+            pass
+        time.sleep(0.05)
+
+
+def _stop(proc: subprocess.Popen) -> None:
+    if proc.poll() is None:
+        proc.terminate()
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+def test_revocation_survives_real_daemon_restart(tmp_path: Path):
+    mount = tmp_path / "mount"
+    mount.mkdir()
+    _write_policy(mount / "policy.json")
+    log = tmp_path / "daemon.log"
+
+    port = _free_port()
+    url = f"http://127.0.0.1:{port}"
+    proc = _start(mount, port, log)
+    try:
+        assert httpx.post(f"{url}/v1/search", headers=_A, json=_SEARCH).status_code == 200
+        res = httpx.post(f"{url}/v1/policy/revoke", headers=_OPS, json={"caller_id": "caller-a"})
+        assert res.status_code == 200, res.text
+        assert httpx.post(f"{url}/v1/search", headers=_A, json=_SEARCH).status_code == 403
+    finally:
+        _stop(proc)
+    first_pid = proc.pid
+
+    port = _free_port()
+    url = f"http://127.0.0.1:{port}"
+    proc = _start(mount, port, log)
+    try:
+        assert proc.pid != first_pid
+        denied = httpx.post(f"{url}/v1/search", headers=_A, json=_SEARCH)
+        assert denied.status_code == 403
+        assert denied.json()["error"] == "revoked_credential"
+        assert httpx.post(f"{url}/v1/search", headers=_B, json=_SEARCH).status_code == 200
+        assert httpx.post(f"{url}/v1/policy/reload", headers=_OPS).status_code == 200
+        assert httpx.post(f"{url}/v1/search", headers=_A, json=_SEARCH).status_code == 403
+    finally:
+        _stop(proc)
+
+    _assert_no_secrets(_store_path(mount).read_text(encoding="utf-8"))
+    _assert_no_secrets(log.read_text(errors="replace"))

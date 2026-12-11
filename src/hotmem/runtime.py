@@ -79,6 +79,11 @@ from hotmem.profiles import HydrationProfile, hydrate_with_profile
 from hotmem.provenance import ProvenanceError
 from hotmem.reembed import check_default_embedding_space, read_embedding_spaces
 from hotmem.rerank import Reranker
+from hotmem.revocations import (
+    RevocationStore,
+    RevocationStoreError,
+    apply_persisted_revocations,
+)
 from hotmem.search import search_memories
 from hotmem.snapshot import hydrate as snapshot_hydrate
 from hotmem.snapshot import snapshot as snapshot_write
@@ -212,6 +217,13 @@ class HotMemRuntime:
         # Remote auth guard (#162): `serve --remote` or a native non-loopback
         # bind. Startup validation is in the CLI.
         self.remote_exposure = remote_exposure
+        # Durable caller revocations (#163) beside the database. The set also
+        # keeps in-memory denials whose persistence failed, so reload cannot
+        # restore them within this process.
+        self.revocation_store = RevocationStore.for_db(self.db_path)
+        self._revoked_caller_ids: frozenset[str] = apply_persisted_revocations(
+            self.policy, self.revocation_store
+        )
         if store_id and self.policy.store_id and store_id != self.policy.store_id:
             raise StoreIdentityError(
                 f"--store-id {store_id!r} contradicts the policy store_id "
@@ -534,9 +546,28 @@ class HotMemRuntime:
             )
         revoked = 0
         if caller_id:
+            # Deny in memory first so denial holds even if persistence fails.
             revoked += self.policy.revoke_caller(caller_id)
+            self._revoked_caller_ids |= {caller_id}
         if approval_id:
             revoked += self.policy.revoke_share_approval(approval_id)
+        if caller_id:
+            try:
+                self.revocation_store.add_caller(caller_id)
+            except (OSError, RevocationStoreError) as err:
+                raise PolicyError(
+                    500,
+                    "revocation_not_durable",
+                    f"caller {caller_id!r} is denied in this daemon process, but the "
+                    f"revocation was not durably persisted ({type(err).__name__}); "
+                    "it will not survive a daemon restart",
+                    detail={
+                        "caller_id": caller_id,
+                        "revoked_in_memory": True,
+                        "durable": False,
+                        "policy_revision": self.policy.revision,
+                    },
+                ) from err
         return {
             "revoked": revoked,
             "caller_id": caller_id,
@@ -561,6 +592,16 @@ class HotMemRuntime:
                 f"policy file store_id {reloaded.store_id!r} does not match "
                 f"active store {self.store_id!r}",
             )
+        try:
+            self._revoked_caller_ids = apply_persisted_revocations(
+                reloaded, self.revocation_store, self._revoked_caller_ids
+            )
+        except RevocationStoreError as err:
+            raise PolicyError(
+                500,
+                "revocation_store_unreadable",
+                f"reload rejected: {err}; previous policy kept",
+            ) from err
         if self.remote_exposure:
             problem = reloaded.remote_exposure_problem()
             if problem is not None:
