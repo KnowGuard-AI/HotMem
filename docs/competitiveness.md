@@ -64,14 +64,15 @@ For every future HotMem cross-system capability benchmark, run both the
 results; neither suite substitutes for the other, and the local synthetic
 retrieval evaluation above does not replace either one.
 
-Use the same pinned HotMem semantic profile for both suites:
+For both suites, the default HotMem embedding choice is the same pinned local
+semantic profile:
 
 | Setting | Standard |
 |---|---|
 | Embedder | `local-semantic`, backed by `minishlab/potion-base-8M` |
 | Model revision | Hub revision `bf8b056651a2c21b8d2565580b8569da283cab23`; model revision `v1` |
 | Model artifact | 256 dimensions; `m2v-static-v1`; safetensors SHA-256 `f65d0f325faadc1e121c319e2faa41170d3fa07d8c89abd48ca5358d9a223de2` |
-| Embedding library | Pin `model2vec==0.10.0` for protocol reproduction |
+| Embedding library | `hotmem[semantic]` pins `model2vec==0.10.0`; keep `uv.lock` aligned |
 | Selection | Explicitly select `--embedder local-semantic` and the provisioned model path |
 
 Provision the model before timing with `hotmem model fetch`, then verify the
@@ -91,7 +92,9 @@ This is the required comparison profile, not a claim that both external suite
 runners are integrated into this repository. Their execution artifacts remain
 with the repositories that own the respective harnesses.
 
-This changes the **benchmark profile default only**. `HotMemRuntime()` keeps
+`model2vec` remains an optional install extra for the package, but its version
+is exact whenever the semantic extra is installed. This changes the **benchmark
+profile default only**. `HotMemRuntime()` keeps
 `hotmem-hash-v1` as its zero-configuration offline default and never downloads a
 model at import or startup. A hash run can be reported as a separately labeled
 diagnostic, but it does not replace either required semantic benchmark run.

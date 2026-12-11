@@ -23,7 +23,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 - **External benchmark profile:** Future HotMem capability comparisons use both
   Memory Arena and LongMemEval with the pinned local `potion-base-8M` semantic
-  profile. This does not change the zero-configuration hash embedder.
+  profile. The optional `[semantic]` extra pins `model2vec==0.10.0`. This does
+  not change the zero-configuration hash embedder.
 
 ## [0.2.7] - 2026-11-04
 
