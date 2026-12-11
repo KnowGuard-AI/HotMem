@@ -66,7 +66,11 @@ unauthenticated embedded server and are intentional for multi-caller use:
   `discover` must resolve inside the daemon base directory
   (`403 path_not_permitted`).
 - Management callers can revoke immediately via `POST /v1/policy/revoke` and
-  reload the policy file via `POST /v1/policy/reload`.
+  reload the policy file via `POST /v1/policy/reload`. Revocations persist
+  across reload and restart; only `POST /v1/policy/unrevoke` (body
+  `{"caller_id": ..., "approval_id": ...}`, `manage`) clears them. See
+  [Daemon and Management UI](daemon-and-management-ui.md) for failure and
+  audit semantics.
 
 ## 3. Health
 

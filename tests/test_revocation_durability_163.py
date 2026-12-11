@@ -1,4 +1,8 @@
-"""Durable caller revocation across reload and restart (#163, MVT-32)."""
+"""Durable caller and share revocations across reload and restart (#163).
+
+MVT-32 caller coverage plus Package D: share approvals, explicit unrevoke,
+fault-injected persistence, store format compatibility and policy audit.
+"""
 
 from __future__ import annotations
 
@@ -20,8 +24,8 @@ from fastapi.testclient import TestClient
 
 from hotmem import revocations
 from hotmem.cli import main
-from hotmem.policy import CallerCredential, PolicyConfig, hash_token
-from hotmem.revocations import REVOCATIONS_FILENAME, RevocationStore
+from hotmem.policy import CallerCredential, PolicyConfig, ShareApproval, hash_token
+from hotmem.revocations import REVOCATIONS_FILENAME, RevocationState, RevocationStore
 from hotmem.server import create_app
 
 _TOKEN_A = "synthetic-caller-a-token-0123456789"
@@ -73,7 +77,7 @@ def _assert_no_secrets(text: str) -> None:
 
 def test_store_missing_means_no_revocations_and_creates_nothing(tmp_path: Path):
     store = RevocationStore.for_db(tmp_path / "hotmem.sqlite")
-    assert store.load() == frozenset()
+    assert store.load() == RevocationState()
     assert list(tmp_path.iterdir()) == []
 
 
@@ -102,7 +106,11 @@ def test_revoke_persists_ids_only_across_reload(tmp_path: Path):
         assert again.json()["revoked"] == 0
 
     raw = _store_path(tmp_path).read_text(encoding="utf-8")
-    assert json.loads(raw) == {"version": 1, "revoked_caller_ids": ["caller-a"]}
+    assert json.loads(raw) == {
+        "version": 2,
+        "revoked_caller_ids": ["caller-a"],
+        "revoked_approval_ids": [],
+    }
     _assert_no_secrets(raw)
     assert not [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
 
@@ -186,7 +194,7 @@ def test_retry_after_post_replace_dir_fsync_failure_reestablishes_durability(
         assert "could not be confirmed" in body["message"]
         assert "in-memory denial remains" in body["message"]
         # os.replace already ran, so the ID is present but not confirmed durable.
-        assert "caller-a" in RevocationStore.for_db(tmp_path / "hotmem.sqlite").load()
+        assert "caller-a" in RevocationStore.for_db(tmp_path / "hotmem.sqlite").load().callers
         assert client.post("/v1/search", headers=_A, json=_SEARCH).status_code == 403
         assert client.post("/v1/search", headers=_B, json=_SEARCH).status_code == 200
 
@@ -200,8 +208,9 @@ def test_retry_after_post_replace_dir_fsync_failure_reestablishes_durability(
         assert client.post("/v1/search", headers=_B, json=_SEARCH).status_code == 200
 
     assert json.loads(_store_path(tmp_path).read_text(encoding="utf-8")) == {
-        "version": 1,
+        "version": 2,
         "revoked_caller_ids": ["caller-a"],
+        "revoked_approval_ids": [],
     }
 
 
@@ -280,7 +289,7 @@ def test_windows_publish_uses_write_through_move(tmp_path: Path, monkeypatch: py
         assert dst == str(store.path)
         assert Path(src).parent == store.path.parent
         assert Path(src).name.startswith(f".{REVOCATIONS_FILENAME}.")
-    assert store.load() == {"caller-a"}
+    assert store.load().callers == {"caller-a"}
     assert not [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
 
 
@@ -392,7 +401,7 @@ def test_revoke_during_reload_cannot_be_undone_by_stale_swap(
                 # revoked in memory, or persisted anything yet.
                 assert not lock.acquired["revoke"].is_set()
                 assert revoker.is_alive()
-                assert "caller-a" not in store.load()
+                assert "caller-a" not in store.load().callers
             finally:
                 release_reload.set()
                 reloader.join(timeout=5)
@@ -408,7 +417,7 @@ def test_revoke_during_reload_cannot_be_undone_by_stale_swap(
         assert client.post("/v1/search", headers=_A, json=_SEARCH).status_code == 403
         assert client.post("/v1/search", headers=_B, json=_SEARCH).status_code == 200
 
-    assert "caller-a" in store.load()
+    assert "caller-a" in store.load().callers
 
 
 def test_corrupt_store_rejects_reload_and_keeps_current_policy(tmp_path: Path):
@@ -548,3 +557,652 @@ def test_revocation_survives_real_daemon_restart(tmp_path: Path):
 
     _assert_no_secrets(_store_path(mount).read_text(encoding="utf-8"))
     _assert_no_secrets(log.read_text(errors="replace"))
+
+
+# ── Package D: share approvals, unrevoke, fault injection, audit ────────
+
+_TOKEN_W = "synthetic-share-writer-token-13579bdf"
+_TOKEN_R = "synthetic-share-recipient-token-02468a"
+_TOKEN_READER = "synthetic-wildcard-reader-token-5555aa"
+_W = {"Authorization": f"Bearer {_TOKEN_W}"}
+_R = {"Authorization": f"Bearer {_TOKEN_R}"}
+_READER = {"Authorization": f"Bearer {_TOKEN_READER}"}
+_ALL_SECRETS = (
+    *_SECRETS,
+    _TOKEN_W,
+    _TOKEN_R,
+    _TOKEN_READER,
+    *(hash_token(t) for t in (_TOKEN_OPS, _TOKEN_W, _TOKEN_R, _TOKEN_READER)),
+)
+_POLICY_EVENTS = {"policy.revoked", "policy.unrevoked", "policy.persistence_failed"}
+
+
+def _assert_no_any_secrets(text: str) -> None:
+    for secret in _ALL_SECRETS:
+        assert secret not in text
+
+
+def _write_share_policy(
+    path: Path, *, literal_share_y: bool = False, literal_caller_b: bool = False
+) -> Path:
+    PolicyConfig(
+        store_id="s-163",
+        require_auth=True,
+        credentials=[
+            CallerCredential.from_token(token=_TOKEN_A, caller_id="caller-a"),
+            CallerCredential.from_token(
+                token=_TOKEN_B, caller_id="caller-b", revoked=literal_caller_b
+            ),
+            CallerCredential.from_token(
+                token=_TOKEN_W,
+                caller_id="writer",
+                namespaces=("team-x", "team-y"),
+                operations=("read", "write"),
+            ),
+            CallerCredential.from_token(
+                token=_TOKEN_R,
+                caller_id="recipient",
+                namespaces=("own-r",),
+                operations=("read",),
+                share_approvals=(
+                    ShareApproval("share-x", "team-x", audience=("recipient",)),
+                    ShareApproval(
+                        "share-y", "team-y", audience=("recipient",), revoked=literal_share_y
+                    ),
+                ),
+            ),
+            CallerCredential.from_token(
+                token=_TOKEN_READER, caller_id="reader", namespaces=("*",), operations=("read",)
+            ),
+            CallerCredential.from_token(
+                token=_TOKEN_OPS,
+                caller_id="ops",
+                operations=("read", "manage"),
+                is_management=True,
+            ),
+        ],
+    ).save(path)
+    return path
+
+
+def _share_app(mount: Path, **policy_kwargs):
+    policy_path = mount / "policy.json"
+    if not policy_path.exists() or policy_kwargs:
+        _write_share_policy(policy_path, **policy_kwargs)
+    return create_app(
+        db_path=mount / "hotmem.sqlite",
+        policy=PolicyConfig.load(policy_path),
+        policy_path=str(policy_path),
+    )
+
+
+def _seed(client) -> dict[str, str]:
+    ids = {}
+    for ns in ("team-x", "team-y"):
+        res = client.post(
+            "/v1/add",
+            headers={**_W, "X-HotMem-Namespace": ns, "X-HotMem-Session-Id": "seed"},
+            json={"identifier": f"{ns}/fact", "fact": f"shared fact in {ns}"},
+        )
+        assert res.status_code == 200, res.text
+        ids[ns] = res.json()["memory_id"]
+    return ids
+
+
+def _access(client, ids: dict[str, str]) -> dict[str, int]:
+    """Status codes for the share recipient's reads and caller-a/b searches."""
+    return {
+        "x": client.get(f"/v1/memory/{ids['team-x']}", headers=_R).status_code,
+        "y": client.get(f"/v1/memory/{ids['team-y']}", headers=_R).status_code,
+        "a": client.post("/v1/search", headers=_A, json=_SEARCH).status_code,
+        "b": client.post("/v1/search", headers=_B, json=_SEARCH).status_code,
+    }
+
+
+_OPEN = {"x": 200, "y": 200, "a": 200, "b": 200}
+
+
+def _stored(mount: Path) -> dict:
+    return json.loads(_store_path(mount).read_text(encoding="utf-8"))
+
+
+def _policy_events(client, headers) -> list[dict]:
+    events = client.get("/v1/events", headers=headers, params={"limit": 500}).json()["events"]
+    return [e for e in events if e["event_type"] in _POLICY_EVENTS]
+
+
+def test_share_revocation_reload_restore_restart_and_unrevoke(tmp_path: Path):
+    _write_share_policy(tmp_path / "policy.json")
+    original_policy = (tmp_path / "policy.json").read_bytes()
+    with TestClient(_share_app(tmp_path)) as client:
+        ids = _seed(client)
+        assert _access(client, ids) == _OPEN
+
+        res = client.post("/v1/policy/revoke", headers=_OPS, json={"approval_id": "share-x"})
+        assert res.status_code == 200, res.text
+        assert res.json()["revoked"] == 1 and res.json()["durable"] is True
+        denied = {**_OPEN, "x": 404}
+        assert _access(client, ids) == denied
+
+        assert client.post("/v1/policy/reload", headers=_OPS).status_code == 200
+        assert _access(client, ids) == denied
+
+        # Repeated revocation: one effective state, no duplicate entries.
+        for _ in range(2):
+            again = client.post("/v1/policy/revoke", headers=_OPS, json={"approval_id": "share-x"})
+            assert again.status_code == 200 and again.json()["revoked"] == 0
+        assert _stored(tmp_path) == {
+            "version": 2,
+            "revoked_caller_ids": [],
+            "revoked_approval_ids": ["share-x"],
+        }
+
+        # Policy-file restoration: an edited file, then the pre-revocation file.
+        _write_share_policy(tmp_path / "policy.json", literal_share_y=True)
+        assert client.post("/v1/policy/reload", headers=_OPS).status_code == 200
+        assert _access(client, ids) == {**denied, "y": 404}
+        (tmp_path / "policy.json").write_bytes(original_policy)
+        assert client.post("/v1/policy/reload", headers=_OPS).status_code == 200
+        assert _access(client, ids) == denied
+
+    # Daemon re-initialisation on the same mount (real restart tested below).
+    with TestClient(_share_app(tmp_path)) as client:
+        assert _access(client, ids) == denied
+        before = _store_path(tmp_path).read_bytes()
+        body = {"approval_id": "share-x"}
+        assert client.post("/v1/policy/unrevoke", json=body).status_code == 401
+        for headers in (_R, _READER, _A, _W):
+            rejected = client.post("/v1/policy/unrevoke", headers=headers, json=body)
+            assert rejected.status_code == 403, rejected.text
+        assert client.post("/v1/policy/unrevoke", headers=_OPS, json={}).status_code == 400
+        assert _store_path(tmp_path).read_bytes() == before
+        assert _access(client, ids) == denied
+
+        res = client.post("/v1/policy/unrevoke", headers=_OPS, json=body)
+        assert res.status_code == 200, res.text
+        out = res.json()
+        assert out["unrevoked"] == 1 and out["durable"] is True
+        assert out["still_revoked"] == {"caller_ids": [], "approval_ids": []}
+        assert out["audit_recorded"] is True and "warning" not in out
+        assert _access(client, ids) == _OPEN
+        again = client.post("/v1/policy/unrevoke", headers=_OPS, json=body)
+        assert again.status_code == 200 and again.json()["unrevoked"] == 0
+        assert client.post("/v1/policy/reload", headers=_OPS).status_code == 200
+        assert _access(client, ids) == _OPEN
+
+    with TestClient(_share_app(tmp_path)) as client:
+        assert _access(client, ids) == _OPEN
+    assert _stored(tmp_path)["revoked_approval_ids"] == []
+    _assert_no_any_secrets(_store_path(tmp_path).read_text(encoding="utf-8"))
+
+
+def test_unrevoke_keeps_literal_source_revocation(tmp_path: Path):
+    with TestClient(_share_app(tmp_path, literal_share_y=True, literal_caller_b=True)) as client:
+        ids = _seed(client)
+        literal = {**_OPEN, "y": 404, "b": 403}
+        assert _access(client, ids) == literal
+
+        res = client.post(
+            "/v1/policy/revoke",
+            headers=_OPS,
+            json={"caller_id": "caller-b", "approval_id": "share-y"},
+        )
+        assert res.status_code == 200 and res.json()["revoked"] == 0
+        res = client.post(
+            "/v1/policy/unrevoke",
+            headers=_OPS,
+            json={"caller_id": "caller-b", "approval_id": "share-y"},
+        )
+        assert res.status_code == 200, res.text
+        out = res.json()
+        assert out["unrevoked"] == 2
+        assert out["still_revoked"] == {"caller_ids": ["caller-b"], "approval_ids": ["share-y"]}
+        assert "reload" in out["note"]
+        assert _access(client, ids) == literal
+        assert _stored(tmp_path)["revoked_caller_ids"] == []
+        assert _stored(tmp_path)["revoked_approval_ids"] == []
+
+        # A tombstone is never mistaken for a literal revocation after reload.
+        client.post("/v1/policy/revoke", headers=_OPS, json={"caller_id": "caller-a"})
+        assert client.post("/v1/policy/reload", headers=_OPS).status_code == 200
+        res = client.post("/v1/policy/unrevoke", headers=_OPS, json={"caller_id": "caller-a"})
+        assert res.json()["still_revoked"]["caller_ids"] == []
+        assert _access(client, ids) == literal
+
+
+def test_unrevoking_cascaded_caller_restores_its_share_approvals(tmp_path: Path):
+    with TestClient(_share_app(tmp_path)) as client:
+        ids = _seed(client)
+        client.post("/v1/policy/revoke", headers=_OPS, json={"caller_id": "recipient"})
+        assert client.get(f"/v1/memory/{ids['team-x']}", headers=_R).status_code == 403
+        assert client.post("/v1/policy/reload", headers=_OPS).status_code == 200
+        res = client.post("/v1/policy/unrevoke", headers=_OPS, json={"caller_id": "recipient"})
+        assert res.status_code == 200, res.text
+        assert _access(client, ids) == _OPEN
+
+
+def _inject(monkeypatch: pytest.MonkeyPatch, fail_at: str, message: str = "injected") -> None:
+    def boom(*_a, **_k):
+        raise OSError(message)
+
+    if fail_at == "write":
+        real_fdopen = os.fdopen
+
+        def fdopen(fd, *a, **k):
+            fh = real_fdopen(fd, *a, **k)
+            fh.write = boom
+            return fh
+
+        monkeypatch.setattr(revocations.os, "fdopen", fdopen)
+    elif fail_at == "fsync":
+        monkeypatch.setattr(revocations.os, "fsync", boom)
+    elif fail_at == "replace":
+        monkeypatch.setattr(revocations, "_replace_file", boom)
+    else:
+        monkeypatch.setattr(revocations, "fsync_dir", boom)
+
+
+@pytest.mark.parametrize("fail_at", ["write", "fsync", "replace"])
+def test_combined_revoke_is_all_or_nothing_and_pinned_through_unrelated_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_at: str
+):
+    with TestClient(_share_app(tmp_path)) as client:
+        ids = _seed(client)
+        client.post("/v1/policy/revoke", headers=_OPS, json={"approval_id": "share-y"})
+        before = _store_path(tmp_path).read_bytes()
+
+        with monkeypatch.context() as m:
+            _inject(m, fail_at, message=f"leak {_TOKEN_A}")
+            res = client.post(
+                "/v1/policy/revoke",
+                headers=_OPS,
+                json={"caller_id": "caller-a", "approval_id": "share-x"},
+            )
+        assert res.status_code == 500
+        body = res.json()
+        assert body["error"] == "revocation_not_durable"
+        assert body["durable"] is False and body["revoked_in_memory"] is True
+        assert body["store_state"] == "unchanged" and body["audit_recorded"] is True
+        assert "revoked" not in body
+        _assert_no_any_secrets(res.text)
+        # Neither tombstone persisted; both denied in memory and across reload.
+        assert _store_path(tmp_path).read_bytes() == before
+        assert not [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
+        denied = {"x": 404, "y": 404, "a": 403, "b": 200}
+        assert _access(client, ids) == denied
+        assert client.post("/v1/policy/reload", headers=_OPS).status_code == 200
+        assert _access(client, ids) == denied
+
+        # An unrelated unrevoke must not erase the pinned, unpersisted denials.
+        res = client.post("/v1/policy/unrevoke", headers=_OPS, json={"approval_id": "share-y"})
+        assert res.status_code == 200, res.text
+        assert _stored(tmp_path) == {
+            "version": 2,
+            "revoked_caller_ids": ["caller-a"],
+            "revoked_approval_ids": ["share-x"],
+        }
+        assert _access(client, ids) == {**denied, "y": 200}
+
+        events = _policy_events(client, _OPS)
+        failed = [e for e in events if e["event_type"] == "policy.persistence_failed"]
+        assert [e["payload"] for e in failed] == [
+            {
+                "action": "revoke",
+                "actor_caller_id": "ops",
+                "target_caller_id": "caller-a",
+                "target_approval_id": "share-x",
+                "result": "not_durable",
+                "store_state": "unchanged",
+                "policy_revision": failed[0]["payload"]["policy_revision"],
+                "error_class": "OSError",
+            }
+        ]
+        _assert_no_any_secrets(json.dumps(events))
+
+    with TestClient(_share_app(tmp_path)) as client:
+        assert _access(client, ids) == {**denied, "y": 200}
+
+
+@pytest.mark.parametrize("fail_at", ["write", "fsync", "replace"])
+def test_unrevoke_failure_before_replace_keeps_denial_and_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_at: str
+):
+    with TestClient(_share_app(tmp_path)) as client:
+        ids = _seed(client)
+        client.post(
+            "/v1/policy/revoke",
+            headers=_OPS,
+            json={"caller_id": "caller-a", "approval_id": "share-x"},
+        )
+        before = _store_path(tmp_path).read_bytes()
+        denied = {**_OPEN, "x": 404, "a": 403}
+        body = {"caller_id": "caller-a", "approval_id": "share-x"}
+
+        with monkeypatch.context() as m:
+            _inject(m, fail_at)
+            res = client.post("/v1/policy/unrevoke", headers=_OPS, json=body)
+        assert res.status_code == 500
+        out = res.json()
+        assert out["error"] == "unrevoke_not_durable"
+        assert out["access_restored"] is False and out["durable"] is False
+        assert out["store_state"] == "unchanged"
+        assert "remains revoked" in out["message"] and "unrevoked" not in out
+        assert _store_path(tmp_path).read_bytes() == before
+        assert not [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
+        assert _access(client, ids) == denied
+        assert client.post("/v1/policy/reload", headers=_OPS).status_code == 200
+        assert _access(client, ids) == denied
+
+        retry = client.post("/v1/policy/unrevoke", headers=_OPS, json=body)
+        assert retry.status_code == 200, retry.text
+        assert _access(client, ids) == _OPEN
+
+
+def test_sync_failure_after_replace_is_reported_uncertain_not_restored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    with TestClient(_share_app(tmp_path)) as client:
+        ids = _seed(client)
+        with monkeypatch.context() as m:
+            _inject(m, "fsync_dir")
+            res = client.post("/v1/policy/revoke", headers=_OPS, json={"approval_id": "share-x"})
+        assert res.status_code == 500
+        assert res.json()["store_state"] == "indeterminate"
+        assert res.json()["durable"] is False
+        assert _access(client, ids) == {**_OPEN, "x": 404}
+        assert client.post(
+            "/v1/policy/revoke", headers=_OPS, json={"approval_id": "share-x"}
+        ).json()["durable"]
+
+        with monkeypatch.context() as m:
+            _inject(m, "fsync_dir")
+            res = client.post("/v1/policy/unrevoke", headers=_OPS, json={"approval_id": "share-x"})
+        assert res.status_code == 500
+        out = res.json()
+        assert out["error"] == "unrevoke_not_durable"
+        assert out["store_state"] == "indeterminate" and out["access_restored"] is False
+        assert "retry unrevoke" in out["message"]
+        # The replaced file is valid and already omits the tombstone, but the
+        # in-memory denial holds, including across reload, until confirmed.
+        assert revocations.RevocationStore(_store_path(tmp_path)).load() == RevocationState()
+        assert _access(client, ids) == {**_OPEN, "x": 404}
+        assert client.post("/v1/policy/reload", headers=_OPS).status_code == 200
+        assert _access(client, ids) == {**_OPEN, "x": 404}
+
+        retry = client.post("/v1/policy/unrevoke", headers=_OPS, json={"approval_id": "share-x"})
+        assert retry.status_code == 200, retry.text
+        assert _access(client, ids) == _OPEN
+
+
+_CRASH_BEFORE_REPLACE = """
+import os, sys
+from hotmem import revocations
+revocations._replace_file = lambda *_a: os._exit(17)
+revocations.RevocationStore(sys.argv[1]).update(
+    add=revocations.RevocationState.of(["caller-a"], ["share-y"])
+)
+"""
+
+
+def test_crash_before_replace_leaves_old_store_and_ignored_temp(tmp_path: Path):
+    with TestClient(_share_app(tmp_path)) as client:
+        ids = _seed(client)
+        client.post("/v1/policy/revoke", headers=_OPS, json={"approval_id": "share-x"})
+    before = _store_path(tmp_path).read_bytes()
+
+    proc = subprocess.run(
+        [sys.executable, "-c", _CRASH_BEFORE_REPLACE, str(_store_path(tmp_path))],
+        capture_output=True,
+        timeout=60,
+    )
+    assert proc.returncode == 17, proc.stderr
+    leftovers = [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
+    assert len(leftovers) == 1 and "caller-a" in leftovers[0].read_text(encoding="utf-8")
+    assert _store_path(tmp_path).read_bytes() == before
+
+    with TestClient(_share_app(tmp_path)) as client:
+        assert _access(client, ids) == {**_OPEN, "x": 404}
+        res = client.post("/v1/policy/revoke", headers=_OPS, json={"approval_id": "share-y"})
+        assert res.status_code == 200, res.text
+    assert _stored(tmp_path)["revoked_approval_ids"] == ["share-x", "share-y"]
+    assert _stored(tmp_path)["revoked_caller_ids"] == []
+
+
+def test_v1_store_is_read_and_rewritten_as_v2(tmp_path: Path):
+    _store_path(tmp_path).write_text(
+        json.dumps({"version": 1, "revoked_caller_ids": ["caller-a"]}), encoding="utf-8"
+    )
+    with TestClient(_share_app(tmp_path)) as client:
+        ids = _seed(client)
+        assert _access(client, ids) == {**_OPEN, "a": 403}
+        client.post("/v1/policy/revoke", headers=_OPS, json={"approval_id": "share-x"})
+    assert _stored(tmp_path) == {
+        "version": 2,
+        "revoked_caller_ids": ["caller-a"],
+        "revoked_approval_ids": ["share-x"],
+    }
+
+
+_MALFORMED_V2 = {
+    "v2-missing-approvals": {"version": 2, "revoked_caller_ids": []},
+    "v2-approvals-not-list": {
+        "version": 2,
+        "revoked_caller_ids": [],
+        "revoked_approval_ids": "share-x",
+    },
+    "v2-approval-not-string": {
+        "version": 2,
+        "revoked_caller_ids": [],
+        "revoked_approval_ids": [7],
+    },
+    "v2-approval-empty": {"version": 2, "revoked_caller_ids": [], "revoked_approval_ids": [""]},
+    "v1-with-approvals": {"version": 1, "revoked_caller_ids": [], "revoked_approval_ids": []},
+    "unknown-version": {"version": 3, "revoked_caller_ids": [], "revoked_approval_ids": []},
+}
+
+
+@pytest.mark.parametrize("case", sorted(_MALFORMED_V2))
+def test_malformed_store_fails_startup_and_reload_closed(tmp_path: Path, case: str):
+    raw = json.dumps(_MALFORMED_V2[case])
+    with pytest.raises(revocations.RevocationStoreError):
+        _store_path(tmp_path).write_text(raw, encoding="utf-8")
+        RevocationStore(_store_path(tmp_path)).load()
+
+    _write_share_policy(tmp_path / "policy.json")
+    result, run = _serve(tmp_path)
+    assert result.exit_code != 0
+    assert "revocation store" in result.output and "refusing to start" in result.output
+    run.assert_not_called()
+
+    _store_path(tmp_path).unlink()
+    with TestClient(_share_app(tmp_path)) as client:
+        client.post("/v1/policy/revoke", headers=_OPS, json={"approval_id": "share-x"})
+        revision = client.app.state.runtime.policy.revision
+        _store_path(tmp_path).write_text(raw, encoding="utf-8")
+        res = client.post("/v1/policy/reload", headers=_OPS)
+        assert res.status_code == 500 and res.json()["error"] == "revocation_store_unreadable"
+        assert client.app.state.runtime.policy.revision == revision
+        ids = _seed(client)
+        assert _access(client, ids) == {**_OPEN, "x": 404}
+
+
+def test_cli_startup_passes_unmutated_source_policy_to_runtime(tmp_path: Path):
+    _write_share_policy(tmp_path / "policy.json")
+    RevocationStore.for_db(tmp_path / "hotmem.sqlite").update(
+        add=RevocationState.of(["caller-a"], ["share-x"])
+    )
+    result, run = _serve(tmp_path)
+    assert result.exit_code == 0, result.output
+    runtime = run.call_args.args[0].state.runtime
+    source = runtime._source_policy
+    assert not any(c.revoked for c in source.credentials)
+    assert not any(s.revoked for c in source.credentials for s in c.share_approvals)
+    effective = {c.caller_id: c for c in runtime.policy.credentials}
+    assert effective["caller-a"].revoked and not effective["caller-b"].revoked
+    assert [s.revoked for s in effective["recipient"].share_approvals] == [True, False]
+
+
+def test_policy_audit_events_are_allow_listed_and_management_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from hotmem.events import OBSERVATIONAL_EVENT_TYPES, classify_event
+
+    assert _POLICY_EVENTS <= OBSERVATIONAL_EVENT_TYPES
+    assert {classify_event(t) for t in _POLICY_EVENTS} == {"observational"}
+
+    with TestClient(_share_app(tmp_path)) as client:
+        ids = _seed(client)
+        client.post("/v1/policy/revoke", headers=_OPS, json={"approval_id": "share-x"})
+        client.post("/v1/policy/unrevoke", headers=_OPS, json={"approval_id": "share-x"})
+
+        events = _policy_events(client, _OPS)
+        assert [e["event_type"] for e in events] == ["policy.revoked", "policy.unrevoked"]
+        for event in events:
+            assert set(event["payload"]) == {
+                "action",
+                "actor_caller_id",
+                "target_approval_id",
+                "result",
+                "policy_revision",
+            }
+            assert event["payload"]["actor_caller_id"] == "ops"
+            assert event["payload"]["target_approval_id"] == "share-x"
+            assert event["payload"]["result"] == "durable"
+        health = client.get("/v1/health", headers=_OPS).json()
+        recent = {e["event_type"] for e in health["recent_activity"]["events"]}
+        assert {"policy.revoked", "policy.unrevoked"} <= recent
+
+        # Non-management callers, including a wildcard reader, see none.
+        for headers in (_READER, _W, _R, _A):
+            assert _policy_events(client, headers) == []
+            health = client.get("/v1/health", headers=headers).json()
+            assert not _POLICY_EVENTS & {
+                e["event_type"] for e in health["recent_activity"]["events"]
+            }
+            assert all(c["caller_id"] != "ops" for c in health["observed_clients"])
+
+        # Audit failure never masks the result: success stays successful...
+        from hotmem import runtime as runtime_mod
+
+        def no_audit(*_a, **_k):
+            raise RuntimeError(f"audit down {_TOKEN_OPS}")
+
+        with monkeypatch.context() as m:
+            m.setattr(runtime_mod, "append_event", no_audit)
+            ok = client.post("/v1/policy/revoke", headers=_OPS, json={"caller_id": "caller-a"})
+            assert ok.status_code == 200, ok.text
+            assert ok.json()["durable"] is True and ok.json()["audit_recorded"] is False
+            assert "audit event was not recorded" in ok.json()["warning"]
+            # ...and a persistence error is still reported as one.
+            _inject(m, "replace")
+            failed = client.post("/v1/policy/revoke", headers=_OPS, json={"caller_id": "caller-b"})
+            assert failed.status_code == 500
+            assert failed.json()["error"] == "revocation_not_durable"
+            assert failed.json()["audit_recorded"] is False
+        assert "caller-a" in RevocationStore(_store_path(tmp_path)).load().callers
+        assert _access(client, ids) == {**_OPEN, "a": 403, "b": 403}
+        _assert_no_any_secrets(ok.text + failed.text)
+        _assert_no_any_secrets(json.dumps(client.get("/v1/events", headers=_OPS).json()))
+
+
+def test_async_client_unrevoke_wrapper(tmp_path: Path):
+    import asyncio
+
+    from hotmem.client import AsyncHotMemClient
+
+    with TestClient(_share_app(tmp_path)) as client:
+        client.post("/v1/policy/revoke", headers=_OPS, json={"approval_id": "share-x"})
+
+        async def call() -> dict:
+            daemon = AsyncHotMemClient(token=_TOKEN_OPS)
+            await daemon._client.aclose()
+            async with httpx.AsyncClient(
+                base_url="http://test",
+                headers=_OPS,
+                transport=httpx.ASGITransport(app=client.app),
+            ) as transport:
+                daemon._client = transport
+                return await daemon.unrevoke_policy(approval_id="share-x")
+
+        out = asyncio.run(call())
+    assert out["unrevoked"] == 1 and out["durable"] is True
+
+
+def test_share_and_caller_revocation_survive_real_restart_and_cli_unrevoke(tmp_path: Path):
+    mount = tmp_path / "mount"
+    mount.mkdir()
+    _write_share_policy(mount / "policy.json")
+    original_policy = (mount / "policy.json").read_bytes()
+    log = tmp_path / "daemon.log"
+    denied = {**_OPEN, "x": 404, "a": 403}
+
+    port = _free_port()
+    proc = _start(mount, port, log)
+    try:
+        with httpx.Client(base_url=f"http://127.0.0.1:{port}") as client:
+            ids = _seed(client)
+            assert _access(client, ids) == _OPEN
+            res = client.post(
+                "/v1/policy/revoke",
+                headers=_OPS,
+                json={"caller_id": "caller-a", "approval_id": "share-x"},
+            )
+            assert res.status_code == 200, res.text
+            assert _access(client, ids) == denied
+    finally:
+        _stop(proc)
+
+    # Restore the pre-revocation policy file, then restart and reload.
+    (mount / "policy.json").write_bytes(original_policy)
+    port = _free_port()
+    url = f"http://127.0.0.1:{port}"
+    proc = _start(mount, port, log)
+    try:
+        with httpx.Client(base_url=url) as client:
+            assert _access(client, ids) == denied
+            assert client.post("/v1/policy/reload", headers=_OPS).status_code == 200
+            assert _access(client, ids) == denied
+            denied_cli = CliRunner().invoke(
+                main,
+                ["policy", "unrevoke", "--url", url, "--token", _TOKEN_R, "--approval", "share-x"],
+            )
+            assert denied_cli.exit_code != 0
+            assert _access(client, ids) == denied
+            cli = CliRunner().invoke(
+                main,
+                [
+                    "policy",
+                    "unrevoke",
+                    "--url",
+                    url,
+                    "--token",
+                    _TOKEN_OPS,
+                    "--caller",
+                    "caller-a",
+                    "--approval",
+                    "share-x",
+                ],
+            )
+            assert cli.exit_code == 0, cli.output
+            assert "policy-unrevoke" in cli.output
+            _assert_no_any_secrets(cli.output + denied_cli.output)
+            assert _access(client, ids) == _OPEN
+    finally:
+        _stop(proc)
+
+    port = _free_port()
+    proc = _start(mount, port, log)
+    try:
+        with httpx.Client(base_url=f"http://127.0.0.1:{port}") as client:
+            assert _access(client, ids) == _OPEN
+            assert client.post("/v1/policy/reload", headers=_OPS).status_code == 200
+            assert _access(client, ids) == _OPEN
+            events = _policy_events(client, _OPS)
+            assert [e["event_type"] for e in events] == ["policy.revoked", "policy.unrevoked"]
+            assert _policy_events(client, _READER) == []
+            _assert_no_any_secrets(json.dumps(events))
+    finally:
+        _stop(proc)
+
+    assert _stored(mount) == {"version": 2, "revoked_caller_ids": [], "revoked_approval_ids": []}
+    _assert_no_any_secrets(log.read_text(errors="replace"))

@@ -668,6 +668,43 @@ class EventType:
     EMBEDDING_REBUILT = "embedding.rebuilt"
     SYNC_APPLIED = "sync.applied"
     HANDOFF_APPLIED = "handoff.applied"
+    POLICY_REVOKED = "policy.revoked"
+    POLICY_UNREVOKED = "policy.unrevoked"
+    POLICY_PERSISTENCE_FAILED = "policy.persistence_failed"
+
+
+# Non-secret policy audit events (#163). Visible only to management callers.
+POLICY_AUDIT_EVENT_TYPES: frozenset[str] = frozenset(
+    {
+        EventType.POLICY_REVOKED,
+        EventType.POLICY_UNREVOKED,
+        EventType.POLICY_PERSISTENCE_FAILED,
+    }
+)
+# The only payload keys a policy audit event may carry: IDs, outcome,
+# revision and an exception class name. Never tokens, digests, headers or
+# exception text.
+POLICY_AUDIT_PAYLOAD_KEYS: tuple[str, ...] = (
+    "action",
+    "actor_caller_id",
+    "target_caller_id",
+    "target_approval_id",
+    "result",
+    "store_state",
+    "policy_revision",
+    "error_class",
+)
+
+
+def policy_audit_payload(fields: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Return the allow-listed, scalar-only subset of ``fields`` (#163)."""
+    if not isinstance(fields, Mapping):
+        return {}
+    return {
+        k: fields[k]
+        for k in POLICY_AUDIT_PAYLOAD_KEYS
+        if isinstance(fields.get(k), (str, int)) and not isinstance(fields.get(k), bool)
+    }
 
 
 OBSERVATIONAL_EVENT_TYPES: frozenset[str] = frozenset(
@@ -684,6 +721,7 @@ OBSERVATIONAL_EVENT_TYPES: frozenset[str] = frozenset(
         EventType.EMBEDDING_REBUILT,
         EventType.SYNC_APPLIED,
         EventType.HANDOFF_APPLIED,
+        *POLICY_AUDIT_EVENT_TYPES,
     }
 )
 

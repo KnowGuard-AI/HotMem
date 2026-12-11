@@ -14,6 +14,7 @@ Extension: add new subcommands (e.g. `hotmem inspect`, `hotmem gc`) here.
 
 from __future__ import annotations
 
+import copy as _copy
 import hashlib
 import ipaddress
 import json
@@ -1196,12 +1197,14 @@ def serve(
         policy_path = str(_Path(mount).resolve() / "policy.json")
     if policy_path is not None:
         policy = PolicyConfig.load(policy_path)
-    # Apply persisted caller revocations before remote validation so a
-    # revoked caller never counts as an active credential (#163). Reading a
-    # missing store creates nothing; a corrupt one fails startup.
+    # Check remote auth against a copy with persisted revocations applied, so
+    # a revoked caller never counts as an active credential (#163), while the
+    # runtime still receives the unmutated source policy. Reading a missing
+    # store creates nothing; a corrupt one fails startup.
     store_db_path = _Path(mount).resolve() / "hotmem.sqlite" if mount else _Path(db_path)
+    effective_policy = _copy.deepcopy(policy)
     try:
-        apply_persisted_revocations(policy, RevocationStore.for_db(store_db_path))
+        apply_persisted_revocations(effective_policy, RevocationStore.for_db(store_db_path))
     except RevocationStoreError as err:
         raise click.ClickException(f"{err}; refusing to start") from err
     # Fail closed before any store or mount side effect (#162). A native
@@ -1213,8 +1216,8 @@ def serve(
     if remote_auth:
         problem = (
             "no policy file loaded (pass --policy or place policy.json in the mount)"
-            if policy is None
-            else policy.remote_exposure_problem()
+            if effective_policy is None
+            else effective_policy.remote_exposure_problem()
         )
         if problem is not None:
             requester = "--remote" if remote else f"non-loopback --host {host!r}"
@@ -2609,6 +2612,46 @@ def policy_revoke(
         revoked=res["revoked"],
         caller_id=res.get("caller_id") or "-",
         approval_id=res.get("approval_id") or "-",
+        policy_revision=res["policy_revision"],
+    )
+
+
+@policy.command("unrevoke")
+@click.option("--url", required=True, help="Running daemon URL.")
+@click.option("--token", "daemon_token", default=None, envvar="HOTMEM_TOKEN")
+@click.option("--store-id", "expected_store_id", default=None, envvar="HOTMEM_STORE_ID")
+@click.option("--caller", "caller_id", default=None, help="Caller id to unrevoke.")
+@click.option("--approval", "approval_id", default=None, help="Share approval id to unrevoke.")
+def policy_unrevoke(
+    url: str,
+    daemon_token: str | None,
+    expected_store_id: str | None,
+    caller_id: str | None,
+    approval_id: str | None,
+):
+    """Clear a durable caller and/or share approval revocation (#163).
+
+    Access is rebuilt from the daemon's last loaded policy; if policy.json
+    changed, run `hotmem policy reload` first. A literal `revoked: true` in
+    the policy stays in force and is reported as still revoked.
+    """
+    if not caller_id and not approval_id:
+        raise click.ClickException("pass --caller and/or --approval")
+    try:
+        with _make_daemon_client(
+            url, token=daemon_token, expected_store_id=expected_store_id
+        ) as client:
+            res = client.unrevoke_policy(caller_id=caller_id, approval_id=approval_id)
+    except Exception as err:
+        _raise_cli_http_error(err)
+    still = res.get("still_revoked") or {}
+    get_renderer().summary(
+        "policy-unrevoke",
+        unrevoked=res["unrevoked"],
+        caller_id=res.get("caller_id") or "-",
+        approval_id=res.get("approval_id") or "-",
+        still_revoked=",".join([*still.get("caller_ids", []), *still.get("approval_ids", [])])
+        or "-",
         policy_revision=res["policy_revision"],
     )
 

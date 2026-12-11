@@ -14,6 +14,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - **Correction history (#143):** Record explicit supersession links, inspect
   both claim versions, and opt into correction-aware current and historical
   retrieval. Snapshot and interchange restore validate correction links.
+- **Durable revocations (#163):** Caller and share approval revocations persist
+  in `revocations.json` beside the database and survive policy reload, daemon
+  restart and restoring an older policy file. `POST /v1/policy/unrevoke`
+  (`hotmem policy unrevoke`) is the explicit clearing path. Persistence is
+  atomic and fails closed, and management-only `policy.*` audit events record
+  revoke, unrevoke and persistence failure without credential values.
 - **Temporal memory retrieval (#142):** Assert when a fact applies and when it
   was recorded. Exact recall and search accept either or both time selectors.
   Snapshots, interchange, legacy swap files, and event replay preserve the

@@ -458,6 +458,22 @@ class HotMemClient:
         resp.raise_for_status()
         return resp.json()
 
+    def unrevoke_policy(
+        self,
+        *,
+        caller_id: str | None = None,
+        approval_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Clear durable caller/approval revocations (management only, #163)."""
+        payload: dict[str, Any] = {}
+        if caller_id is not None:
+            payload["caller_id"] = caller_id
+        if approval_id is not None:
+            payload["approval_id"] = approval_id
+        resp = self._client.post("/v1/policy/unrevoke", json=payload)
+        resp.raise_for_status()
+        return resp.json()
+
     def reload_policy(self) -> dict[str, Any]:
         """Reload the daemon policy file (management only)."""
         resp = self._client.post("/v1/policy/reload", json={})
@@ -893,6 +909,22 @@ class AsyncHotMemClient:
         if approval_id is not None:
             payload["approval_id"] = approval_id
         resp = await self._client.post("/v1/policy/revoke", json=payload)
+        resp.raise_for_status()
+        return resp.json()
+
+    async def unrevoke_policy(
+        self,
+        *,
+        caller_id: str | None = None,
+        approval_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Clear durable caller/approval revocations (management only, #163)."""
+        payload: dict[str, Any] = {}
+        if caller_id is not None:
+            payload["caller_id"] = caller_id
+        if approval_id is not None:
+            payload["approval_id"] = approval_id
+        resp = await self._client.post("/v1/policy/unrevoke", json=payload)
         resp.raise_for_status()
         return resp.json()
 

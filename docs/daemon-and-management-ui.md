@@ -163,9 +163,35 @@ Closing or restarting the MCP host closes only the `stdio` relay; the daemon and
 - **`X-HotMem-Store-Id` is a typo-safety assertion**, not a credential: it lets
   a client fail fast when it points at the wrong daemon. Authorization always
   comes from the bearer token and the credential's `store_id` binding.
-- **Revocation is immediate.** Management callers can revoke at runtime:
+- **Revocation is immediate and durable (#163).** Management callers can revoke at runtime:
   `hotmem policy revoke --url ... --caller caller-b` or `--approval <id>`, and
   `hotmem policy reload --url ...` to re-read the policy file.
+  - Revocations are stored as caller/approval ID tombstones in
+    `revocations.json` beside the database (no tokens or digests). Startup and
+    every reload apply them, so neither a reload, a restart on the same mount,
+    nor restoring an older `policy.json` brings the access back.
+  - Naming both `--caller` and `--approval` in one request persists both in a
+    single atomic store replacement, or neither.
+  - `hotmem policy unrevoke --url ... --caller <id>` / `--approval <id>`
+    (`POST /v1/policy/unrevoke`, `manage`) is the only way to clear a
+    tombstone. Access is rebuilt from the daemon's last loaded policy: if
+    `policy.json` changed, reload first. A literal `revoked: true` in the
+    policy file stays in force and is listed in the response's
+    `still_revoked`.
+  - If the store cannot be written, the request fails with
+    `revocation_not_durable` / `unrevoke_not_durable`, the in-memory denial
+    remains, and `store_state` says whether the file is `unchanged` or
+    `indeterminate` (replaced but not confirmed synced; retry to confirm). A
+    corrupt or unsupported store stops startup and rejects reload. The store
+    is written as format version 2; older binaries that read only version 1
+    refuse to start on it instead of dropping approval tombstones.
+  - Each revoke, unrevoke and persistence failure appends a non-secret
+    `policy.revoked`, `policy.unrevoked` or `policy.persistence_failed` event
+    (IDs, result, policy revision, exception class name). Only management
+    callers see these events in `/v1/events` and health activity. Audit append
+    failure does not change the outcome and is reported as
+    `audit_recorded: false`. The event log is bounded (hygiene trims it), so
+    these events are not a permanent audit trail.
 - **Exports are self-describing.** Scoped snapshot/package exports record their
   `scope`, `exported_count`, `omitted_count`, `redacted_count`, and
   `disclosure` summary in the manifest/metadata and redact host/database paths.
@@ -536,7 +562,8 @@ Every route on the daemon is registered in `DAEMON_ROUTE_INVENTORY` (`src/hotmem
 | `POST` | `/v1/vector-index/rebuild` | `manage` | Rebuild derived vector index |
 | `GET` | `/v1/vector-index/status` | `read` | Derived vector index status |
 | `DELETE` | `/v1/vector-index` | `manage` | Clear derived vector index |
-| `POST` | `/v1/policy/revoke` | `manage` | Immediately revoke a caller credential and/or share approval |
+| `POST` | `/v1/policy/revoke` | `manage` | Immediately and durably revoke a caller credential and/or share approval |
+| `POST` | `/v1/policy/unrevoke` | `manage` | Clear a durable caller and/or share approval revocation |
 | `POST` | `/v1/policy/reload` | `manage` | Reload the daemon policy file without restart |
 
 ---

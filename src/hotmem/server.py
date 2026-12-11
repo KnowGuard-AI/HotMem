@@ -85,6 +85,7 @@ DAEMON_ROUTE_INVENTORY: tuple[tuple[str, str, str], ...] = (
     ("GET", "/v1/vector-index/status", "read"),
     ("DELETE", "/v1/vector-index", "write"),
     ("POST", "/v1/policy/revoke", "manage"),
+    ("POST", "/v1/policy/unrevoke", "manage"),
     ("POST", "/v1/policy/reload", "manage"),
 )
 
@@ -254,6 +255,13 @@ class CandidateRequest(BaseModel):
 
 class PolicyRevokeRequest(BaseModel):
     """Body for POST /v1/policy/revoke — revoke a caller and/or share approval."""
+
+    caller_id: str | None = None
+    approval_id: str | None = None
+
+
+class PolicyUnrevokeRequest(BaseModel):
+    """Body for POST /v1/policy/unrevoke — clear durable revocation tombstones."""
 
     caller_id: str | None = None
     approval_id: str | None = None
@@ -903,6 +911,18 @@ def create_app(
         ctx = _resolve_caller(owned_runtime, request)
         return await asyncio.to_thread(
             owned_runtime.revoke_policy,
+            ctx,
+            caller_id=req.caller_id,
+            approval_id=req.approval_id,
+        )
+
+    @app.post("/v1/policy/unrevoke")
+    async def policy_unrevoke(req: PolicyUnrevokeRequest, request: Request):
+        import asyncio
+
+        ctx = _resolve_caller(owned_runtime, request)
+        return await asyncio.to_thread(
+            owned_runtime.unrevoke_policy,
             ctx,
             caller_id=req.caller_id,
             approval_id=req.approval_id,

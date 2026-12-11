@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import copy
 import hashlib
 import json
 import re
@@ -39,11 +40,13 @@ from hotmem.embed import (
     resolve_embedder_from_config,
 )
 from hotmem.events import (
+    POLICY_AUDIT_EVENT_TYPES,
     EventType,
     _build_memory_created_payload,
     append_event,
     delete_memory_record,
     emit_import_event,
+    policy_audit_payload,
     query_events,
 )
 from hotmem.handoff.hydrate import hydrate_handoff
@@ -80,9 +83,12 @@ from hotmem.provenance import ProvenanceError
 from hotmem.reembed import check_default_embedding_space, read_embedding_spaces
 from hotmem.rerank import Reranker
 from hotmem.revocations import (
+    RevocationCommitUncertain,
+    RevocationState,
     RevocationStore,
     RevocationStoreError,
     apply_persisted_revocations,
+    apply_revocations,
 )
 from hotmem.search import search_memories
 from hotmem.snapshot import hydrate as snapshot_hydrate
@@ -217,15 +223,20 @@ class HotMemRuntime:
         # Remote auth guard (#162): `serve --remote` or a native non-loopback
         # bind. Startup validation is in the CLI.
         self.remote_exposure = remote_exposure
-        # Durable caller revocations (#163) beside the database. The set also
-        # keeps in-memory denials whose persistence failed, so reload cannot
-        # restore them within this process.
+        # Durable caller/approval revocations (#163) beside the database.
+        # ``_source_policy`` is the policy as loaded, before tombstones, so
+        # unrevoke rebuilds from it and never mistakes a tombstone for a
+        # literal ``revoked: true``. ``_pinned`` is every denial in force in
+        # this process, including ones whose persistence failed: reload keeps
+        # them, later store writes re-persist them, and only a durable
+        # unrevoke clears them.
         self.revocation_store = RevocationStore.for_db(self.db_path)
-        self._revoked_caller_ids: frozenset[str] = apply_persisted_revocations(
+        self._source_policy: PolicyConfig = copy.deepcopy(self.policy)
+        self._pinned: RevocationState = apply_persisted_revocations(
             self.policy, self.revocation_store
         )
-        # Serializes revoke with reload's apply/swap so a reload cannot swap
-        # in a policy snapshotted before a concurrent revoke (#163).
+        # Serializes revoke/unrevoke with reload's apply/swap so a reload
+        # cannot swap in a policy snapshotted before a concurrent change.
         self._policy_lock = threading.Lock()
         if store_id and self.policy.store_id and store_id != self.policy.store_id:
             raise StoreIdentityError(
@@ -532,6 +543,78 @@ class HotMemRuntime:
             caller_id_claim=caller_id_claim,
         )
 
+    @staticmethod
+    def _revocation_targets(
+        action: str, caller_id: str | None, approval_id: str | None
+    ) -> RevocationState:
+        if not caller_id and not approval_id:
+            raise PolicyError(
+                400,
+                "invalid_request",
+                f"provide caller_id and/or approval_id to {action}",
+            )
+        return RevocationState.of(
+            [caller_id] if caller_id else (), [approval_id] if approval_id else ()
+        )
+
+    @staticmethod
+    def _describe_targets(caller_id: str | None, approval_id: str | None) -> str:
+        parts = []
+        if caller_id:
+            parts.append(f"caller {caller_id!r}")
+        if approval_id:
+            parts.append(f"approval {approval_id!r}")
+        return " and ".join(parts)
+
+    def _audit_policy_event(
+        self,
+        event_type: str,
+        ctx: CallerContext,
+        *,
+        action: str,
+        caller_id: str | None,
+        approval_id: str | None,
+        result: str,
+        policy_revision: int,
+        store_state: str | None = None,
+        error_class: str | None = None,
+    ) -> bool:
+        """Append a non-secret policy audit event; return False if not recorded.
+
+        The payload is built only from allow-listed IDs and outcome fields.
+        A failed append never changes the outcome of the policy change.
+        """
+        payload = policy_audit_payload(
+            {
+                "action": action,
+                "actor_caller_id": ctx.caller_id,
+                "target_caller_id": caller_id,
+                "target_approval_id": approval_id,
+                "result": result,
+                "store_state": store_state,
+                "policy_revision": policy_revision,
+                "error_class": error_class,
+            }
+        )
+        try:
+            with self._write_slot() as db:
+                append_event(db, event_type=event_type, payload=payload)
+        except Exception as err:
+            _trace.warn(
+                "policy-audit",
+                "policy audit event not recorded",
+                detail={"event_type": event_type, "error_class": type(err).__name__},
+            )
+            return False
+        return True
+
+    @staticmethod
+    def _with_audit_status(out: dict[str, Any], recorded: bool) -> dict[str, Any]:
+        out["audit_recorded"] = recorded
+        if not recorded:
+            out["warning"] = "policy change applied, but its audit event was not recorded"
+        return out
+
     def revoke_policy(
         self,
         ctx: CallerContext,
@@ -539,45 +622,191 @@ class HotMemRuntime:
         caller_id: str | None = None,
         approval_id: str | None = None,
     ) -> dict[str, Any]:
-        """Revoke a caller credential or a share approval at runtime (#110)."""
+        """Durably revoke a caller credential and/or share approval (#110, #163).
+
+        Targets are denied in memory first, then persisted in one atomic
+        store replacement: when both IDs are named, both tombstones become
+        durable together or the request fails. A failed persist keeps the
+        in-memory denial and never reports durable success.
+        """
         ctx.require_operation("manage")
-        if not caller_id and not approval_id:
-            raise PolicyError(
-                400,
-                "invalid_request",
-                "provide caller_id and/or approval_id to revoke",
-            )
+        targets = self._revocation_targets("revoke", caller_id, approval_id)
+        failure: Exception | None = None
         with self._policy_lock:
             revoked = 0
+            # Deny in memory first so denial holds even if persistence fails.
             if caller_id:
-                # Deny in memory first so denial holds even if persistence fails.
                 revoked += self.policy.revoke_caller(caller_id)
-                self._revoked_caller_ids |= {caller_id}
             if approval_id:
                 revoked += self.policy.revoke_share_approval(approval_id)
-            if caller_id:
-                try:
-                    self.revocation_store.add_caller(caller_id)
-                except (OSError, RevocationStoreError) as err:
-                    raise PolicyError(
-                        500,
-                        "revocation_not_durable",
-                        f"caller {caller_id!r} is denied in this daemon process, but "
-                        f"durability of the revocation could not be confirmed "
-                        f"({type(err).__name__}); the in-memory denial remains",
-                        detail={
-                            "caller_id": caller_id,
-                            "revoked_in_memory": True,
-                            "durable": False,
-                            "policy_revision": self.policy.revision,
-                        },
-                    ) from err
-        return {
-            "revoked": revoked,
+            self._pinned |= targets
+            try:
+                self.revocation_store.update(add=targets, pinned=self._pinned)
+            except (OSError, RevocationStoreError, RevocationCommitUncertain) as err:
+                failure = err
+            revision = self.policy.revision
+        if failure is not None:
+            store_state = (
+                "indeterminate" if isinstance(failure, RevocationCommitUncertain) else "unchanged"
+            )
+            recorded = self._audit_policy_event(
+                EventType.POLICY_PERSISTENCE_FAILED,
+                ctx,
+                action="revoke",
+                caller_id=caller_id,
+                approval_id=approval_id,
+                result="not_durable",
+                store_state=store_state,
+                policy_revision=revision,
+                error_class=type(failure).__name__,
+            )
+            raise PolicyError(
+                500,
+                "revocation_not_durable",
+                f"{self._describe_targets(caller_id, approval_id)} denied in this daemon "
+                f"process, but durability of the revocation could not be confirmed "
+                f"({type(failure).__name__}); the in-memory denial remains",
+                detail={
+                    "caller_id": caller_id,
+                    "approval_id": approval_id,
+                    "revoked_in_memory": True,
+                    "durable": False,
+                    "store_state": store_state,
+                    "policy_revision": revision,
+                    "audit_recorded": recorded,
+                },
+            ) from failure
+        recorded = self._audit_policy_event(
+            EventType.POLICY_REVOKED,
+            ctx,
+            action="revoke",
+            caller_id=caller_id,
+            approval_id=approval_id,
+            result="durable",
+            policy_revision=revision,
+        )
+        return self._with_audit_status(
+            {
+                "revoked": revoked,
+                "caller_id": caller_id,
+                "approval_id": approval_id,
+                "durable": True,
+                "policy_revision": revision,
+            },
+            recorded,
+        )
+
+    def unrevoke_policy(
+        self,
+        ctx: CallerContext,
+        *,
+        caller_id: str | None = None,
+        approval_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Clear durable revocation tombstones; the only clearing path (#163).
+
+        Access is rebuilt from the last *loaded* source policy, so a literal
+        ``revoked: true`` there stays in force and is listed in
+        ``still_revoked``. Unreloaded edits to the policy file are not picked
+        up: reload first. The tombstones are removed from the store before
+        the in-memory denial is lifted; on any persistence failure, including
+        an uncertain post-replace sync, the denial remains.
+        """
+        ctx.require_operation("manage")
+        targets = self._revocation_targets("unrevoke", caller_id, approval_id)
+        failure: Exception | None = None
+        with self._policy_lock:
+            cleared = len(targets.callers & self._pinned.callers) + len(
+                targets.approvals & self._pinned.approvals
+            )
+            try:
+                stored = self.revocation_store.update(remove=targets, pinned=self._pinned)
+            except (OSError, RevocationStoreError, RevocationCommitUncertain) as err:
+                failure = err
+            else:
+                self._pinned = stored
+                rebuilt = copy.deepcopy(self._source_policy)
+                apply_revocations(rebuilt, stored)
+                rebuilt.store_id = rebuilt.store_id or self.store_id
+                rebuilt.revision = self.policy.revision + 1
+                self.policy = rebuilt
+            revision = self.policy.revision
+            still_revoked = {
+                "caller_ids": sorted(
+                    c
+                    for c in targets.callers
+                    if any(cr.caller_id == c and cr.revoked for cr in self.policy.credentials)
+                ),
+                "approval_ids": sorted(
+                    a
+                    for a in targets.approvals
+                    if any(
+                        sa.approval_id == a and sa.revoked
+                        for cr in self.policy.credentials
+                        for sa in cr.share_approvals
+                    )
+                ),
+            }
+        if failure is not None:
+            uncertain = isinstance(failure, RevocationCommitUncertain)
+            store_state = "indeterminate" if uncertain else "unchanged"
+            recorded = self._audit_policy_event(
+                EventType.POLICY_PERSISTENCE_FAILED,
+                ctx,
+                action="unrevoke",
+                caller_id=caller_id,
+                approval_id=approval_id,
+                result="not_durable",
+                store_state=store_state,
+                policy_revision=revision,
+                error_class=type(failure).__name__,
+            )
+            detail_msg = (
+                "the store file may already omit the tombstone, so a restart could "
+                "restore access; retry unrevoke to confirm"
+                if uncertain
+                else "the stored tombstone is unchanged"
+            )
+            raise PolicyError(
+                500,
+                "unrevoke_not_durable",
+                f"{self._describe_targets(caller_id, approval_id)} remains revoked: the "
+                f"revocation could not be durably cleared ({type(failure).__name__}); "
+                f"access was not restored and {detail_msg}",
+                detail={
+                    "caller_id": caller_id,
+                    "approval_id": approval_id,
+                    "revoked_in_memory": True,
+                    "access_restored": False,
+                    "durable": False,
+                    "store_state": store_state,
+                    "policy_revision": revision,
+                    "audit_recorded": recorded,
+                },
+            ) from failure
+        recorded = self._audit_policy_event(
+            EventType.POLICY_UNREVOKED,
+            ctx,
+            action="unrevoke",
+            caller_id=caller_id,
+            approval_id=approval_id,
+            result="durable",
+            policy_revision=revision,
+        )
+        out: dict[str, Any] = {
+            "unrevoked": cleared,
             "caller_id": caller_id,
             "approval_id": approval_id,
-            "policy_revision": self.policy.revision,
+            "durable": True,
+            "still_revoked": still_revoked,
+            "policy_revision": revision,
         }
+        if still_revoked["caller_ids"] or still_revoked["approval_ids"]:
+            out["note"] = (
+                "tombstone cleared, but the loaded policy still revokes these targets; "
+                "edit policy.json and reload to restore them"
+            )
+        return self._with_audit_status(out, recorded)
 
     def reload_policy(self, ctx: CallerContext) -> dict[str, Any]:
         """Reload policy from the configured policy file (management only)."""
@@ -597,10 +826,9 @@ class HotMemRuntime:
                 f"active store {self.store_id!r}",
             )
         with self._policy_lock:
+            source = copy.deepcopy(reloaded)
             try:
-                self._revoked_caller_ids = apply_persisted_revocations(
-                    reloaded, self.revocation_store, self._revoked_caller_ids
-                )
+                pinned = apply_persisted_revocations(reloaded, self.revocation_store, self._pinned)
             except RevocationStoreError as err:
                 raise PolicyError(
                     500,
@@ -619,6 +847,8 @@ class HotMemRuntime:
             reloaded.store_id = reloaded.store_id or self.store_id
             reloaded.revision = self.policy.revision + 1
             self.policy = reloaded
+            self._source_policy = source
+            self._pinned = pinned
         return {
             "reloaded": True,
             "policy_revision": reloaded.revision,
@@ -2423,6 +2653,15 @@ class HotMemRuntime:
             page_tombstones = db.get_tombstones(page_ids)
             for ev in page:
                 last_scanned_seq = int(ev["seq"])
+                if ev.get("event_type") in POLICY_AUDIT_EVENT_TYPES:
+                    # Store-level policy audit (#163): management callers
+                    # only, not namespace-scoped; payload re-filtered to its
+                    # allow-list.
+                    if ctx.credential is not None and ctx.credential.is_management:
+                        filtered_events.append(
+                            {**ev, "payload": policy_audit_payload(ev.get("payload"))}
+                        )
+                    continue
                 ev_ns = str(ev.get("namespace") or "")
                 payload = dict(ev.get("payload") or {})
                 ev_mid = str(ev.get("memory_id") or payload.get("id") or "")
