@@ -26,6 +26,29 @@ cosine(active embedding) * 0.6  +  normalized FTS5 BM25 * 0.2  +  importance * 0
 - SQLite FTS5 BM25 is lexical full-text matching.
 - Importance is a static per-memory weight (0.5 by default).
 
+## Planned default for long-horizon retrieval
+
+**Owner-directed v0.2.8 issue proposal; implementation is not landed.** For
+long-horizon tasks that rely on semantic understanding, HotMem should use the
+local `potion-base-8M` model through `model2vec` as its standard default
+embedder. The benchmark profile already uses this pinned model. The product
+runtime still defaults to `hotmem-hash-v1` until the implementation issue is
+completed.
+
+The proposed issue should make `model2vec==0.10.0` part of HotMem's standard
+install rather than an optional `[semantic]` extra, and make the semantic
+descriptor the default for new runtime use. Keep the model artifact itself
+locally provisioned through `hotmem model fetch`; startup must not download it
+implicitly or silently fall back to hash. Keep hash available as an explicit
+legacy/diagnostic choice.
+
+The release issue belongs under the v0.2.8 holder, #131. #113 is the related
+platform-roadmap issue and should receive a cross-reference to the new issue;
+its platform qualification scope remains unchanged. Compatibility acceptance
+must cover existing hash-backed stores, explicit re-embedding, descriptor and
+snapshot preservation, and an actionable missing-model path before this
+becomes the runtime default.
+
 Weighted score fusion is a **single-stage ranker**. An **opt-in bounded
 second stage** (#80) exists since the gate was met: deterministic MMR
 re-ranking over a capped candidate pool, disabled by default (the default
