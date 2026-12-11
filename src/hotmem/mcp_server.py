@@ -40,13 +40,20 @@ from hotmem.annotations import AnnotationValidationError, validate_metadata
 from hotmem.corrections import assert_correction_metadata_is_managed
 from hotmem.db import MemoryDB
 from hotmem.derivation import matches_derivation
-from hotmem.embed import DEFAULT_EMBEDDER, Embedder, pack_embedding
+from hotmem.embed import (
+    DEFAULT_EMBEDDER,
+    Embedder,
+    is_default_embedder_selection,
+    pack_embedding,
+    resolve_embedder_from_config,
+)
 from hotmem.policy import (
     PolicyError,
     SessionEnvelope,
     validate_context_field,
     validate_request_tags,
 )
+from hotmem.reembed import EmbeddingSpaceMismatchError, check_default_embedding_space
 from hotmem.rerank import Reranker
 from hotmem.runtime import HotMemRuntime
 from hotmem.search import search_memories
@@ -171,7 +178,9 @@ class _ServerState:
     db_path: str
     swap_path: str | None
     start_time: float
-    embedder: Embedder = DEFAULT_EMBEDDER  # runtime-owned (issue #78)
+    # Runtime-owned (#78). This class-level value is only a placeholder:
+    # create_server() and run() always install the resolved embedder (#158).
+    embedder: Embedder = DEFAULT_EMBEDDER
     reranker: Reranker | None = None  # optional second stage (#80)
     session_id: str = ""
     harness_id: str = ""
@@ -199,8 +208,10 @@ def create_server(
     """Create and configure the HotMem MCP server.
 
     ``embedder`` is the runtime-owned embedding implementation (issue #78);
-    ``None`` means the hash default. ``reranker`` is the optional bounded
-    second stage (issue #80); ``None`` preserves the first-stage ranking.
+    ``None`` resolves the configured one (HOTMEM_EMBEDDER, else the
+    potion-base-8M default, #158) and fails if its model is missing.
+    ``reranker`` is the optional bounded second stage (issue #80); ``None``
+    preserves the first-stage ranking.
 
     ``state`` is the explicit state container owned by the caller. Production
     startup (`run`) passes a runtime-backed instance; the module-level
@@ -210,7 +221,7 @@ def create_server(
     db_path = str(db_path)
     swap_path = str(swap_path) if swap_path else None
     active_state = state if state is not None else _state
-    active_state.embedder = embedder if embedder is not None else DEFAULT_EMBEDDER
+    active_state.embedder = embedder if embedder is not None else resolve_embedder_from_config(None)
     active_state.reranker = reranker
     if session_id is not None:
         active_state.session_id = session_id
@@ -290,9 +301,20 @@ async def run(
     if read_only:
         if not Path(db_path).is_file():
             raise ValueError(f"read-only MCP requires an existing database file: {db_path}")
+        # Resolve before opening: a missing model fails without touching the store.
+        active_embedder = embedder if embedder is not None else resolve_embedder_from_config(None)
         state.db = MemoryDB(db_path, read_only=True)
         state.start_time = time.time()
-        state.embedder = embedder if embedder is not None else DEFAULT_EMBEDDER
+        if embedder is None and is_default_embedder_selection():
+            # An implicit default never reads a store through another space (#158).
+            try:
+                check_default_embedding_space(
+                    state.db.embedding_model_counts(), active_embedder, store=db_path
+                )
+            except EmbeddingSpaceMismatchError:
+                state.db.close()
+                raise
+        state.embedder = active_embedder
         state.reranker = reranker
         close_store = state.db.close
     else:

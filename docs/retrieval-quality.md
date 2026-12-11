@@ -1,7 +1,7 @@
 # Retrieval Quality
 
 How HotMem measures retrieval quality, what the current stack is, and what
-the evidence says today (#77, #78, #80).
+the evidence says today (#77, #78, #80, #158).
 
 ## What HotMem currently uses
 
@@ -11,20 +11,78 @@ Ranking combines three signals with fixed weights:
 cosine(active embedding) * 0.6  +  normalized FTS5 BM25 * 0.2  +  importance * 0.2
 ```
 
-- The default embedding is `hotmem-hash-v1`: a deterministic 64-dimensional
-  character-trigram hash (see `src/hotmem/embed.py`). It is portable and
-  needs no model download — but it is **not** a learned semantic embedding.
-  It matches surface character patterns, so paraphrases ("building cards
-  stop working" vs "badges deactivate") can rank far below exact term
-  matches.
-- An **optional local semantic embedder** (#78) slots in behind the same
-  protocol: the `[semantic]` extra (model2vec static embeddings) loading an
-  explicitly provisioned local artifact pinned by `hotmem-model.json`.
-  HotMem never downloads models at import, startup, hydration, or test
-  time. Rows stored under a different descriptor score zero cosine
-  (mixed-space safety) and still surface via FTS/importance.
+- The default embedding (since v0.2.8, #158) is the local `potion-base-8M`
+  static model through `model2vec` (`local-semantic`, 256 dimensions,
+  descriptor `local-m2v/potion-base-8M/rev:v1/norm:l2/pp:m2v-static-v1`).
+  `model2vec==0.10.0` is a standard install requirement. The model artifact
+  is pinned by Hub revision and file checksums and is provisioned only by
+  `hotmem model fetch`; HotMem never downloads models at import, startup,
+  hydration, or test time.
+- `hotmem-hash-v1` remains available as an explicit legacy/diagnostic choice
+  (`--embedder hash` or `HOTMEM_EMBEDDER=hash`): a deterministic
+  64-dimensional character-trigram hash (see `src/hotmem/embed.py`). It needs
+  no model, but it is **not** a learned semantic embedding. It matches surface
+  character patterns, so paraphrases ("building cards stop working" vs
+  "badges deactivate") can rank far below exact term matches.
+- Rows stored under a different descriptor score zero cosine (mixed-space
+  safety) and still surface via FTS/importance. The implicit default never
+  creates that situation silently; see
+  [existing hash-backed stores](#existing-hash-backed-stores-and-re-embedding).
 - SQLite FTS5 BM25 is lexical full-text matching.
 - Importance is a static per-memory weight (0.5 by default).
+
+## Default embedder for long-horizon retrieval (v0.2.8)
+
+Implemented by #158 under the v0.2.8 release epic #131; #113 is the related
+platform roadmap and its platform qualification scope is unchanged. For
+long-horizon tasks that rely on semantic understanding, new HotMem runtime use
+(the CLI, `HotMemRuntime`, the HTTP app, the MCP server and the playground)
+embeds with the pinned `potion-base-8M` model by default. This is the same
+pinned model that the external benchmark profile uses.
+
+Selection follows one path: `--embedder` wins over `HOTMEM_EMBEDDER`, and with
+neither the default applies. The default loads only the artifact that
+`hotmem model fetch` installed and verified in `~/.hotmem/models/potion-base-8M/`
+(or `$HOTMEM_MODELS_DIR`). A missing, tampered or hand-provisioned artifact at
+that location stops startup before any store is opened. The error names
+`hotmem model fetch` and the explicit `--embedder hash` alternative. There is
+no implicit download and no fallback to hash. A hand-provisioned artifact
+remains usable when passed explicitly with `--embedder-model-path` (or
+`HOTMEM_EMBEDDER_MODEL_PATH`).
+
+Low-level library primitives that take an optional `embedder` argument (for
+example `search_memories` or snapshot `hydrate`) keep `hotmem-hash-v1`
+semantics when called without one. Runtimes always pass their resolved
+embedder explicitly.
+
+## Existing hash-backed stores and re-embedding
+
+Stores, snapshots, interchange packages and swap files written before v0.2.8
+carry `hotmem-hash-v1` vectors and that descriptor. v0.2.8 preserves them:
+
+- **No reinterpretation or silent mixing.** When the embedder is chosen
+  implicitly, HotMem reads the store's vector spaces before opening it. If any
+  vector lies outside the default's space, it refuses the store, leaves it
+  unchanged, and names both explicit choices. An explicit `--embedder` or
+  `HOTMEM_EMBEDDER` proceeds, but a warning names the rows that stay
+  lexical-only until they are re-embedded.
+- **Keep the legacy space:** serve the store with `--embedder hash` (or
+  `HOTMEM_EMBEDDER=hash`). Its stored vectors are used unchanged.
+- **Convert explicitly:** stop the daemon, then run
+  `hotmem reembed --db PATH --dry-run` to count candidates and
+  `hotmem reembed --db PATH` to convert to the default embedder. Only the
+  derived vector, dimension and descriptor change; memory text, IDs, content
+  hashes, provenance and timestamps do not. The pass is batched, resumable and
+  idempotent, and `hotmem model status --db PATH` shows vector counts by
+  space. `hotmem reembed --db PATH --embedder hash` converts back, because hash
+  vectors are deterministic.
+- **Snapshots keep their descriptor.** Restoring a hash snapshot under the
+  default rebuilds each vector from text under `potion-base-8M` and reports
+  `embedding_rebuilt`. Hash vectors are never relabeled. Restoring it with
+  `--embedder hash` reuses the stored vectors byte for byte
+  (`embedding_reused`). Restoring never modifies the snapshot.
+- **Derived vector indexes** are stamped with the active descriptor. After a
+  conversion, rebuild them deliberately (see the operational examples below).
 
 Weighted score fusion is a **single-stage ranker**. An **opt-in bounded
 second stage** (#80) exists since the gate was met: deterministic MMR
@@ -51,19 +109,22 @@ ingests through the production database path and runs every query through
 It also verifies the clone path end to end: the ingested instance is
 exported as a verified package and hydrated into a clean database, and every
 query must return identical ordered ids and scores afterwards — under the
-hash default and under the semantic runtime.
+hash embedder and under the semantic runtime.
 
-The semantic run (`--embedder local-semantic --embedder-model-path ...`) and
-the reranking run (`--reranker mmr`) write **separate** committed reports;
-`baseline.json` is the default-stack evidence and is never overwritten. The
-README in `bench/retrieval/` documents artifact provisioning.
+The evaluator's own `--embedder` option still defaults to `hash`, so the
+committed hash reports stay comparable run to run; that is the harness's
+labeled baseline, not the product runtime default. The semantic run
+(`--embedder local-semantic --embedder-model-path ...`) and the reranking run
+(`--reranker mmr`) write **separate** committed reports; `baseline.json` is
+the historical hash-stack evidence and is never overwritten. The README in
+`bench/retrieval/` documents artifact provisioning.
 
 ## Historical baseline (60 memories / 48 queries)
 
 Committed as `bench/retrieval/baseline.json` and guarded against the frozen
 `baseline-corpus.jsonl` / `baseline-queries.jsonl` inputs. It preserves the
-pre-expansion default-stack comparison; unacknowledged ranking changes fail
-CI. Highlights:
+pre-expansion hash-stack comparison (the default at the time); unacknowledged
+ranking changes fail CI. Highlights:
 
 | Metric | Value |
 |---|---|
@@ -77,7 +138,7 @@ CI. Highlights:
 
 **Deterministic recommendation:** semantic Recall@5 trails exact-lexical
 by 66.7 percentage points (threshold 15pp) — the evidence pointed at #78
-(portable embedding boundary and optional semantic embedder). #78 shipped;
+(portable embedding boundary and, at the time, opt-in semantic embedder). #78 shipped;
 the post-#78 evidence follows.
 
 ## Post-#78 evidence: the semantic runtime
@@ -85,7 +146,7 @@ the post-#78 evidence follows.
 Committed as `bench/retrieval/semantic-local-m2v.json` (potion-base-8M,
 256-dim, provisioned locally per the runbook):
 
-| Metric | hash default | semantic (#78) |
+| Metric | hash (then default) | semantic (#78) |
 |---|---|---|
 | Semantic-paraphrase Recall@5 | 0.333 | **1.000** |
 | Exact-lexical Recall@5 | 1.000 | 1.000 (parity held; 0.0pp cost) |
@@ -123,30 +184,30 @@ opt-in (`--reranker mmr`, default `none`).
 
 ## Operational examples
 
-**Run the semantic sidecar** (install the optional extra once; fetch is an
-explicit, checksum-verified model download):
+**Run the sidecar on the default embedder** (`hotmem model fetch` is the
+explicit, checksum-verified model download; run it once per machine):
 
 ```bash
-uv pip install -e ".[semantic]"
 hotmem model fetch
-hotmem serve --db ./hotmem.sqlite --embedder local-semantic
+hotmem serve --db ./hotmem.sqlite
 ```
 
 The provisioned model is stored under `~/.hotmem/models/potion-base-8M/`.
 `hotmem model status --db ./hotmem.sqlite` reports its verification state and
 the database's vector counts by embedding space. Convert existing rows with
-`hotmem reembed --db ./hotmem.sqlite --embedder local-semantic` after stopping
-the daemon; `--dry-run` counts candidates without writing.
+`hotmem reembed --db ./hotmem.sqlite` after stopping the daemon; `--dry-run`
+counts candidates without writing. To keep a store on the legacy space
+instead, serve it with `--embedder hash`.
 
 `/v1/health` reports the sanitized active descriptor
 (`{"embedding": {"model": "local-m2v/potion-base-8M/rev:v1/norm:l2/pp:m2v-static-v1",
 "dim": 256}}`).
 
-**Restore a foreign-space package without the optional extra:** the restore
-rebuilds every vector from text under the active embedder and reports it
-(`embedding_rebuilt`), keeps the canonical record, and the data stays
-searchable — never hostage to a provider. Same-descriptor restores reuse
-every vector (`embedding_reused`) with zero embed work.
+**Restore a foreign-space package:** the restore rebuilds every vector from
+text under the active embedder and reports it (`embedding_rebuilt`), keeps the
+canonical record, and the data stays searchable — never hostage to a
+provider. Same-descriptor restores reuse every vector (`embedding_reused`)
+with zero embed work.
 
 **Deliberate reindex after switching embedders:** rebuild the derived vector
 index once (`POST /v1/vector-index/rebuild`); the marker is stamped from the
@@ -229,7 +290,7 @@ fixture under both embedders.
 The deterministic generator now emits 1,000 memories and 368 graded queries
 across the same eight categories. The original 60/48 inputs remain frozen for
 `baseline.json`; the WP2 scope and cutoff reports also remain tied to that
-smaller fixture. New default-stack and semantic reports are committed as
+smaller fixture. New hash-stack and semantic reports are committed as
 [`wp3-hash.json`](https://github.com/KnowGuard-AI/HotMem/blob/735d78c/bench/retrieval/wp3-hash.json) and
 [`wp3-semantic.json`](https://github.com/KnowGuard-AI/HotMem/blob/735d78c/bench/retrieval/wp3-semantic.json).
 

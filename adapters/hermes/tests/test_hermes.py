@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from hotmem.embed import HashEmbedder  # explicit legacy embedder (#158)
 from hotmem.server import create_app
 
 
@@ -16,7 +17,7 @@ def hotmem_app(tmp_path: Path):
     """A running in-process HotMem server."""
     db_path = tmp_path / "hermes_test.sqlite"
     swap_path = tmp_path / "swap.jsonl"
-    app = create_app(db_path=db_path, swap_path=str(swap_path))
+    app = create_app(db_path=db_path, swap_path=str(swap_path), embedder=HashEmbedder())
     with TestClient(app) as transport:
         yield transport, swap_path
 
@@ -193,7 +194,7 @@ def test_on_session_end_snapshot_hydrate_round_trip(hotmem_app, tmp_path):
 
     # New DB + hydrate from swap
     new_db = tmp_path / "restarted.sqlite"
-    new_app = create_app(db_path=new_db, swap_path=str(swap_path))
+    new_app = create_app(db_path=new_db, swap_path=str(swap_path), embedder=HashEmbedder())
     with TestClient(new_app) as new_transport:
         import httpx
         from hotmem.client import AsyncHotMemClient

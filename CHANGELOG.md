@@ -19,6 +19,39 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   Snapshots, interchange, legacy swap files, and event replay preserve the
   assertions. See the [temporal API contract](docs/api.md#temporal-retrieval-142).
 
+### Changed
+
+- **Default embedder is `potion-base-8M` (#158):** New HotMem runtime use
+  (CLI, `HotMemRuntime`, the HTTP app, MCP and the playground) embeds with the
+  pinned local `potion-base-8M` model through `model2vec` (`local-semantic`).
+  `model2vec==0.10.0` moved from the optional `[semantic]` extra into the
+  standard requirements. `hotmem[semantic]` remains an accepted, empty extra.
+  The model artifact stays pinned by Hub revision and file checksums and is
+  provisioned only by `hotmem model fetch`. A missing or unverified model stops
+  startup with that instruction; HotMem never downloads it implicitly and
+  never falls back to hash. The Docker image provisions it at build time.
+- **Hash is an explicit legacy choice (#158):** select `hotmem-hash-v1` with
+  `--embedder hash` or `HOTMEM_EMBEDDER=hash`. Low-level primitives called
+  without an embedder keep hash semantics.
+- **Existing hash-backed stores are preserved (#158):** without an explicit
+  embedder, HotMem refuses a store holding vectors from another embedding
+  space and leaves it unchanged. The error names both choices: keep it on hash
+  with `--embedder hash`, or convert it with `hotmem reembed --db PATH`.
+  Re-embedding changes only derived vectors and is reversible with
+  `--embedder hash`. Explicit selections proceed with a warning for
+  lexical-only rows. Hash snapshots keep their descriptor: a default restore
+  rebuilds vectors and reports `embedding_rebuilt`, while `--embedder hash`
+  reuses them. See
+  [existing hash-backed stores](docs/retrieval-quality.md#existing-hash-backed-stores-and-re-embedding).
+- **Default model location is verified-only (#158):** the default embedder
+  loads only the checksum-verified `hotmem model fetch` artifact. A
+  hand-provisioned artifact at that location is refused; pass it with
+  `--embedder-model-path` instead.
+- **External benchmark profile:** Future HotMem capability comparisons use both
+  Memory Arena and LongMemEval with the pinned local `potion-base-8M` semantic
+  profile, which is also the runtime default since #158. Benchmark runs still
+  select it explicitly. Neither external suite was run for #158.
+
 ## [0.2.7] - 2026-11-04
 
 ### Added

@@ -19,7 +19,7 @@ hotmem openapi --output openapi.json
 hotmem openapi --output openapi.yaml --format yaml
 hotmem model fetch
 hotmem model status --db ./my.sqlite
-hotmem reembed --db ./my.sqlite --embedder local-semantic --dry-run
+hotmem reembed --db ./my.sqlite --dry-run
 hotmem search "invoice approval" --db ./my.sqlite --namespace finance --min-score 0.4
 ```
 
@@ -65,6 +65,20 @@ Start the HotMem sidecar server.
 | `--mount` | — | Mount directory path |
 | `--db` | — | Explicit database path |
 | `--host` | 127.0.0.1 | Host to bind to |
+| `--embedder` | `HOTMEM_EMBEDDER`, else `local-semantic` | Runtime embedder: `local-semantic` (potion-base-8M via model2vec) or the explicit legacy `hash` |
+| `--embedder-model-path` | verified `hotmem model fetch` artifact | Explicitly provisioned artifact for `local-semantic` (or `HOTMEM_EMBEDDER_MODEL_PATH`) |
+
+The same `--embedder` flags apply to `mcp`, `add`, `search`, `hydrate`,
+`import`, `delta apply`, `handoff hydrate`, `playground` and `reembed`.
+Without a flag or `HOTMEM_EMBEDDER`, commands use `local-semantic`, which
+needs the model from `hotmem model fetch` (§4.8). A missing model stops the
+command before it opens a store: there is no download and no fallback to hash.
+Without an explicit embedder, a command also refuses a store that already holds
+vectors in another embedding space and leaves the store unchanged. The error
+names the explicit choices: `hotmem reembed`, or keeping the store's space with
+`--embedder hash`. An explicit selection proceeds and prints a warning on
+stderr for rows that stay lexical-only. `--url` commands use the daemon's
+embedder and need no local model.
 
 ### 4.2 `hydrate`
 
@@ -186,8 +200,8 @@ failures; the human mode fails loudly.
 | Flag | Default | Description |
 |---|---|---|
 | `--db` | required | Target database path |
-| `--embedder` | `hash` | Runtime embedder (see §4.1) |
-| `--embedder-model-path` | — | Local model artifact for `--embedder local-semantic` (or `HOTMEM_EMBEDDER_MODEL_PATH`) |
+| `--embedder` | `HOTMEM_EMBEDDER`, else `local-semantic` | Runtime embedder (see §4.1) |
+| `--embedder-model-path` | verified `hotmem model fetch` artifact | Explicitly provisioned artifact for `local-semantic` (or `HOTMEM_EMBEDDER_MODEL_PATH`) |
 
 Atomic and idempotent: the selected durable memories plus exactly one
 resume-brief record hydrate in one transaction; a repeat run of the same
@@ -205,22 +219,30 @@ hotmem handoff hydrate ./handoff --db ./claude.sqlite
 
 ### 4.8 `model` and `reembed`
 
-Model downloads are explicit. The optional `[semantic]` extra is required for
-fetching or using the local semantic embedder; importing HotMem, starting a
-server, searching, restoring, and testing never download a model.
+Model downloads are explicit. `model2vec==0.10.0` installs with HotMem, and
+`hotmem model fetch` is the only command that downloads a model; importing
+HotMem, starting a server, searching, restoring, and testing never do.
 
 ```bash
 hotmem model fetch
 hotmem model status [--db PATH] [--json]
-hotmem reembed --db PATH --embedder local-semantic [--dry-run] [--batch-size N]
+hotmem reembed --db PATH [--embedder hash|local-semantic] [--dry-run] [--batch-size N]
 ```
 
-`model fetch` downloads the pinned `potion-base-8M` artifact and verifies its
-file checksums before installing it in `~/.hotmem/models/`. `model status`
-reports whether the artifact is known and verified, and can count vectors in
-each embedding space in a store. `reembed` converts only derived vectors,
-leaves memory identity and provenance untouched, and can resume after an
-interruption; stop the daemon before running it. `--dry-run` counts rows
+`model fetch` downloads the pinned `potion-base-8M` artifact (Hub revision
+`bf8b056651a2c21b8d2565580b8569da283cab23`) and verifies its file checksums
+before installing it in `~/.hotmem/models/` (or `$HOTMEM_MODELS_DIR`). The
+default embedder loads only that verified artifact: a tampered or
+hand-provisioned artifact at the default location is refused, and a
+hand-provisioned one is usable only through `--embedder-model-path`.
+`model status` reports whether the artifact is known and verified, and can
+count vectors in each embedding space in a store.
+
+`reembed` is the explicit path between embedding spaces. Without
+`--embedder` it converts a store to the default (`local-semantic`);
+`--embedder hash` converts it back to the legacy space. It changes only derived
+vectors, leaves memory identity and provenance untouched, and can resume after
+an interruption; stop the daemon before running it. `--dry-run` counts rows
 without embedding or writing.
 
 `hotmem search --namespace NAME` restricts local and daemon-backed results to

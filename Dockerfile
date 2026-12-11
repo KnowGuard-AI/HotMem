@@ -14,9 +14,10 @@ WORKDIR /build
 COPY pyproject.toml README.md ./
 COPY src/ ./src/
 
+# Wheel HotMem and every runtime dependency, including the standard model2vec
+# requirement (#158); numpy, tokenizers and safetensors publish musllinux wheels.
 RUN pip install --upgrade pip && \
-    pip wheel --no-deps --wheel-dir /wheels . && \
-    pip wheel --wheel-dir /wheels click fastapi httpx uvicorn
+    pip wheel --wheel-dir /wheels .
 
 # ── Runtime (alpine — small footprint) ──────────────────────────────────────
 FROM python:3.12-alpine AS runtime
@@ -27,7 +28,8 @@ LABEL org.opencontainers.image.title="HotMem" \
       org.opencontainers.image.licenses="MIT"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    HOTMEM_MODELS_DIR=/opt/hotmem/models
 
 RUN addgroup --system --gid 1001 hotmem && \
     adduser --system --uid 1001 --ingroup hotmem --no-create-home hotmem && \
@@ -38,6 +40,15 @@ RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir /wheels/*.whl && \
     rm -rf /wheels && \
     pip cache purge
+
+# Provision the default embedder's pinned, checksum-verified model at build
+# time through the one explicit download path (#158), so the container never
+# downloads a model at startup. Override with HOTMEM_EMBEDDER=hash to run the
+# legacy embedder explicitly. The staged artifact directory is created 0700,
+# so make it readable by the unprivileged runtime user.
+RUN hotmem model fetch && \
+    chmod -R a+rX /opt/hotmem && \
+    rm -rf /root/.cache/huggingface
 
 USER hotmem
 VOLUME ["/data"]

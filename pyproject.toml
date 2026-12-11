@@ -24,6 +24,9 @@ dependencies = [
     "click>=8.1,<9",
     "fastapi>=0.115,<1",
     "httpx>=0.28,<1",
+    # The default local-semantic embedder (#158). The model artifact itself is
+    # provisioned only by `hotmem model fetch`; installing never downloads it.
+    "model2vec==0.10.0",
     "uvicorn>=0.30,<1",
 ]
 
@@ -47,9 +50,9 @@ docs = [
 vector = [
     "chromadb>=1.0,<2",
 ]
-semantic = [
-    "model2vec>=0.4,<1.0",
-]
+# Compatibility alias: model2vec is a standard requirement since v0.2.8, so
+# existing `hotmem[semantic]` install commands keep working unchanged.
+semantic = []
 okf = [
     "pyyaml>=6,<7",
 ]

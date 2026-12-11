@@ -15,6 +15,19 @@ uv pip install hotmem
 
 Supports Python 3.11, 3.12, 3.13, and 3.14.
 
+HotMem's default embedder is the local `potion-base-8M` model through
+`model2vec`, which installs with HotMem. Provision the pinned model once:
+
+```bash
+hotmem model fetch
+```
+
+This explicit command downloads about 30 MB from the pinned Hub revision,
+verifies every file checksum, and installs the model under
+`~/.hotmem/models/potion-base-8M/` (or `$HOTMEM_MODELS_DIR`). Nothing else
+downloads it: if the model is missing, server startup and other commands stop
+with this instruction instead of falling back to another embedder.
+
 For native Windows setup, MCP configuration, verification, and the measured
 support boundary, see [Windows qualification](#windows-qualification).
 
@@ -27,6 +40,9 @@ hotmem serve --mount ./hotmem
 # Or start with an explicit SQLite database path
 hotmem serve --db ./hotmem.sqlite
 ```
+
+`/v1/health` reports the active embedding space, for example
+`{"model": "local-m2v/potion-base-8M/rev:v1/norm:l2/pp:m2v-static-v1", "dim": 256}`.
 
 ## 4. Add and Search Memories
 
@@ -42,24 +58,31 @@ curl -X POST http://127.0.0.1:8711/v1/search \
   -d '{"query": "what stack does the project use"}'
 ```
 
-### Optional semantic retrieval
+### Embedder choices and existing stores
 
-The default hash embedder stays lightweight and requires no model download.
-For learned local embeddings, install HotMem with the `[semantic]` extra,
-fetch the pinned model explicitly, then start the sidecar with the semantic
-embedder:
+The deterministic `hotmem-hash-v1` embedder needs no model and remains
+available as an explicit legacy or diagnostic choice:
 
 ```bash
-pip install 'hotmem[semantic]'
-hotmem model fetch
-hotmem serve --db ./hotmem.sqlite --embedder local-semantic
+hotmem serve --db ./hotmem.sqlite --embedder hash
+# or for every command in this shell
+export HOTMEM_EMBEDDER=hash
 ```
 
-`hotmem model fetch` verifies and installs the model under
-`~/.hotmem/models/`. Search and server startup never download models. Use
-`hotmem model status` to inspect the artifact and the embedding spaces stored
-in a database; use `hotmem reembed --db ./hotmem.sqlite --embedder local-semantic`
-to convert an existing store after stopping its server.
+A store created before v0.2.8 holds hash vectors. HotMem does not reinterpret
+or mix them: started without an explicit embedder, it refuses that store and
+leaves it unchanged. Either keep it on hash with `--embedder hash`, or convert
+it once after stopping its server:
+
+```bash
+hotmem reembed --db ./hotmem.sqlite --dry-run   # count the rows to convert
+hotmem reembed --db ./hotmem.sqlite             # convert to the default embedder
+```
+
+`hotmem model status --db ./hotmem.sqlite` shows the model's verification
+state and the embedding spaces stored in a database. See
+[existing hash-backed stores](retrieval-quality.md#existing-hash-backed-stores-and-re-embedding)
+for snapshots and rollback.
 
 ## 5. Portable Memory
 
@@ -95,6 +118,10 @@ results = client.search(query="programming preferences")
 docker run -p 8711:8711 -v ./data:/data knowguard/hotmem
 ```
 
+Images built from this source provision the pinned model at build time with
+`hotmem model fetch`, so the container never downloads it at startup. To serve
+an existing hash-backed `/data` store unchanged, pass `-e HOTMEM_EMBEDDER=hash`.
+
 See [CLI](cli.md) for the full command reference and [API Reference](api.md) for endpoints.
 
 ## Compatibility rules
@@ -109,7 +136,11 @@ See [CLI](cli.md) for the full command reference and [API Reference](api.md) for
 The Windows release scope is the existing hash-only core: installed CLI,
 Python/HTTP client, MCP stdio, persistent SQLite mounts, Snapshot v2,
 legacy JSONL/JSONL.GZ, file references, and verified handoff/interchange.
-The broader daemon and relay feature track is separate.
+The broader daemon and relay feature track is separate. On v0.2.8 and later,
+where `potion-base-8M` is the default embedder, reproduce this hash-core
+qualification with the hash embedder selected explicitly in every terminal
+(`$env:HOTMEM_EMBEDDER = "hash"`). The semantic default has not been
+qualified on Windows by these checks.
 
 The published `hotmem==0.2.6` includes the original Snapshot v2 byte-integrity
 correction. The additional file-URI and MCP Snapshot v2 changes described
@@ -221,7 +252,7 @@ For only the process checks:
 Native results and exact revisions are recorded in PR #121 and in the
 `Windows core` jobs of [CI](https://github.com/KnowGuard-AI/HotMem/actions/workflows/ci.yml).
 Tests include the full core suite and actual installed CLI/HTTP/MCP processes.
-Optional semantic models, Chroma, framework adapters, GUI-host interaction,
-other Windows OS builds, ARM64, network/removable filesystems, and service-manager
-installation need separate qualification. No performance or broad platform
+Semantic retrieval with the default `potion-base-8M` model, Chroma, framework
+adapters, GUI-host interaction, other Windows OS builds, ARM64, network/removable
+filesystems, and service-manager installation need separate qualification. No performance or broad platform
 certification follows from these correctness checks.

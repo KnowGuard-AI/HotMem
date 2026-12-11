@@ -277,6 +277,12 @@ def test_typed_add_retries_and_conflicts(mock_client: HotMemClient):
     assert retry["memory_type"] == "character"
 
     for memory_type, status in (("Character", 400), ("file", 400), ("note", 409)):
-        with pytest.raises(httpx.HTTPStatusError) as error:
+        try:
             mock_client.add("typed", "body", memory_type=memory_type)
-        assert error.value.response.status_code == status
+        except Exception as error:
+            # Starlette 1.0's wheel-install TestClient uses httpx2, whose
+            # HTTPStatusError is compatible but is not httpx.HTTPStatusError.
+            assert type(error).__name__ == "HTTPStatusError"
+            assert error.response.status_code == status
+        else:
+            pytest.fail(f"memory_type={memory_type!r} should return HTTP {status}")

@@ -8,7 +8,6 @@ the four embedding-disposition statuses.
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import json
 import math
 import random
@@ -409,15 +408,15 @@ def test_vector_index_rebuild_skips_foreign_space_rows(tmp_path: Path):
 # ── configuration path (issue #78, C7) ───────────────────────────────────────
 
 
-def test_config_resolution_default_is_hash(monkeypatch: pytest.MonkeyPatch):
+def test_config_resolution_hash_is_an_explicit_choice(monkeypatch: pytest.MonkeyPatch):
+    """hash is selectable explicitly; the default itself is covered by #158 tests."""
     from hotmem.embed import HashEmbedder, resolve_embedder_from_config
 
     monkeypatch.delenv("HOTMEM_EMBEDDER", raising=False)
     monkeypatch.delenv("HOTMEM_EMBEDDER_MODEL_PATH", raising=False)
-    for spec in (None, "", "hash"):
-        embedder = resolve_embedder_from_config(spec)
-        assert isinstance(embedder, HashEmbedder)
-        assert embedder.descriptor.key == EMBEDDING_MODEL
+    embedder = resolve_embedder_from_config("hash")
+    assert isinstance(embedder, HashEmbedder)
+    assert embedder.descriptor.key == EMBEDDING_MODEL
 
 
 def test_config_resolution_env_fallback(monkeypatch: pytest.MonkeyPatch):
@@ -445,15 +444,12 @@ def test_config_resolution_semantic_requires_extra_or_model_path(
 
     # Keep this contract test independent of any model provisioned by the user.
     monkeypatch.setenv("HOTMEM_MODELS_DIR", str(tmp_path / "empty-models"))
+    monkeypatch.delenv("HOTMEM_EMBEDDER_MODEL_PATH", raising=False)
 
-    # Without the extra: actionable install hint. With it installed but no
-    # provisioned model path: an equally actionable no-download refusal.
-    if importlib.util.find_spec("model2vec") is None:
-        with pytest.raises(ValueError, match=r"\[semantic\] extra"):
-            resolve_embedder_from_config("local-semantic")
-    else:
-        with pytest.raises(ValueError, match="never downloads"):
-            resolve_embedder_from_config("local-semantic")
+    # model2vec is a standard requirement (#158): with no provisioned model
+    # path the resolver refuses with an actionable no-download message.
+    with pytest.raises(ValueError, match="never downloads"):
+        resolve_embedder_from_config("local-semantic")
 
 
 def test_server_embedder_injection_end_to_end(tmp_path: Path):
@@ -482,8 +478,9 @@ def test_server_embedder_injection_end_to_end(tmp_path: Path):
         assert hits["memories"][0]["content"] == "semantic server fact"
 
 
-def test_server_default_embedder_is_hash(tmp_path: Path):
-    """create_app() without an embedder keeps the exact historical behavior."""
+def test_server_explicit_hash_environment_keeps_hash_vectors(tmp_path: Path):
+    """create_app() under HOTMEM_EMBEDDER=hash (the suite's explicit pin) keeps
+    the exact historical hotmem-hash-v1 behavior."""
     from fastapi.testclient import TestClient
 
     from hotmem.server import create_app
@@ -495,32 +492,6 @@ def test_server_default_embedder_is_hash(tmp_path: Path):
         client.post("/v1/add", json={"identifier": "v", "fact": "plain hash fact"})
         rows = MemoryDB(tmp_path / "plain.sqlite").all_rows(include_embedding=True)
         assert rows[0]["embedding_model"] == "hotmem-hash-v1"
-
-
-def test_hash_default_notice_only_for_implicit_selection(monkeypatch: pytest.MonkeyPatch):
-    """The startup hint explains the default without repeating an explicit choice."""
-    import hotmem.cli as cli
-    from hotmem.embed import HashEmbedder
-
-    messages: list[str] = []
-
-    def capture(_op, message, **_kwargs):
-        messages.append(message)
-
-    monkeypatch.setattr(cli._trace, "info", capture)
-    monkeypatch.delenv("HOTMEM_EMBEDDER", raising=False)
-
-    cli._note_hash_default(HashEmbedder(), None)
-    assert len(messages) == 1
-    assert "hotmem model fetch" in messages[0]
-
-    messages.clear()
-    cli._note_hash_default(HashEmbedder(), "hash")
-    assert messages == []
-
-    monkeypatch.setenv("HOTMEM_EMBEDDER", "hash")
-    cli._note_hash_default(HashEmbedder(), None)
-    assert messages == []
 
 
 def test_mcp_embedder_injection(tmp_path: Path):
@@ -584,10 +555,10 @@ def test_cli_embedder_flags_fail_fast(tmp_path: Path, monkeypatch: pytest.Monkey
     )
     assert result.exit_code != 0
     # local-semantic without a provisioned model resolves to an actionable
-    # error either way: the extra is missing, or no model path was given.
+    # no-download error before the server starts.
     result = runner.invoke(
         main, ["serve", "--db", str(tmp_path / "x.sqlite"), "--embedder", "local-semantic"]
     )
     assert result.exit_code != 0
     message = result.output + str(result.exception or "")
-    assert "[semantic]" in message or "never downloads" in message
+    assert "never downloads" in message

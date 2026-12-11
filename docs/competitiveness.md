@@ -36,8 +36,8 @@ uv run python scripts/retrieval_eval.py \
   --compare-to bench/retrieval/wp3-semantic.json
 ```
 
-For the semantic command, install the optional semantic dependency first as
-described in the [retrieval benchmark guide](https://github.com/KnowGuard-AI/HotMem/blob/735d78c/bench/retrieval/README.md).
+`model2vec` is a standard HotMem dependency; `hotmem model fetch` provisions
+the model artifact as described in the [retrieval benchmark guide](https://github.com/KnowGuard-AI/HotMem/blob/735d78c/bench/retrieval/README.md).
 Each committed run is one-machine diagnostic evidence, not a service-level
 guarantee. MRR@5 and Recall@5 are scored over 322 queries with relevant results;
 false-positive rate is calculated over all 368 queries, including no-answer
@@ -56,6 +56,51 @@ the semantic embedder improves HotMem's retrieval metrics over its hash
 fallback, with higher local search latency. The semantic run still has a 0.270
 near-duplicate slot rate and a 0.801 false-positive rate; it does not establish
 production behavior.
+
+## Standard external comparison runs
+
+For every future HotMem cross-system capability benchmark, run both the
+**Memory Arena** and **LongMemEval** task families. Report them as separate
+results; neither suite substitutes for the other, and the local synthetic
+retrieval evaluation above does not replace either one.
+
+For both suites, the default HotMem embedding choice is the same pinned local
+semantic profile:
+
+| Setting | Standard |
+|---|---|
+| Embedder | `local-semantic`, backed by `minishlab/potion-base-8M` |
+| Model revision | Hub revision `bf8b056651a2c21b8d2565580b8569da283cab23`; model revision `v1` |
+| Model artifact | 256 dimensions; `m2v-static-v1`; safetensors SHA-256 `f65d0f325faadc1e121c319e2faa41170d3fa07d8c89abd48ca5358d9a223de2` |
+| Embedding library | `model2vec==0.10.0`, a standard HotMem requirement; keep `uv.lock` aligned |
+| Selection | Explicitly select `--embedder local-semantic` and the provisioned model path |
+
+Provision the model before timing with `hotmem model fetch`, then verify the
+artifact checksum. A benchmark run must not fetch a model implicitly or silently
+fall back to hash. If the semantic profile cannot be loaded, mark that run
+blocked instead of reporting it as the standard profile.
+
+Record the HotMem package version and source revision, Python and model2vec
+versions, effective embedding descriptor and artifact digest, dataset release
+and split, question-set digest, harness revision, reader and grader versions,
+retrieval settings, latency boundary, and access/egress/oracle checks for each
+suite. Keep each suite's question and oracle assets in its authorized harness;
+this repository carries only approved synthetic fixtures and aggregate public
+evidence.
+
+This is the required comparison profile, not a claim that both external suite
+runners are integrated into this repository. Their execution artifacts remain
+with the repositories that own the respective harnesses.
+
+Since v0.2.8 (#158) the same pinned model is also HotMem's runtime default,
+and `model2vec==0.10.0` is a standard install requirement. Benchmark runs
+still select the profile explicitly, so a run never depends on an operator's
+`HOTMEM_EMBEDDER` setting. `HotMemRuntime()` never downloads a model at
+import or startup, and it fails rather than falling back to hash when the
+model is missing. A hash run can be reported as a separately labeled
+diagnostic, but it does not replace either required semantic benchmark run.
+Neither external suite was run as part of #158, and its changes are not
+evidence for either.
 
 ## What the comparison supports
 

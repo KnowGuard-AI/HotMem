@@ -1,4 +1,4 @@
-"""Explicit local model provisioning for the optional semantic embedder.
+"""Explicit local model provisioning for the local semantic embedder.
 
 Purpose:
     HotMem never downloads a model at import, startup, hydration, search, or
@@ -15,8 +15,8 @@ Interface:
     verify_model(path) -> ModelStatus - pin + checksum state of an artifact
     resolve_provisioned_model_path() -> Path | None - default artifact, if valid
 
-Deps: stdlib; huggingface_hub only inside the default downloader (it ships
-    with the [semantic] extra and is imported lazily).
+Deps: stdlib; huggingface_hub only inside the default downloader (a
+    dependency of the standard model2vec requirement, imported lazily).
 Extension: add a registry entry with its pinned commit and file checksums.
 """
 
@@ -184,7 +184,14 @@ def verify_model(path: str | Path) -> ModelStatus:
 
 
 def resolve_provisioned_model_path() -> Path | None:
-    """Return the default artifact directory when one is provisioned, else None."""
+    """Return the default artifact directory when it holds the verified pinned model.
+
+    ``None`` when nothing is provisioned there. Anything else at the default
+    location raises ``ModelError`` instead of being loaded: the default
+    embedder (#158) uses only the exact artifact ``hotmem model fetch``
+    installs, pinned by revision and checksum. A hand-provisioned artifact
+    stays usable when passed explicitly with ``--embedder-model-path``.
+    """
     path = default_model_path()
     status = verify_model(path)
     if not status.provisioned:
@@ -194,6 +201,13 @@ def resolve_provisioned_model_path() -> Path | None:
             f"the provisioned {DEFAULT_MODEL} artifact failed checksum verification: "
             f"{'; '.join(status.problems)}; rerun `hotmem model fetch --force`"
         )
+    if not status.verified:
+        raise ModelError(
+            f"{path} holds a hand-provisioned artifact (pin {status.pin}), not the pinned "
+            f"{DEFAULT_MODEL} that `hotmem model fetch` installs; the default embedder loads "
+            "only that verified artifact. Pass a hand-provisioned artifact explicitly with "
+            "--embedder-model-path, or replace it with `hotmem model fetch --force`"
+        )
     return path
 
 
@@ -202,8 +216,9 @@ def _hub_downloader(spec: ModelSpec, filename: str) -> Path:
         from huggingface_hub import hf_hub_download
     except ImportError as err:
         raise ModelError(
-            "fetching a model requires the optional [semantic] extra. "
-            "Install it with: uv pip install 'hotmem[semantic]'"
+            "fetching a model requires huggingface_hub, which ships with the standard "
+            "model2vec requirement; reinstall HotMem (for example: "
+            "uv pip install --reinstall hotmem)"
         ) from err
     try:
         return Path(hf_hub_download(spec.repo, filename, revision=spec.commit))

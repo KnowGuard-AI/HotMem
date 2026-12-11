@@ -20,7 +20,7 @@ and safe to publish: no keys, no personal data, no copied text.
 - `baseline.json` — committed metrics from the unchanged hash stack over that
   original 60/48 fixture; guarded by `tests/test_retrieval_eval.py`.
 - `semantic-local-m2v.json` — the separate #78 evidence report produced by
-  the optional local semantic adapter over the historical 60/48 fixture. NEVER
+  the then-opt-in local semantic adapter over the historical 60/48 fixture. NEVER
   overwrites `baseline.json`: default-behavior evidence stays intact.
 - `post-p2-gate-80.md` — the #80 go/no-go decision record: the entry gate
   (diversity duplicate-slot rate) measured post-#78 under both embedders.
@@ -72,13 +72,14 @@ slots; it does not change default behavior.
 
 ## Semantic run (#78)
 
-The optional local semantic adapter (model2vec static embeddings, the
-`[semantic]` extra) is evaluated over the same fixtures into its own
-committed report. Provision the model artifact ONCE (an explicit local
+The local semantic adapter (model2vec static embeddings; a standard
+dependency and HotMem's runtime default since #158) is evaluated over the
+same fixtures into its own committed report. The evaluator itself keeps
+`--embedder hash` as its default so the hash reports stay comparable. Provision the model artifact ONCE (an explicit local
 download, never at test/startup/hydration time):
 
 ```sh
-uv pip install -e ".[semantic]"
+uv pip install -e .
 hotmem model fetch
 uv run python scripts/retrieval_eval.py \
   --embedder local-semantic \

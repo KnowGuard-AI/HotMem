@@ -1,7 +1,7 @@
-"""Optional local semantic adapter — the [semantic] extra (issue #78).
+"""Local semantic adapter — model2vec, a standard requirement (issues #78, #158).
 
 Default-suite tests stub model2vec so the adapter's validation, descriptor
-pinning, and normalization are proven without the optional dependency; the
+pinning, and normalization are proven without loading a real model; the
 real-model integration test is opt-in via HOTMEM_TEST_SEMANTIC_MODEL.
 """
 
@@ -74,12 +74,30 @@ def _artifact(tmp_path: Path, pin: dict | None, name: str = "semantic-model") ->
     return art
 
 
-def test_module_gated_behind_semantic_extra():
-    """Without model2vec the adapter module refuses to import, with the hint."""
-    if importlib.util.find_spec("model2vec") is not None:
-        pytest.skip("model2vec installed — gating not observable")
-    with pytest.raises(ImportError, match=r"\[semantic\] extra"):
+def test_module_gated_on_model2vec_with_reinstall_hint(monkeypatch: pytest.MonkeyPatch):
+    """An install missing model2vec refuses to import, naming the fix (#158).
+
+    model2vec is a standard requirement, so the gate is exercised by hiding
+    the installed package rather than depending on its absence.
+    """
+    monkeypatch.setitem(sys.modules, "model2vec", None)  # import raises ImportError
+    monkeypatch.delitem(sys.modules, "hotmem.semantic", raising=False)
+    with pytest.raises(ImportError, match=r"model2vec==0\.10\.0.*standard HotMem requirement"):
         importlib.import_module("hotmem.semantic")
+    monkeypatch.delitem(sys.modules, "hotmem.semantic", raising=False)
+
+
+def test_resolver_reports_incomplete_install_without_hash_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The resolver turns a missing model2vec into an error, never into hash."""
+    from hotmem.embed import resolve_embedder_from_config
+
+    monkeypatch.setitem(sys.modules, "model2vec", None)
+    monkeypatch.delitem(sys.modules, "hotmem.semantic", raising=False)
+    with pytest.raises(ValueError, match="--embedder hash"):
+        resolve_embedder_from_config("local-semantic", model_path="unused")
+    monkeypatch.delitem(sys.modules, "hotmem.semantic", raising=False)
 
 
 def test_adapter_rejects_missing_artifact_directory(stubbed_model2vec, tmp_path: Path):
@@ -146,17 +164,16 @@ def test_resolver_builds_local_semantic_from_artifact(
     assert embedder.descriptor.dimension == _STUB_DIM
 
 
-def test_resolver_local_semantic_requires_model_path():
+def test_resolver_local_semantic_requires_model_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     """Without a provisioned model path the resolver refuses — never downloads."""
     from hotmem.embed import resolve_embedder_from_config
 
-    if importlib.util.find_spec("model2vec") is None:
-        # Without the extra the import gate fires first.
-        with pytest.raises(ValueError, match=r"\[semantic\] extra"):
-            resolve_embedder_from_config("local-semantic", model_path=None)
-    else:
-        with pytest.raises(ValueError, match="never downloads"):
-            resolve_embedder_from_config("local-semantic", model_path=None)
+    monkeypatch.setenv("HOTMEM_MODELS_DIR", str(tmp_path / "empty-models"))
+    monkeypatch.delenv("HOTMEM_EMBEDDER_MODEL_PATH", raising=False)
+    with pytest.raises(ValueError, match="never downloads"):
+        resolve_embedder_from_config("local-semantic", model_path=None)
 
 
 def test_semantic_runtime_end_to_end_through_library(
@@ -201,7 +218,7 @@ def test_real_model_integration():
     model_path = os.environ.get("HOTMEM_TEST_SEMANTIC_MODEL")
     if not model_path or not Path(model_path).is_dir():
         pytest.skip("HOTMEM_TEST_SEMANTIC_MODEL unset or not a directory")
-    pytest.importorskip("model2vec", reason="requires the optional [semantic] extra")
+    pytest.importorskip("model2vec", reason="requires the standard model2vec requirement")
 
     from hotmem.semantic import LocalSemanticEmbedder
 

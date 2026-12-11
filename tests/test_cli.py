@@ -92,9 +92,13 @@ def test_mcp_read_only_expands_home_in_db_path(tmp_path: Path, monkeypatch):
     assert run.call_args.kwargs["db_path"] == str(db_path)
 
 
-def test_ingestion_commands_share_the_embedder_config(tmp_path: Path):
+def test_ingestion_commands_share_the_embedder_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     """#78 review: hydrate / delta apply / import accept the shared embedder
     configuration and fail fast before touching data."""
+    # Keep the missing-model path independent of any model the user provisioned.
+    monkeypatch.setenv("HOTMEM_MODELS_DIR", str(tmp_path / "empty-models"))
     runner = CliRunner()
     for args in (["hydrate", "--help"], ["delta", "apply", "--help"], ["import", "--help"]):
         result = runner.invoke(main, args)
@@ -117,7 +121,7 @@ def test_ingestion_commands_share_the_embedder_config(tmp_path: Path):
     )
     assert result.exit_code != 0
     message = result.output + str(result.exception or "")
-    assert "never downloads" in message or "[semantic]" in message
+    assert "never downloads" in message
     assert not (tmp_path / "x.sqlite").exists()  # failed before opening the DB
 
 

@@ -19,9 +19,13 @@ from typing import Any
 import uvicorn
 
 from hotmem.client import HotMemClient
+from hotmem.embed import HashEmbedder
 from hotmem.policy import CallerCredential, PolicyConfig, ShareApproval
 from hotmem.runtime import HotMemRuntime
 from hotmem.server import create_app
+
+# The recorded evidence is labeled hotmem-hash-v1; select it explicitly (#158).
+HASH = HashEmbedder()
 
 
 def _percentile(sorted_vals: list[float], p: float) -> float:
@@ -116,7 +120,9 @@ def run_baseline(reads_per_client: int = 25, warmup: int = 5) -> dict[str, Any]:
 
         # ── 1. Direct runtime calls on store ───────────────────────────────
         direct_db = tmp_path / "direct.sqlite"
-        rt = HotMemRuntime(db_path=direct_db, policy=policy, store_id="store-mmvt6-bench").open()
+        rt = HotMemRuntime(
+            db_path=direct_db, policy=policy, store_id="store-mmvt6-bench", embedder=HASH
+        ).open()
         ctx_a = rt.resolve_caller(
             token="tok-a",
             requested_store_id="store-mmvt6-bench",
@@ -180,7 +186,13 @@ def run_baseline(reads_per_client: int = 25, warmup: int = 5) -> dict[str, Any]:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
 
-        app = create_app(db_path=http_db, port=port, policy=policy, store_id="store-mmvt6-bench")
+        app = create_app(
+            db_path=http_db,
+            port=port,
+            policy=policy,
+            store_id="store-mmvt6-bench",
+            embedder=HASH,
+        )
         config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
         server = uvicorn.Server(config)
         thread = threading.Thread(target=server.run, daemon=True)

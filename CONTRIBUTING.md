@@ -48,7 +48,7 @@ version merged to `main` can trigger automatic tagging and publication.
 HotMem is deliberately small. Before proposing a new feature, check that it aligns with:
 
 - **Local-first**: no external service dependencies
-- **Zero-dep core**: stdlib + FastAPI/Click/httpx only
+- **Lean local runtime**: Python dependencies are listed in `pyproject.toml`; the pinned `model2vec` library runs the local semantic default, while its model artifact is fetched explicitly
 - **Single-file DB**: SQLite, nothing else
 - **LLM-ready output**: search returns message objects
 
@@ -66,7 +66,7 @@ If you are a code agent (Copilot, Cursor, Oz, Claude Code, etc.), follow these r
 
 ### Code Discipline
 
-- Do not add dependencies. HotMem is zero-dep core (stdlib + FastAPI/Click/httpx). If you think you need one, stop and ask
+- Do not add dependencies without project-owner approval. The existing runtime requirements include FastAPI, Click, HTTPX, Uvicorn and pinned `model2vec`; its model artifact is provisioned separately
 - Do not create new files. HotMem is deliberately small. Extend existing modules unless explicitly told otherwise
 - Do not refactor module boundaries. Each module is self-contained by design
 - Every module must keep its docstring header (purpose, interface, deps, extension points)

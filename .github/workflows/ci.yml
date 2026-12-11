@@ -93,18 +93,19 @@ jobs:
           python-version: "3.13"
       - uses: astral-sh/setup-uv@v4
       - run: uv venv
-      - name: Install the optional local semantic embedder
-        run: uv pip install -e ".[dev,semantic]"
+      - name: Install HotMem (model2vec is a standard requirement)
+        run: uv pip install -e ".[dev]"
       - name: Fetch the pinned 30 MB local model
-        run: uv run --extra dev --extra semantic hotmem model fetch
-      - name: Gate the hash embedder against the expanded report
+        run: uv run --extra dev hotmem model fetch
+      - name: Gate the explicit legacy hash embedder against the expanded report
         run: >-
-          uv run --extra dev --extra semantic python scripts/retrieval_eval.py
+          uv run --extra dev python scripts/retrieval_eval.py
+          --embedder hash
           --output "$RUNNER_TEMP/wp3-hash.json"
           --compare-to bench/retrieval/wp3-hash.json
       - name: Gate the semantic embedder against the expanded report
         run: >-
-          uv run --extra dev --extra semantic python scripts/retrieval_eval.py
+          uv run --extra dev python scripts/retrieval_eval.py
           --embedder local-semantic
           --output "$RUNNER_TEMP/wp3-semantic.json"
           --compare-to bench/retrieval/wp3-semantic.json

@@ -12,24 +12,100 @@ Purpose:
     stopped), and idempotent. Memory text, ids, hashes, provenance, and
     timestamps are never touched; only the derived vector changes.
 
+    Re-embedding is the one explicit conversion path (#158). The implicit
+    default embedder never converts, reinterprets, or mixes a store's
+    existing vectors: ``check_default_embedding_space`` refuses such a store
+    and names the explicit choices instead.
+
 Interface:
     reembed_store(db, embedder, batch_size?, dry_run?, on_progress?) -> ReembedResult
+    read_embedding_spaces(db_path) -> {embedding_model: count}, read-only
+    foreign_embedding_spaces(counts, active_key) -> spaces other than the active one
+    check_default_embedding_space(counts, embedder, store=) - raises
+        EmbeddingSpaceMismatchError when the default would mix spaces
 
 Deps: hotmem.db, hotmem.embed, hotmem.events
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import sqlite3
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from hotmem.db import MemoryDB
-from hotmem.embed import Embedder, pack_embedding
+from hotmem.embed import EMBEDDING_MODEL, Embedder, pack_embedding
 from hotmem.events import EventType, append_event
 from hotmem.trace import Timer, get_tracer
 
 _trace = get_tracer("reembed")
+
+
+class EmbeddingSpaceMismatchError(ValueError):
+    """The implicit default embedder would mix a store's existing vector spaces."""
+
+
+def read_embedding_spaces(db_path: str | Path) -> dict[str, int]:
+    """Count a store's vectors by ``embedding_model`` without creating or migrating it.
+
+    A missing file is an empty store. A file SQLite cannot read as a HotMem
+    store is reported as empty here; the caller's normal open path produces
+    the authoritative error.
+    """
+    path = Path(db_path).expanduser()
+    if not path.is_file():
+        return {}
+    try:
+        db = MemoryDB(path, read_only=True)
+    except sqlite3.DatabaseError:
+        return {}
+    try:
+        return db.embedding_model_counts()
+    except sqlite3.DatabaseError:
+        return {}
+    finally:
+        db.close()
+
+
+def foreign_embedding_spaces(counts: Mapping[str, int], active_key: str) -> dict[str, int]:
+    """Return the stored vector spaces, with counts, that differ from ``active_key``."""
+    return {key: n for key, n in sorted(counts.items()) if n and key != active_key}
+
+
+def _keep_space_hint(key: str) -> str:
+    if key == EMBEDDING_MODEL:
+        return "--embedder hash (or HOTMEM_EMBEDDER=hash)"
+    if key.startswith("local-m2v/"):
+        return "--embedder local-semantic with the matching --embedder-model-path"
+    return "the embedder that produced it"
+
+
+def check_default_embedding_space(
+    counts: Mapping[str, int], embedder: Embedder, *, store: str
+) -> None:
+    """Refuse a store whose vectors lie outside the implicit default's space (#158).
+
+    Vectors from another embedding space score zero cosine, so serving them
+    under the default would silently degrade retrieval, and new writes would
+    silently mix spaces. Nothing is converted here: the operator chooses
+    between the explicit re-embedding path and explicitly keeping the
+    store's current space.
+    """
+    active = embedder.descriptor.key
+    foreign = foreign_embedding_spaces(counts, active)
+    if not foreign:
+        return
+    stored = ", ".join(f"{key} ({n})" for key, n in foreign.items())
+    keep = "; ".join(f"{_keep_space_hint(key)} for {key}" for key in foreign)
+    raise EmbeddingSpaceMismatchError(
+        f"store {store} holds vectors outside the default embedder's space {active!r}: "
+        f"{stored}. HotMem does not reinterpret or silently mix embedding spaces, so its "
+        "records and vectors were left unchanged. Choose explicitly: convert the store "
+        f"once with `hotmem reembed --db {store}` (stop any daemon first; --dry-run "
+        f"counts the rows), or keep its current space by selecting it: {keep}."
+    )
 
 
 @dataclass

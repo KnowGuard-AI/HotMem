@@ -115,16 +115,26 @@ class _DirectBackend:
         reranker: Reranker | None = None,
     ) -> None:
         from hotmem.db import MemoryDB
+        from hotmem.embed import is_default_embedder_selection, resolve_embedder_from_config
 
+        active = embedder if embedder is not None else resolve_embedder_from_config(None)
+        if embedder is None and is_default_embedder_selection():
+            # An implicit default never adds to or reads a store through
+            # another embedding space (#158); checked before the store opens.
+            from hotmem.reembed import check_default_embedding_space, read_embedding_spaces
+
+            check_default_embedding_space(
+                read_embedding_spaces(db_path), active, store=str(db_path)
+            )
         self._db = MemoryDB(db_path)
-        self._embedder = embedder
+        self._embedder: Embedder = active
         self._reranker = reranker
         self.db_path = db_path
 
     def add(self, identifier: str, fact: str, **kwargs: Any) -> dict[str, Any]:
         import uuid
 
-        from hotmem.embed import DEFAULT_EMBEDDER, pack_embedding
+        from hotmem.embed import pack_embedding
         from hotmem.swap import compute_content_hash
 
         namespace = str(kwargs.get("namespace") or "")
@@ -138,7 +148,7 @@ class _DirectBackend:
                 "trace_ms": 0.0,
             }
 
-        active = self._embedder if self._embedder is not None else DEFAULT_EMBEDDER
+        active = self._embedder
         memory_id = uuid.uuid4().hex
         vec = active.embed(fact)
         blob = pack_embedding(vec)
@@ -449,8 +459,9 @@ def run_playground(
     """Run the interactive playground / detachable management loop.
 
     Exactly one of db_path or url must be provided. ``embedder`` (#78) and
-    ``reranker`` (#80) apply to the direct backend only; ``None`` keeps
-    the exact default ranking.
+    ``reranker`` (#80) apply to the direct backend only: ``embedder=None``
+    resolves the configured default (#158) and ``reranker=None`` keeps the
+    exact first-stage ranking.
     """
     if db_path and url:
         raise ValueError("specify either db_path or url, not both")

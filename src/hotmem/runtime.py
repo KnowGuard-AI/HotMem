@@ -32,7 +32,12 @@ from hotmem.corrections import (
 )
 from hotmem.db import MemoryDB
 from hotmem.derivation import DERIVATION_KEY, MAX_SOURCES, matches_derivation, validate_derivation
-from hotmem.embed import DEFAULT_EMBEDDER, Embedder, pack_embedding
+from hotmem.embed import (
+    Embedder,
+    is_default_embedder_selection,
+    pack_embedding,
+    resolve_embedder_from_config,
+)
 from hotmem.events import (
     EventType,
     _build_memory_created_payload,
@@ -72,6 +77,7 @@ from hotmem.policy import (
 )
 from hotmem.profiles import HydrationProfile, hydrate_with_profile
 from hotmem.provenance import ProvenanceError
+from hotmem.reembed import check_default_embedding_space, read_embedding_spaces
 from hotmem.rerank import Reranker
 from hotmem.search import search_memories
 from hotmem.snapshot import hydrate as snapshot_hydrate
@@ -190,7 +196,15 @@ class HotMemRuntime:
         )
         self.vector_backend = vector_backend
         self._vector_index_injected = vector_index
-        self.embedder: Embedder = embedder if embedder is not None else DEFAULT_EMBEDDER
+        # Without an injected embedder the runtime resolves the configured one
+        # (HOTMEM_EMBEDDER, else the potion-base-8M default, #158). Resolution
+        # fails here, before any store is opened, if the model is missing; it
+        # never downloads and never falls back to hash. Only an implicitly
+        # chosen default is checked against the store's vector spaces at open.
+        self._embedder_is_default = embedder is None and is_default_embedder_selection()
+        self.embedder: Embedder = (
+            embedder if embedder is not None else resolve_embedder_from_config(None)
+        )
         self.reranker: Reranker | None = reranker
         self.policy: PolicyConfig = policy if policy is not None else PolicyConfig()
         self.policy_path = policy_path
@@ -229,6 +243,12 @@ class HotMemRuntime:
             return self
         self._store_lock.acquire()
         try:
+            if self._embedder_is_default:
+                # Read-only, before the store is opened or migrated: a refused
+                # store is left exactly as it was (#158).
+                check_default_embedding_space(
+                    read_embedding_spaces(self.db_path), self.embedder, store=self.db_path
+                )
             self.db = MemoryDB(self.db_path)
             self.start_time = time.time()
             self._closed = False
