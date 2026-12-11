@@ -136,6 +136,8 @@ def test_mcp_search_memory_argument_shape_locked(tmp_path):
         "min_score",
         "valid_as_of",
         "known_as_of",
+        "tags",
+        "reserve_tags",
     }
     assert props["query"] == {"type": "string"}
     assert props["top_k"] == {"type": "integer", "minimum": 1, "maximum": 100}
@@ -144,6 +146,11 @@ def test_mcp_search_memory_argument_shape_locked(tmp_path):
     assert props["min_score"] == {"type": "number", "minimum": 0.0, "maximum": 1.0}
     for key in ("valid_as_of", "known_as_of"):
         assert props[key]["type"] == "string"
+    # Additive in #113: optional tag lists, never required.
+    for key in ("tags", "reserve_tags"):
+        assert props[key]["type"] == "array"
+        assert props[key]["items"] == {"type": "string", "minLength": 1}
+        assert props[key]["maxItems"] == 32
     assert tools["search_memories"]["inputSchema"]["required"] == ["query"]
 
 
