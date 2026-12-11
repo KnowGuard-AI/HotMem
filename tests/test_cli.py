@@ -1532,3 +1532,34 @@ def test_task_sync_outbox_offline_to_real_daemon(tmp_path: Path):
             assert json.loads(again.stdout)["flushed"] == 0
     finally:
         _stop_sidecar(proc)
+
+
+def test_handoff_receive_through_a_running_daemon(tmp_path: Path):
+    """`handoff receive --url` hydrates and searches through one daemon client (#113)."""
+    fixture = Path(__file__).parent / "fixtures" / "codex_export"
+    pkg = tmp_path / "pkg"
+    prepared = CliRunner().invoke(
+        main,
+        [
+            "handoff",
+            "prepare",
+            "--source",
+            str(fixture),
+            "--out",
+            str(pkg),
+            "--consent",
+            "I consent to capturing this session for the handoff showcase.",
+        ],
+    )
+    assert prepared.exit_code == 0, prepared.output
+    with _sidecar(tmp_path / "receive mount") as (client, _):
+        url = str(client._client.base_url).rstrip("/")
+        args = ["handoff", "receive", str(pkg), "--url", url, "--json"]
+        first = CliRunner().invoke(main, [*args, "--query", "resume brief handoff showcase"])
+        assert first.exit_code == 0, first.output
+        report = json.loads(first.output)
+        assert report["hydrate"]["loaded"] == 3
+        identifiers = [row["identifier"] for row in report["searches"][0]["memories"]]
+        assert "handoff/hotmem-showcase-planning/resume-brief" in identifiers
+        again = json.loads(CliRunner().invoke(main, args).output)
+        assert again["hydrate"]["already_applied"] is True

@@ -96,6 +96,21 @@ hotmem handoff hydrate  ./handoff --db ./claude.sqlite
 Repeat hydration of the same package is a true no-op: zero writes, zero
 new events, `already_applied: true`.
 
+`hydrate` always verifies first and writes nothing on failure, so a
+separate `verify` is only needed to check a package without a target. To
+receive a package and check what it brought in one process, use `receive`:
+
+```
+hotmem handoff receive ./handoff --db ./claude.sqlite \
+                       --query "resume brief" --json
+hotmem handoff receive ./handoff --url http://127.0.0.1:8711 --query "resume brief"
+```
+
+`receive` verifies (fail-closed), hydrates and runs each `--query` against
+the target with the same store and embedder, then reports one result. It
+avoids paying process start-up, store opening and embedder loading once per
+step. Repeat receives are no-ops like repeat hydrations.
+
 ## 6. Agent surfaces
 
 - **MCP** — `handoff_prepare`, `handoff_inspect`, `handoff_verify`,

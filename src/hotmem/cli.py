@@ -3051,6 +3051,147 @@ def handoff_hydrate(
     )
 
 
+@handoff.command("receive")
+@click.argument("package", type=click.Path(exists=True))
+@click.option("--db", "db_path", default=None, type=click.Path(), help="Target database path.")
+@click.option("--url", default=None, help="Running daemon URL (e.g. http://127.0.0.1:8711).")
+@click.option(
+    "--query",
+    "queries",
+    multiple=True,
+    help="Search the target after hydrating (repeatable), in the same process.",
+)
+@click.option("--top-k", "top_k", default=5, type=click.IntRange(1, 100), help="Results per query.")
+@click.option("--json", "as_json", is_flag=True, help="Emit one JSON report.")
+@_daemon_client_options
+@_embedder_options
+def handoff_receive(
+    package: str,
+    db_path: str | None,
+    url: str | None,
+    queries: tuple[str, ...],
+    top_k: int,
+    as_json: bool,
+    daemon_token: str | None,
+    daemon_session_id: str | None,
+    daemon_source: str | None,
+    daemon_namespace: str | None,
+    expected_store_id: str | None,
+    embedder_spec: str | None,
+    embedder_model_path: str | None,
+):
+    """Verify, hydrate and optionally search a handoff package in one process.
+
+    Equivalent to `handoff verify`, `handoff hydrate` and `search`, without
+    paying process start-up, store opening and embedder loading three times.
+    Verification is fail-closed and happens before any write; a repeated
+    receive of the same package is a no-op (already_applied).
+    """
+    if url is not None and db_path is not None:
+        raise click.ClickException("pass either --db or --url, not both")
+    if url is None and db_path is None:
+        raise click.ClickException("handoff receive requires --db PATH or --url URL")
+    if url is not None and (embedder_spec or embedder_model_path):
+        raise click.ClickException(
+            "--embedder applies to --db targets; with --url the daemon's embedder is used"
+        )
+
+    from hotmem.trace import Timer
+
+    searches: list[dict[str, Any]] = []
+    with Timer() as t:
+        if url is not None:
+            try:
+                with _make_daemon_client(
+                    url,
+                    token=daemon_token,
+                    session_id=daemon_session_id,
+                    source=daemon_source,
+                    namespace=daemon_namespace,
+                    expected_store_id=expected_store_id,
+                ) as client:
+                    res = client.handoff_hydrate(package)
+                    for query in queries:
+                        found = client.search(query, top_k=top_k, namespace=daemon_namespace)
+                        rows = found["memories"] if isinstance(found, dict) else found
+                        searches.append({"query": query, "memories": rows})
+            except Exception as err:
+                _raise_cli_http_error(err)
+            hydrate = {
+                "loaded": res["loaded"],
+                "skipped": res["skipped"],
+                "invalid": res.get("invalid", 0),
+                "already_applied": res.get("already_applied", False),
+                "brief": res.get("brief"),
+            }
+            identity = {
+                "handoff_id": res["handoff_id"],
+                "package_id": res["package_id"],
+                "mode": res.get("mode"),
+            }
+        else:
+            assert db_path is not None
+            from hotmem.db import MemoryDB
+            from hotmem.handoff.hydrate import hydrate_handoff as do_hydrate
+            from hotmem.handoff.verify import HandoffError
+            from hotmem.mount import StoreOwnershipError, store_ownership
+            from hotmem.search import search_memories
+
+            embedder = _resolve_embedder_or_fail(
+                embedder_spec, embedder_model_path, db_path=db_path
+            )
+            try:
+                with store_ownership(db_path):
+                    db = MemoryDB(db_path)
+                    try:
+                        result = do_hydrate(db, package, embedder=embedder)
+                        for query in queries:
+                            rows = search_memories(db, query, top_k=top_k, embedder=embedder)
+                            searches.append({"query": query, "memories": rows})
+                    except HandoffError as err:
+                        raise click.ClickException(
+                            f"hydration not applied — verification failed ({err.reason}): {err}"
+                        ) from err
+                    finally:
+                        db.close()
+            except StoreOwnershipError as err:
+                raise click.ClickException(str(err)) from err
+            hydrate = {
+                "loaded": result.loaded,
+                "skipped": result.skipped_dupes,
+                "invalid": result.invalid,
+                "already_applied": result.already_applied,
+                "brief": result.brief_identifier,
+                **result.disposition(),
+            }
+            identity = {
+                "handoff_id": result.handoff_id,
+                "package_id": result.package_id,
+                "mode": result.mode,
+            }
+
+    report = {
+        "verified": True,
+        **identity,
+        "hydrate": hydrate,
+        "searches": searches,
+        "trace_ms": round(t.ms, 2),
+    }
+    if as_json:
+        click.echo(json.dumps(report, indent=2, default=str))
+        return
+    get_renderer().summary(
+        "handoff-receive",
+        handoff_id=identity["handoff_id"],
+        package_id=str(identity["package_id"])[:12],
+        loaded=hydrate["loaded"],
+        skipped=hydrate["skipped"],
+        already_applied=hydrate["already_applied"],
+        searches=len(searches),
+        hits=sum(len(s["memories"]) for s in searches),
+    )
+
+
 # ── model provisioning and re-embedding ──────────────────────────────────────
 
 

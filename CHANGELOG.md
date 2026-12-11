@@ -24,6 +24,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   opt-in on the CLI (`--tag`, `--reserve-tag`), HTTP, MCP and Python clients,
   never change scores, and respect every other filter and caller policy. See
   [tag filters and reserved slots](docs/retrieval-quality.md#tag-filters-and-reserved-slots-113).
+- **`hotmem handoff receive` (#113):** verify, hydrate and optionally search a
+  handoff package in one process, against `--db` or a running daemon
+  (`--url`), with one JSON report. Separate verify, hydrate and search CLI
+  calls each paid process start-up, store opening and embedder loading; the
+  KnowB Lucid Loop spike measured roughly 60–80 ms per step for that.
 
 ### Changed
 

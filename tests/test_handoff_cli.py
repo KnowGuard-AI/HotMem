@@ -198,3 +198,96 @@ def test_type_confused_manifest_hydrate_exits_nonzero_without_writes(tmp_path):
     assert result.exit_code != 0
     assert "invalid_manifest_field" in result.output
     assert not target.exists() or MemoryDB(str(target)).count() == 0
+
+
+# ── handoff receive: verify + hydrate + search in one process (#113) ─────────
+
+BRIEF = "handoff/hotmem-showcase-planning/resume-brief"
+
+
+def _receive(tmp_path, target, *extra):
+    return runner.invoke(
+        main,
+        ["handoff", "receive", str(tmp_path / "pkg"), "--db", str(target), "--json", *extra],
+    )
+
+
+def test_receive_hydrates_and_searches_in_one_call(tmp_path):
+    _prepare(tmp_path)
+    target = tmp_path / "target.sqlite"
+    result = _receive(tmp_path, target, "--query", "resume brief handoff showcase")
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.output)
+    assert report["verified"] is True
+    assert report["mode"] == "resume"
+    assert report["hydrate"]["loaded"] == 3
+    assert report["hydrate"]["already_applied"] is False
+    (search,) = report["searches"]
+    assert BRIEF in [row["identifier"] for row in search["memories"]]
+
+
+def test_receive_matches_separate_hydrate_and_search(tmp_path):
+    _prepare(tmp_path)
+    separate = tmp_path / "separate.sqlite"
+    combined = tmp_path / "combined.sqlite"
+    query = "resume brief handoff showcase"
+    assert (
+        runner.invoke(
+            main, ["handoff", "hydrate", str(tmp_path / "pkg"), "--db", str(separate)]
+        ).exit_code
+        == 0
+    )
+    db = MemoryDB(str(separate))
+    try:
+        expected = search_memories(db, query, top_k=5)
+    finally:
+        db.close()
+    report = json.loads(_receive(tmp_path, combined, "--query", query).output)
+    got = report["searches"][0]["memories"]
+    assert [r["identifier"] for r in got] == [r["identifier"] for r in expected]
+    assert [r["score"] for r in got] == [r["score"] for r in expected]
+
+
+def test_repeat_receive_is_a_noop(tmp_path):
+    _prepare(tmp_path)
+    target = tmp_path / "target.sqlite"
+    assert _receive(tmp_path, target).exit_code == 0
+    second = json.loads(_receive(tmp_path, target).output)
+    assert second["hydrate"]["already_applied"] is True
+    assert second["hydrate"]["loaded"] == 0
+    db = MemoryDB(str(target))
+    try:
+        assert db.count() == 3
+    finally:
+        db.close()
+
+
+def test_receive_rejects_tampered_package_without_writes(tmp_path):
+    _prepare(tmp_path)
+    target = tmp_path / "target.sqlite"
+    (tmp_path / "pkg" / "session.jsonl").write_text("tampered\n")
+    result = _receive(tmp_path, target, "--query", "anything")
+    assert result.exit_code != 0
+    assert "verification failed" in result.output
+    assert not target.exists() or MemoryDB(str(target)).count() == 0
+
+
+def test_receive_requires_exactly_one_target(tmp_path):
+    _prepare(tmp_path)
+    none = runner.invoke(main, ["handoff", "receive", str(tmp_path / "pkg")])
+    assert none.exit_code != 0 and "requires --db PATH or --url URL" in none.output
+    both = runner.invoke(
+        main,
+        ["handoff", "receive", str(tmp_path / "pkg"), "--db", "x.sqlite", "--url", "http://x"],
+    )
+    assert both.exit_code != 0 and "not both" in both.output
+
+
+def test_receive_renders_a_summary_without_json(tmp_path):
+    _prepare(tmp_path)
+    result = runner.invoke(
+        main,
+        ["handoff", "receive", str(tmp_path / "pkg"), "--db", str(tmp_path / "t.sqlite")],
+    )
+    assert result.exit_code == 0, result.output
+    assert "handoff-receive" in result.output
