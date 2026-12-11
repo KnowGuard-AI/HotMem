@@ -36,9 +36,10 @@ local search against the new database:
 hotmem search "a fact you remember" --db ./hotmem.sqlite --json
 ```
 
-If your HotMem runtime uses the local semantic embedder, pass the same
-`--embedder local-semantic` option to `hotmem import`; otherwise the import
-uses the dependency-free hash embedder.
+`hotmem import` embeds rows under HotMem's default `potion-base-8M` embedder
+(provision it once with `hotmem model fetch`). If you serve the target store
+with the legacy hash embedder, pass the same `--embedder hash` option to
+`hotmem import`.
 
 ## Scope
 

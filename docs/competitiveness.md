@@ -72,7 +72,7 @@ semantic profile:
 | Embedder | `local-semantic`, backed by `minishlab/potion-base-8M` |
 | Model revision | Hub revision `bf8b056651a2c21b8d2565580b8569da283cab23`; model revision `v1` |
 | Model artifact | 256 dimensions; `m2v-static-v1`; safetensors SHA-256 `f65d0f325faadc1e121c319e2faa41170d3fa07d8c89abd48ca5358d9a223de2` |
-| Embedding library | `hotmem[semantic]` pins `model2vec==0.10.0`; keep `uv.lock` aligned |
+| Embedding library | `model2vec==0.10.0`, a standard HotMem requirement; keep `uv.lock` aligned |
 | Selection | Explicitly select `--embedder local-semantic` and the provisioned model path |
 
 Provision the model before timing with `hotmem model fetch`, then verify the
@@ -92,12 +92,15 @@ This is the required comparison profile, not a claim that both external suite
 runners are integrated into this repository. Their execution artifacts remain
 with the repositories that own the respective harnesses.
 
-`model2vec` remains an optional install extra for the package, but its version
-is exact whenever the semantic extra is installed. This changes the **benchmark
-profile default only**. `HotMemRuntime()` keeps
-`hotmem-hash-v1` as its zero-configuration offline default and never downloads a
-model at import or startup. A hash run can be reported as a separately labeled
+Since v0.2.8 (#158) the same pinned model is also HotMem's runtime default,
+and `model2vec==0.10.0` is a standard install requirement. Benchmark runs
+still select the profile explicitly, so a run never depends on an operator's
+`HOTMEM_EMBEDDER` setting. `HotMemRuntime()` never downloads a model at
+import or startup, and it fails rather than falling back to hash when the
+model is missing. A hash run can be reported as a separately labeled
 diagnostic, but it does not replace either required semantic benchmark run.
+Neither external suite was run as part of #158, and its changes are not
+evidence for either.
 
 ## What the comparison supports
 

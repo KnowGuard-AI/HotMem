@@ -71,7 +71,18 @@ in the current release.
 pip install hotmem
 # or
 uv pip install hotmem
+
+# Provision the default embedder's pinned model once (~30 MB, checksum-verified)
+hotmem model fetch
 ```
+
+The default embedder is `potion-base-8M` through `model2vec`, a standard
+dependency. `hotmem model fetch` is the only command that downloads the model;
+HotMem never downloads it at startup and never falls back to another embedder.
+The deterministic hash embedder remains an explicit legacy choice
+(`--embedder hash` or `HOTMEM_EMBEDDER=hash`). Stores created with the hash
+embedder are left unchanged; see
+[existing hash-backed stores](docs/retrieval-quality.md#existing-hash-backed-stores-and-re-embedding).
 
 For native Windows and MCP setup, see the
 [PowerShell walkthrough and qualification boundary](docs/quickstart.md#windows-qualification).
@@ -232,7 +243,7 @@ storage, ranking, portability, the HTTP server, and client integrations:
 | Module | Purpose |
 |--------|---------|
 | `trace.py` | Structured JSON logging |
-| `embed.py` | Hash-based embedder (dim=64) |
+| `embed.py` | Embedder protocol and selection: potion-base-8M default, explicit hash (dim=64) |
 | `db.py` | SQLite storage + cosine similarity UDF |
 | `search.py` | Hybrid ranking (cosine + keyword + importance) |
 | `swap.py` | JSONL hydrate/snapshot |

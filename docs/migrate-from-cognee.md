@@ -53,8 +53,9 @@ hotmem search "a fact from the Cognee dataset" --db ./hotmem.sqlite --json
 HotMem maps typed documents, episodes, entities, facts, memories, memory
 blocks, and text-bearing raw graph nodes into textual memories. It preserves
 source IDs, scope, tags, and supported provenance in metadata. It does not
-rebuild Cognee's graph links as a graph. Source embeddings are not reused; to
-use the local semantic embedder, pass `--embedder local-semantic` during
-import after provisioning the model.
+rebuild Cognee's graph links as a graph. Source embeddings are not reused:
+imported rows are embedded under HotMem's default `potion-base-8M` embedder
+(provision it once with `hotmem model fetch`). To import into a store that
+you serve with the legacy hash embedder, pass `--embedder hash`.
 
 The import reads local files and does not call an LLM or hosted provider.

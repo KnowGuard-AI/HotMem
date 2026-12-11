@@ -21,6 +21,7 @@ The common setup for most examples (sidecar-based ones):
 
 ```sh
 pip install -e ".[dev,mcp]"          # HotMem itself + dev/test deps
+hotmem model fetch                   # once: the default embedder's pinned model
 hotmem serve --db ./hotmem.sqlite     # http://127.0.0.1:8711
 ```
 

@@ -72,13 +72,14 @@ slots; it does not change default behavior.
 
 ## Semantic run (#78)
 
-The optional local semantic adapter (model2vec static embeddings, the
-`[semantic]` extra) is evaluated over the same fixtures into its own
-committed report. Provision the model artifact ONCE (an explicit local
+The local semantic adapter (model2vec static embeddings; a standard
+dependency and HotMem's runtime default since #158) is evaluated over the
+same fixtures into its own committed report. The evaluator itself keeps
+`--embedder hash` as its default so the hash reports stay comparable. Provision the model artifact ONCE (an explicit local
 download, never at test/startup/hydration time):
 
 ```sh
-uv pip install -e ".[semantic]"
+uv pip install -e .
 hotmem model fetch
 uv run python scripts/retrieval_eval.py \
   --embedder local-semantic \
