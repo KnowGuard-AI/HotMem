@@ -1142,6 +1142,11 @@ def serve(
     policy: PolicyConfig | None = None
 
     if mount:
+        # Inspect a pre-existing store before bootstrap can write a manifest.
+        db_path = str(_Path(mount).resolve() / "hotmem.sqlite")
+        _guard_default_embedding_space(
+            embedder, embedder_spec, db_path, model_path=embedder_model_path
+        )
         config = bootstrap_mount(mount)
         db_path = str(config.db_path)
         swap_path = str(config.swap_path)
@@ -1149,7 +1154,10 @@ def serve(
             policy_path = str(config.mount_path / "policy.json")
 
     assert db_path is not None
-    _guard_default_embedding_space(embedder, embedder_spec, db_path, model_path=embedder_model_path)
+    if not mount:
+        _guard_default_embedding_space(
+            embedder, embedder_spec, db_path, model_path=embedder_model_path
+        )
     try:
         ensure_store_available(db_path)
     except StoreOwnershipError as err:
@@ -1397,6 +1405,11 @@ def mcp(
             db_path = str(db_file)
             swap_path = str(mount_path / "swap.jsonl")
         else:
+            # Refuse a legacy store before bootstrap can write a manifest.
+            db_path = str(_Path(mount).resolve() / "hotmem.sqlite")
+            _guard_default_embedding_space(
+                embedder, embedder_spec, db_path, model_path=embedder_model_path
+            )
             config = bootstrap_mount(mount)
             db_path = str(config.db_path)
             swap_path = str(config.swap_path)
@@ -1408,7 +1421,10 @@ def mcp(
             raise click.ClickException(
                 f"read-only MCP requires an existing database file: {db_path}"
             )
-    _guard_default_embedding_space(embedder, embedder_spec, db_path, model_path=embedder_model_path)
+    if not (mount and not read_only):
+        _guard_default_embedding_space(
+            embedder, embedder_spec, db_path, model_path=embedder_model_path
+        )
 
     _trace.info(
         "mcp",

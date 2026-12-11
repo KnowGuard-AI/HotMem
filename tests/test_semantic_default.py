@@ -326,6 +326,24 @@ def test_cli_default_refuses_foreign_store(default_env, tmp_path: Path, command:
     assert (_digest(store), _canonical_rows(store)) == before
 
 
+@pytest.mark.parametrize("command", ["serve", "mcp"])
+def test_mount_refusal_does_not_bootstrap_a_legacy_store(default_env, tmp_path: Path, command: str):
+    if command == "mcp":
+        pytest.importorskip("mcp", reason="requires the optional [mcp] extra")
+    default_env.provision()
+    mount = tmp_path / "bare-mount"
+    mount.mkdir()
+    store = _store(mount / "hotmem.sqlite", HashEmbedder())
+    before = _digest(store)
+
+    result = CliRunner().invoke(main, [command, "--mount", str(mount)])
+
+    assert result.exit_code != 0
+    assert "hotmem reembed --db" in result.output
+    assert _digest(store) == before
+    assert not (mount / "manifest.json").exists()
+
+
 def test_cli_explicit_selection_proceeds_with_a_visible_warning(default_env, tmp_path: Path):
     default_env.provision()
     default = resolve_embedder_from_config(None)
