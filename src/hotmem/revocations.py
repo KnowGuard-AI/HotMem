@@ -21,10 +21,12 @@ Failure semantics:
     durable success for it.
 
 Platform durability:
-    POSIX publishes with os.replace followed by a directory fsync. Windows has
-    no directory fsync, so it publishes with MoveFileExW(REPLACE_EXISTING |
-    WRITE_THROUGH) and raises the Win32 error on failure; there is no
-    fallback to os.replace.
+    POSIX: fsync the temp file, os.replace it over the store, then fsync the
+    directory. Windows: fsync the temp file, then request
+    MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH); a failure raises the Win32
+    error and there is no fallback to os.replace. Same-volume rename crash
+    durability of the Windows path has not been independently tested and is
+    not claimed equivalent to POSIX.
 
 Deps: stdlib, hotmem.fsutil.
 """
@@ -68,7 +70,7 @@ def _move_file_write_through(src: str, dst: Path) -> None:
 
 
 def _replace_file(src: str, dst: Path) -> None:
-    """Atomically replace ``dst`` with ``src`` (write-through on Windows)."""
+    """Replace ``dst`` with ``src`` (os.replace; MoveFileExW write-through on Windows)."""
     if _WINDOWS:
         _move_file_write_through(src, dst)
     else:
@@ -123,7 +125,8 @@ class RevocationStore:
         """Durably record ``caller_id``; return False if it was already stored.
 
         An already-stored ID is re-synced before returning (POSIX: file and
-        directory fsync; Windows: a fresh write-through publish), so a retry
+        directory fsync; Windows: a fresh fsync + write-through move request,
+        see module docstring for its untested crash durability), so a retry
         after a failed earlier publish re-establishes durability instead of
         trusting that attempt.
         Raises RevocationStoreError or OSError when durability is not
@@ -139,10 +142,12 @@ class RevocationStore:
 
     def _sync_existing(self, caller_ids: Iterable[str]) -> None:
         if _WINDOWS:
-            # No directory fsync on Windows; re-publish via write-through move.
+            # No directory fsync on Windows; re-publish via a write-through
+            # move request (crash durability not independently verified).
             self._write(caller_ids)
             return
-        # Write access: some platforms reject fsync on a read-only descriptor.
+        # O_RDWR is a portability choice: fsync on a read-only descriptor is
+        # not guaranteed to be accepted everywhere.
         fd = os.open(self.path, os.O_RDWR)
         try:
             os.fsync(fd)
@@ -168,7 +173,7 @@ class RevocationStore:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(tmp)
             raise
-        fsync_dir(self.path.parent)  # no-op on Windows; the move was write-through
+        fsync_dir(self.path.parent)  # no-op on Windows; it relies on WRITE_THROUGH
 
 
 def apply_persisted_revocations(
