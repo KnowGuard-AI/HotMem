@@ -183,6 +183,7 @@ class HotMemRuntime:
         store_id: str | None = None,
         write_timeout_s: float = 10.0,
         policy_path: str | None = None,
+        remote_exposure: bool = False,
     ) -> None:
         if vector_backend not in VALID_BACKENDS:
             raise ValueError(
@@ -208,6 +209,8 @@ class HotMemRuntime:
         self.reranker: Reranker | None = reranker
         self.policy: PolicyConfig = policy if policy is not None else PolicyConfig()
         self.policy_path = policy_path
+        # Explicit `serve --remote` opt-in (#162); startup validation is in the CLI.
+        self.remote_exposure = remote_exposure
         if store_id and self.policy.store_id and store_id != self.policy.store_id:
             raise StoreIdentityError(
                 f"--store-id {store_id!r} contradicts the policy store_id "
@@ -557,6 +560,15 @@ class HotMemRuntime:
                 f"policy file store_id {reloaded.store_id!r} does not match "
                 f"active store {self.store_id!r}",
             )
+        if self.remote_exposure:
+            problem = reloaded.remote_exposure_problem()
+            if problem is not None:
+                # Keep the current policy; remote mode must never drop auth.
+                raise PolicyError(
+                    409,
+                    "remote_auth_required",
+                    f"reload rejected in remote mode: {problem}; previous policy kept",
+                )
         reloaded.store_id = reloaded.store_id or self.store_id
         reloaded.revision = self.policy.revision + 1
         self.policy = reloaded

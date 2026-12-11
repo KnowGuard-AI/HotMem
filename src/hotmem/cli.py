@@ -1085,6 +1085,14 @@ def _task_sync_process(
     help="Path to daemon policy JSON file (#109/#110).",
 )
 @click.option(
+    "--remote",
+    is_flag=True,
+    default=False,
+    envvar="HOTMEM_REMOTE",
+    help="Opt in to remote exposure: refuse to start (and reject reloads) unless "
+    "the policy sets require_auth: true with an active credential (#162).",
+)
+@click.option(
     "--store-id",
     "store_id",
     default=None,
@@ -1107,6 +1115,7 @@ def serve(
     db_path: str | None,
     host: str,
     policy_path: str | None,
+    remote: bool,
     store_id: str | None,
     vector_backend: str,
     embedder_spec: str | None,
@@ -1141,6 +1150,20 @@ def serve(
     swap_path = None
     policy: PolicyConfig | None = None
 
+    if mount and policy_path is None and (_Path(mount).resolve() / "policy.json").exists():
+        policy_path = str(_Path(mount).resolve() / "policy.json")
+    if policy_path is not None:
+        policy = PolicyConfig.load(policy_path)
+    # Fail closed before any store or mount side effect (#162).
+    if remote:
+        problem = (
+            "no policy file loaded (pass --policy or place policy.json in the mount)"
+            if policy is None
+            else policy.remote_exposure_problem()
+        )
+        if problem is not None:
+            raise click.ClickException(f"--remote requires an auth-enforcing policy: {problem}")
+
     if mount:
         # Inspect a pre-existing store before bootstrap can write a manifest.
         db_path = str(_Path(mount).resolve() / "hotmem.sqlite")
@@ -1150,8 +1173,6 @@ def serve(
         config = bootstrap_mount(mount)
         db_path = str(config.db_path)
         swap_path = str(config.swap_path)
-        if policy_path is None and (config.mount_path / "policy.json").exists():
-            policy_path = str(config.mount_path / "policy.json")
 
     assert db_path is not None
     if not mount:
@@ -1162,9 +1183,6 @@ def serve(
         ensure_store_available(db_path)
     except StoreOwnershipError as err:
         raise click.ClickException(str(err)) from err
-
-    if policy_path is not None:
-        policy = PolicyConfig.load(policy_path)
 
     try:
         app = create_app(
@@ -1177,6 +1195,7 @@ def serve(
             policy=policy,
             store_id=store_id,
             policy_path=policy_path,
+            remote_exposure=remote,
         )
     except (StoreOwnershipError, StoreIdentityError) as err:
         raise click.ClickException(str(err)) from err
@@ -1184,7 +1203,12 @@ def serve(
     _trace.info(
         "serve",
         f"starting server on {host}:{port}",
-        detail={"db": db_path, "mount": mount, "store_id": app.state.runtime.store_id},
+        detail={
+            "db": db_path,
+            "mount": mount,
+            "store_id": app.state.runtime.store_id,
+            "remote": remote,
+        },
     )
     try:
         uvicorn.run(app, host=host, port=port, log_level="warning")

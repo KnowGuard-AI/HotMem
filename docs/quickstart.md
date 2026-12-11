@@ -130,7 +130,8 @@ only, so only host clients connecting through loopback can reach the published
 port. A bare `-p 8711:8711` publishes on every host interface. Unless a daemon
 policy requires credentials, that exposes an unauthenticated memory API to any
 network that can reach the host. This quickstart is local-only; remote access
-requires a daemon policy that enforces authentication.
+requires `HOTMEM_REMOTE=1` and a daemon policy that enforces authentication. See
+[Production Hardening](production-hardening.md#intentional-remote-exposure).
 
 Loopback publication limits host-side exposure only. The container listener
 is still unauthenticated on `0.0.0.0:8711`, so any local process on the host

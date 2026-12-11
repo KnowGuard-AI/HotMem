@@ -1026,6 +1026,19 @@ class PolicyConfig:
         _validate_secret_action(self.default_secret_action)
         _validate_classification_action(self.default_private_classification_action)
 
+    def remote_exposure_problem(self) -> str | None:
+        """Return why this policy cannot guard remote exposure, or None (#162).
+
+        Remote mode needs the explicit ``require_auth: true`` field and at
+        least one usable credential: not revoked and carrying a token digest.
+        The message never includes credential values.
+        """
+        if not self.require_auth:
+            return "policy does not set require_auth: true"
+        if not any(c.token_hash and not c.revoked for c in self.credentials):
+            return "policy has no active (non-revoked) credential with a token"
+        return None
+
     def revoke_caller(self, caller_id: str) -> int:
         """Revoke all credentials and share approvals for ``caller_id``."""
         count = 0

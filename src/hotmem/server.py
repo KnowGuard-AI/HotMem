@@ -300,6 +300,7 @@ def create_app(
     store_id: str | None = None,
     runtime: HotMemRuntime | None = None,
     policy_path: str | None = None,
+    remote_exposure: bool = False,
 ) -> FastAPI:
     """Create and configure the FastAPI application with an instance-owned HotMemRuntime."""
     if runtime is not None and str(runtime.db_path) != str(db_path):
@@ -321,6 +322,7 @@ def create_app(
             policy=policy,
             store_id=store_id,
             policy_path=policy_path,
+            remote_exposure=remote_exposure,
         )
     )
 

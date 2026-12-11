@@ -80,20 +80,89 @@ backup rather than opening the migrated store with an older release.
 
 ## Daemon credential boundary
 
-`hotmem serve` binds to `127.0.0.1` by default. When using a policy file for
-shared or remote clients, set `require_auth: true`, issue high-entropy bearer
-tokens, and grant only the namespaces and operations each client needs.
+### Local (default)
+
+`hotmem serve` binds to `127.0.0.1` and needs no policy. The Docker quickstart
+publishes the port on host loopback only (`-p 127.0.0.1:8711:8711`). Without a
+policy the API is unauthenticated: anyone who can connect can read and write
+memories, so keep local mode on loopback.
+
+### Intentional remote exposure
+
+Remote exposure is supported only with the explicit `--remote` flag (or
+`HOTMEM_REMOTE=1`). In remote mode, `hotmem serve` exits non-zero before
+binding unless a policy is loaded, it sets `require_auth: true`, and it has at
+least one credential that is not revoked. A policy file alone is not enough.
+While remote mode is on, `/v1/policy/reload` rejects a policy that fails the
+same check (`409 remote_auth_required`) and keeps the current policy.
+
+1. Create a high-entropy token (at least 32 random bytes) and keep it in your
+   secret manager. Write a policy that stores only its SHA-256 digest:
+
+   ```bash
+   mkdir -p data/hotmem
+   export HOTMEM_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+   python - <<'PY'
+   import os
+   from hotmem.policy import CallerCredential, PolicyConfig
+
+   PolicyConfig(
+       require_auth=True,
+       credentials=[
+           CallerCredential.from_token(
+               token=os.environ["HOTMEM_TOKEN"],
+               caller_id="remote-agent",
+               operations=("read", "write"),
+           )
+       ],
+   ).save("data/hotmem/policy.json")
+   PY
+   ```
+
+   Grant each client only the namespaces and operations it needs, and make the
+   policy file readable only by the account that runs the daemon.
+
+2. Start the daemon with remote mode. `policy.json` in the mount is loaded
+   automatically; pass `--policy PATH` to use another file.
+
+   ```bash
+   hotmem serve --mount ./data/hotmem --host 0.0.0.0 --remote
+   ```
+
+   For Docker, choose the host address to publish on and set the opt-in:
+
+   ```bash
+   docker run -p <host-ip>:8711:8711 -e HOTMEM_REMOTE=1 -v ./data/hotmem:/data knowguard/hotmem
+   ```
+
+3. Clients send the token as `Authorization: Bearer <token>` (or
+   `X-HotMem-Token`). Requests without a token get `401 missing_credential`;
+   unknown tokens get `401 invalid_credential`.
+
+   ```bash
+   curl -H "Authorization: Bearer $HOTMEM_TOKEN" http://<host-ip>:8711/v1/health
+   ```
+
+The daemon cannot see Docker's host-side port mapping. Inside a container it
+always listens on `0.0.0.0`, so it cannot tell `-p 127.0.0.1:8711:8711` from a
+bare `-p 8711:8711`, and it does not treat its own listen address as remote
+mode. The `-p` publication is the exposure boundary; set `HOTMEM_REMOTE=1`
+whenever you publish beyond host loopback so startup checks the policy.
+
+The daemon API is plain HTTP and bearer tokens travel in request headers. For
+any network you do not fully trust, put the daemon behind a transport that
+provides TLS and network access controls (a reverse proxy, VPN or private
+network), and restrict which hosts can reach the published port.
+
 `CallerCredential.from_token` stores a SHA-256 token digest, and token checks
 use constant-time comparison. Policy serialization writes the digest, not the
 input token. Older policy files that still contain a `token` field are read
 for compatibility and hashed in memory; replace those files with a newly saved
-policy and protect them with restrictive filesystem permissions.
-
-The daemon API uses HTTP. If binding beyond loopback, place it behind a
-transport that provides TLS and network access controls. HotMem application
-traces do not include authorization header values. The database, policy file,
-snapshots, and backups remain readable by operating-system users who can access
-their files.
+policy and protect them with restrictive filesystem permissions. Startup and
+reload errors name the failed check, never a credential value. HotMem
+application traces do not include authorization header values. The database,
+policy file, snapshots, and backups remain readable by operating-system users
+who can access their files.
 
 ## MCP read-only mode
 
