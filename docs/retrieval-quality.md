@@ -138,7 +138,7 @@ ranking changes fail CI. Highlights:
 
 **Deterministic recommendation:** semantic Recall@5 trails exact-lexical
 by 66.7 percentage points (threshold 15pp) — the evidence pointed at #78
-(portable embedding boundary and optional semantic embedder). #78 shipped;
+(portable embedding boundary and, at the time, opt-in semantic embedder). #78 shipped;
 the post-#78 evidence follows.
 
 ## Post-#78 evidence: the semantic runtime

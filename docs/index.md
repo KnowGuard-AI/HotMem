@@ -63,7 +63,7 @@ curl -X POST http://127.0.0.1:8711/v1/search \
 ## Product principles
 
 - **Local-first** — your data stays in a SQLite file. No cloud, no API keys.
-- **Extremely lightweight** — stdlib-only core, no transformers, no GPU.
+- **Lightweight and local** — a pinned static `model2vec` embedder, no hosted model service, no GPU, and no Transformers framework.
 - **Deterministic** — same input produces same output, every time.
 - **Embeddable** — runs as a sidecar (HTTP) or in-process (Python import).
 - **Language agnostic** — any HTTP client works.

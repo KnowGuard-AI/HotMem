@@ -252,7 +252,7 @@ For only the process checks:
 Native results and exact revisions are recorded in PR #121 and in the
 `Windows core` jobs of [CI](https://github.com/KnowGuard-AI/HotMem/actions/workflows/ci.yml).
 Tests include the full core suite and actual installed CLI/HTTP/MCP processes.
-Optional semantic models, Chroma, framework adapters, GUI-host interaction,
-other Windows OS builds, ARM64, network/removable filesystems, and service-manager
-installation need separate qualification. No performance or broad platform
+Semantic retrieval with the default `potion-base-8M` model, Chroma, framework
+adapters, GUI-host interaction, other Windows OS builds, ARM64, network/removable
+filesystems, and service-manager installation need separate qualification. No performance or broad platform
 certification follows from these correctness checks.

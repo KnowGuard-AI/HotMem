@@ -170,8 +170,10 @@ with HotMemClient("http://127.0.0.1:8711") as client:
 
 ## Ecosystem
 
-HotMem core stays zero-dep. Framework adapters live in `adapters/`, each a separate
-pip-installable package wrapping `HotMemClient`:
+The HotMem Python runtime uses FastAPI, Click, HTTPX, Uvicorn and the pinned
+`model2vec` library; the model artifact itself is provisioned explicitly. Framework
+adapters live in `adapters/`, each a separate pip-installable package wrapping
+`HotMemClient`:
 
 | Package | Framework |
 | --- | --- |

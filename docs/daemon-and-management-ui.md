@@ -632,8 +632,10 @@ The write returns a memory identifier and content hash. Search returns ranked
 memory objects, and health reports the selected store. This gives you a real
 starting point for the incident workflow. Use synthetic data on loopback: this
 example does not establish separate client permissions or a managed daemon.
-The default hash embedder requires no model download; semantic model support
-is a separate configuration choice.
+In v0.2.7, the default hash embedder required no model download and semantic
+model support was a separate configuration choice. Since v0.2.8, the default is
+the locally provisioned `potion-base-8M` model; `--embedder hash` remains the
+explicit no-model choice.
 
 Current MCP takes a different route: the stdio server opens `MemoryDB` directly.
 It does not call FastAPI. Several CLI operations also open the database directly,

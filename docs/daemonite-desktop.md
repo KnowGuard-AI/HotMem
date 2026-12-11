@@ -25,7 +25,7 @@ Use Tauri 2 for the Rust tray/window shell and a small bundled static HTML/CSS/T
 
 Retain the existing Python daemon. For a self-contained desktop installation, begin with a private Python runtime and companion executable packaged in a one-folder layout inside the platform installer. PyInstaller is the initial packaging candidate. Define daemon start/connect/recovery independently of popup visibility; bundled-executable support alone does not establish the required daemon lifecycle.
 
-Build and qualify artifacts per supported OS/architecture. Candidate formats are macOS app/DMG, Windows installer and selected Linux packages. Record the first supported desktop target through an installed run rather than assume the full matrix. Account for signing/notarization, Windows WebView2 installation policy and Linux webview/tray dependencies. Keep optional semantic/vector packages out of the base desktop bundle unless its declared capabilities require them.
+Build and qualify artifacts per supported OS/architecture. Candidate formats are macOS app/DMG, Windows installer and selected Linux packages. Record the first supported desktop target through an installed run rather than assume the full matrix. Account for signing/notarization, Windows WebView2 installation policy and Linux webview/tray dependencies. The default semantic runtime requires the standard `model2vec` package; include its model artifact only when the bundled capability uses that default. Keep optional vector extras out unless the declared capabilities require them.
 
 Core/runtime/daemon/CLI/desktop share the HotMem product release version under the existing policy. Toolchain and dependency versions remain independently pinned. No package bump or publication follows from this memo.
 

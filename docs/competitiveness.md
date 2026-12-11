@@ -36,8 +36,8 @@ uv run python scripts/retrieval_eval.py \
   --compare-to bench/retrieval/wp3-semantic.json
 ```
 
-For the semantic command, install the optional semantic dependency first as
-described in the [retrieval benchmark guide](https://github.com/KnowGuard-AI/HotMem/blob/735d78c/bench/retrieval/README.md).
+`model2vec` is a standard HotMem dependency; `hotmem model fetch` provisions
+the model artifact as described in the [retrieval benchmark guide](https://github.com/KnowGuard-AI/HotMem/blob/735d78c/bench/retrieval/README.md).
 Each committed run is one-machine diagnostic evidence, not a service-level
 guarantee. MRR@5 and Recall@5 are scored over 322 queries with relevant results;
 false-positive rate is calculated over all 368 queries, including no-answer
