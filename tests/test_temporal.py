@@ -271,8 +271,6 @@ def test_search_filters_before_approximate_candidates_and_top_k(tmp_db):
 
 
 def test_temporal_http_and_python_clients(app_client):
-    import httpx
-
     from hotmem.client import HotMemClient
 
     client = HotMemClient()
@@ -300,10 +298,16 @@ def test_temporal_http_and_python_clients(app_client):
         valid_from=first["valid_from"],
         valid_until=first["valid_until"],
     )["deduplicated"]
-    with pytest.raises(httpx.HTTPStatusError) as err:
+    try:
         client.add("contract", second["fact_text"], recorded_at=first["recorded_at"])
-    assert err.value.response.status_code == 409
-    assert err.value.response.json()["error"] == "temporal_conflict"
+    except Exception as err:
+        # Starlette 1.0's wheel-install TestClient uses httpx2, so assert the
+        # HTTP error response contract rather than a package-specific class.
+        assert type(err).__name__ == "HTTPStatusError"
+        assert err.response.status_code == 409
+        assert err.response.json()["error"] == "temporal_conflict"
+    else:
+        pytest.fail("overlapping temporal claims should return HTTP 409")
     assert (
         app_client.get(
             "/v1/memories", params={"identifier": "contract", "valid_as_of": "bad"}
