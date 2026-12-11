@@ -314,27 +314,55 @@ def test_windows_move_failure_raises_win32_error_without_fallback(
     assert not [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
 
 
+class _TrackingLock:
+    """Wrap a lock and signal when named threads try to take and take it."""
+
+    def __init__(self, inner, *names: str) -> None:
+        self._inner = inner
+        self.attempted = {n: threading.Event() for n in names}
+        self.acquired = {n: threading.Event() for n in names}
+        self.order: list[str] = []
+        self.holder: str | None = None
+
+    def __enter__(self):
+        name = threading.current_thread().name
+        if name in self.attempted:
+            self.attempted[name].set()
+        self._inner.acquire()
+        self.holder = name
+        self.order.append(name)
+        if name in self.acquired:
+            self.acquired[name].set()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.holder = None
+        self._inner.release()
+
+
 def test_revoke_during_reload_cannot_be_undone_by_stale_swap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     from hotmem import runtime as runtime_mod
 
     app = _app(tmp_path)
+    store = RevocationStore.for_db(tmp_path / "hotmem.sqlite")
     with TestClient(app) as client:
         rt = app.state.runtime
         ops = rt.resolve_caller(token=_TOKEN_OPS)
+        lock = _TrackingLock(rt._policy_lock, "reload", "revoke")
         snapshot_taken = threading.Event()
-        revoke_done = threading.Event()
-        revoke_finished_inside_reload: list[bool] = []
+        release_reload = threading.Event()
+        held_during_snapshot: list[str | None] = []
         errors: list[BaseException] = []
         real_apply = runtime_mod.apply_persisted_revocations
 
         def apply_then_pause(*args, **kwargs):
-            # Reload has snapshotted revocations; give a revoke the chance to
-            # complete before reload swaps its policy in.
+            # Reload has snapshotted revocations; hold it here until released.
             result = real_apply(*args, **kwargs)
+            held_during_snapshot.append(lock.holder)
             snapshot_taken.set()
-            revoke_finished_inside_reload.append(revoke_done.wait(timeout=0.5))
+            assert release_reload.wait(timeout=5)
             return result
 
         def run(fn, *args, **kwargs):
@@ -343,23 +371,36 @@ def test_revoke_during_reload_cannot_be_undone_by_stale_swap(
             except BaseException as err:  # surfaced below
                 errors.append(err)
 
-        def revoke():
-            run(rt.revoke_policy, ops, caller_id="caller-a")
-            revoke_done.set()
-
-        monkeypatch.setattr(runtime_mod, "apply_persisted_revocations", apply_then_pause)
-        reloader = threading.Thread(target=run, args=(rt.reload_policy, ops))
-        reloader.start()
-        assert snapshot_taken.wait(timeout=5)
-        revoker = threading.Thread(target=revoke)
-        revoker.start()
-        reloader.join(timeout=5)
-        revoker.join(timeout=5)
-        assert not reloader.is_alive() and not revoker.is_alive()
-        assert errors == []
-        # Revoke was held off until reload had swapped and released the lock.
-        assert revoke_finished_inside_reload == [False]
-        monkeypatch.undo()
+        with monkeypatch.context() as m:
+            m.setattr(rt, "_policy_lock", lock)
+            m.setattr(runtime_mod, "apply_persisted_revocations", apply_then_pause)
+            reloader = threading.Thread(target=run, args=(rt.reload_policy, ops), name="reload")
+            revoker = threading.Thread(
+                target=run,
+                args=(rt.revoke_policy, ops),
+                kwargs={"caller_id": "caller-a"},
+                name="revoke",
+            )
+            try:
+                reloader.start()
+                assert snapshot_taken.wait(timeout=5)
+                assert lock.acquired["reload"].is_set()
+                assert held_during_snapshot == ["reload"]
+                revoker.start()
+                assert lock.attempted["revoke"].wait(timeout=5)
+                # Reload holds the lock, so revoke cannot have acquired it,
+                # revoked in memory, or persisted anything yet.
+                assert not lock.acquired["revoke"].is_set()
+                assert revoker.is_alive()
+                assert "caller-a" not in store.load()
+            finally:
+                release_reload.set()
+                reloader.join(timeout=5)
+                revoker.join(timeout=5)
+            assert not reloader.is_alive() and not revoker.is_alive()
+            assert errors == []
+            # Revoke ran only after reload had swapped and released the lock.
+            assert lock.order == ["reload", "revoke"]
 
         assert client.post("/v1/search", headers=_A, json=_SEARCH).status_code == 403
         assert client.post("/v1/search", headers=_B, json=_SEARCH).status_code == 200
@@ -367,7 +408,7 @@ def test_revoke_during_reload_cannot_be_undone_by_stale_swap(
         assert client.post("/v1/search", headers=_A, json=_SEARCH).status_code == 403
         assert client.post("/v1/search", headers=_B, json=_SEARCH).status_code == 200
 
-    assert "caller-a" in RevocationStore.for_db(tmp_path / "hotmem.sqlite").load()
+    assert "caller-a" in store.load()
 
 
 def test_corrupt_store_rejects_reload_and_keeps_current_policy(tmp_path: Path):
