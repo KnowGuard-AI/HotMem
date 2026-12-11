@@ -100,6 +100,15 @@ def _no_download(*_args, **_kwargs):
     pytest.fail("the default embedder must never download a model")
 
 
+def _custom_artifact(path: Path) -> Path:
+    path.mkdir()
+    (path / "hotmem-model.json").write_text(
+        json.dumps({"model": "custom-model", "revision": "r1", "preprocessing": "custom-v1"}),
+        encoding="utf-8",
+    )
+    return path
+
+
 @pytest.fixture
 def default_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """No embedder override, private models dir, stub model2vec, download trap."""
@@ -261,6 +270,42 @@ def test_explicit_embedder_opens_a_store_with_other_spaces(tmp_path: Path):
         assert runtime.db.embedding_model_counts() == {_OtherSpace.descriptor.key: 2}
     finally:
         runtime.close()
+
+
+def test_model_path_environment_is_an_explicit_runtime_selection(
+    default_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    artifact = _custom_artifact(tmp_path / "custom-model")
+    store = _store(tmp_path / "hash.sqlite", HashEmbedder())
+    monkeypatch.setenv("HOTMEM_EMBEDDER_MODEL_PATH", str(artifact))
+
+    runtime = HotMemRuntime(db_path=store).open()
+    try:
+        assert runtime.embedder.descriptor.model == "custom-model"
+        assert runtime.db.embedding_model_counts() == {EMBEDDING_MODEL: 2}
+    finally:
+        runtime.close()
+
+
+def test_model_path_flag_is_an_explicit_cli_selection(default_env, tmp_path: Path):
+    artifact = _custom_artifact(tmp_path / "custom-model")
+    store = _store(tmp_path / "hash.sqlite", HashEmbedder())
+
+    result = CliRunner().invoke(
+        main,
+        [
+            "search",
+            "alpha fact",
+            "--db",
+            str(store),
+            "--embedder-model-path",
+            str(artifact),
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "outside the selected embedder's space" in result.output
+    assert "alpha fact" in result.output
 
 
 @pytest.mark.parametrize("command", ["search", "add"])

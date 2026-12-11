@@ -83,16 +83,18 @@ def _resolve_embedder_or_fail(
         embedder = resolve_embedder_from_config(embedder_spec, model_path=embedder_model_path)
     except ValueError as err:
         raise click.ClickException(str(err)) from err
-    _guard_default_embedding_space(embedder, embedder_spec, db_path)
+    _guard_default_embedding_space(embedder, embedder_spec, db_path, model_path=embedder_model_path)
     return embedder
 
 
-def _guard_default_embedding_space(embedder, embedder_spec: str | None, db_path) -> None:
+def _guard_default_embedding_space(
+    embedder, embedder_spec: str | None, db_path, *, model_path: str | None = None
+) -> None:
     """Refuse an implicit default that would mix a store's vector spaces (#158).
 
     The check reads the store without creating or migrating it. An explicit
-    selection (flag or HOTMEM_EMBEDDER) is the operator's decision and
-    proceeds, but never silently: rows in other spaces are named on stderr
+    embedder or model-path selection (flag or environment setting) is the
+    operator's decision and proceeds, but never silently: rows in other spaces are named on stderr
     because they stay lexical-only until `hotmem reembed` converts them.
     """
     from hotmem.embed import is_default_embedder_selection
@@ -106,7 +108,7 @@ def _guard_default_embedding_space(embedder, embedder_spec: str | None, db_path)
     if not db_path:
         return
     counts = read_embedding_spaces(db_path)
-    if is_default_embedder_selection(embedder_spec):
+    if is_default_embedder_selection(embedder_spec, model_path=model_path):
         try:
             check_default_embedding_space(counts, embedder, store=str(db_path))
         except EmbeddingSpaceMismatchError as err:
@@ -1147,7 +1149,7 @@ def serve(
             policy_path = str(config.mount_path / "policy.json")
 
     assert db_path is not None
-    _guard_default_embedding_space(embedder, embedder_spec, db_path)
+    _guard_default_embedding_space(embedder, embedder_spec, db_path, model_path=embedder_model_path)
     try:
         ensure_store_available(db_path)
     except StoreOwnershipError as err:
@@ -1406,7 +1408,7 @@ def mcp(
             raise click.ClickException(
                 f"read-only MCP requires an existing database file: {db_path}"
             )
-    _guard_default_embedding_space(embedder, embedder_spec, db_path)
+    _guard_default_embedding_space(embedder, embedder_spec, db_path, model_path=embedder_model_path)
 
     _trace.info(
         "mcp",

@@ -19,6 +19,7 @@ Interface:
     DEFAULT_EMBEDDER_SPEC / resolve_embedder_from_config - the runtime default
         and its one configuration path (flag > HOTMEM_EMBEDDER > default)
     is_default_embedder_selection - whether the default was chosen implicitly
+        (no embedder or model-path override)
     HashEmbedder / LEGACY_HASH_EMBEDDER - the exact `hotmem-hash-v1`
         implementation; DEFAULT_EMBEDDER is its compatibility alias for
         low-level primitives called without an embedder (runtimes never use it)
@@ -189,13 +190,21 @@ MISSING_MODEL2VEC_HINT = (
 )
 
 
-def is_default_embedder_selection(spec: str | None = None) -> bool:
-    """True when neither ``spec`` (a flag) nor ``HOTMEM_EMBEDDER`` chose the embedder.
+def is_default_embedder_selection(
+    spec: str | None = None, *, model_path: str | None = None
+) -> bool:
+    """True when no embedder or model-path override was explicitly selected.
 
     Only the implicit default is guarded against existing vectors in another
-    embedding space (#158): an explicit selection is the operator's decision.
+    embedding space (#158). Supplying a custom artifact path is an explicit
+    selection too: callers may proceed with a visible mixed-space warning.
     """
-    return not (spec or "").strip() and not os.environ.get(EMBEDDER_ENV, "").strip()
+    selected_model_path = (model_path or "").strip() or os.environ.get(MODEL_PATH_ENV, "").strip()
+    return (
+        not (spec or "").strip()
+        and not os.environ.get(EMBEDDER_ENV, "").strip()
+        and not selected_model_path
+    )
 
 
 def _missing_model_message() -> str:
