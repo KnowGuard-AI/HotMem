@@ -10,6 +10,19 @@ from hotmem.db import MemoryDB
 from hotmem.storage import LocalFilesystemAdapter
 
 
+@pytest.fixture(autouse=True)
+def _explicit_hash_embedder(monkeypatch: pytest.MonkeyPatch):
+    """Pin the suite to the explicit legacy ``hash`` embedder (#158).
+
+    The default is potion-base-8M, which needs a model fetched by
+    `hotmem model fetch`; the suite never downloads models, and its golden
+    fixtures were recorded under ``hotmem-hash-v1``. This is the documented
+    explicit selection (HOTMEM_EMBEDDER=hash), inherited by CLI subprocesses.
+    Tests of the default itself clear it (see tests/test_semantic_default.py).
+    """
+    monkeypatch.setenv("HOTMEM_EMBEDDER", "hash")
+
+
 @pytest.fixture
 def tmp_db(tmp_path: Path) -> MemoryDB:
     """Provide a fresh SQLite DB for each test."""

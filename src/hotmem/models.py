@@ -184,7 +184,14 @@ def verify_model(path: str | Path) -> ModelStatus:
 
 
 def resolve_provisioned_model_path() -> Path | None:
-    """Return the default artifact directory when one is provisioned, else None."""
+    """Return the default artifact directory when it holds the verified pinned model.
+
+    ``None`` when nothing is provisioned there. Anything else at the default
+    location raises ``ModelError`` instead of being loaded: the default
+    embedder (#158) uses only the exact artifact ``hotmem model fetch``
+    installs, pinned by revision and checksum. A hand-provisioned artifact
+    stays usable when passed explicitly with ``--embedder-model-path``.
+    """
     path = default_model_path()
     status = verify_model(path)
     if not status.provisioned:
@@ -193,6 +200,13 @@ def resolve_provisioned_model_path() -> Path | None:
         raise ModelError(
             f"the provisioned {DEFAULT_MODEL} artifact failed checksum verification: "
             f"{'; '.join(status.problems)}; rerun `hotmem model fetch --force`"
+        )
+    if not status.verified:
+        raise ModelError(
+            f"{path} holds a hand-provisioned artifact (pin {status.pin}), not the pinned "
+            f"{DEFAULT_MODEL} that `hotmem model fetch` installs; the default embedder loads "
+            "only that verified artifact. Pass a hand-provisioned artifact explicitly with "
+            "--embedder-model-path, or replace it with `hotmem model fetch --force`"
         )
     return path
 

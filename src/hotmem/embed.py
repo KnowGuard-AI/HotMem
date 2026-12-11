@@ -1,24 +1,32 @@
-"""HotMem embedding — deterministic hash default plus the portable protocol.
+"""HotMem embedding — the portable protocol, the semantic default, and legacy hash.
 
 Purpose:
-    Convert text into a fixed-dimension float vector. The zero-configuration
-    default is `hotmem-hash-v1`: deterministic character-trigram hashing with
-    no model download. Issue #78 adds the portable boundary on top - an
-    immutable `EmbeddingDescriptor` identifying an embedding space and a
-    minimal `Embedder` protocol - so a compatible semantic embedder can slot
-    in behind an explicit runtime-owned instance without changing the
-    default, stored packages, or offline behavior.
+    Convert text into a fixed-dimension float vector. Since v0.2.8 (#158)
+    runtimes default to ``local-semantic``: the pinned ``potion-base-8M``
+    static model through model2vec, loaded only from the artifact that
+    ``hotmem model fetch`` provisioned and verified. A missing artifact fails
+    with an actionable message - never an implicit download and never a
+    silent fallback. ``hotmem-hash-v1`` (deterministic character-trigram
+    hashing) remains an explicit legacy/diagnostic choice. Issue #78 supplies
+    the portable boundary: an immutable `EmbeddingDescriptor` identifying an
+    embedding space and a minimal `Embedder` protocol, so stored vectors are
+    reused only within one space.
 
 Interface:
     EmbeddingDescriptor - frozen identity of an embedding space; `key` is the
         canonical fingerprint stored in the `embedding_model` record field
     Embedder (Protocol) - `descriptor` + `embed(text) -> list[float]`
-    HashEmbedder / DEFAULT_EMBEDDER - the exact `hotmem-hash-v1` default
+    DEFAULT_EMBEDDER_SPEC / resolve_embedder_from_config - the runtime default
+        and its one configuration path (flag > HOTMEM_EMBEDDER > default)
+    is_default_embedder_selection - whether the default was chosen implicitly
+    HashEmbedder / LEGACY_HASH_EMBEDDER - the exact `hotmem-hash-v1`
+        implementation; DEFAULT_EMBEDDER is its compatibility alias for
+        low-level primitives called without an embedder (runtimes never use it)
     embed_text / pack_embedding / unpack_embedding - unchanged compatibility
         wrappers (existing importers keep working without edits)
-    EMBEDDING_DIM / EMBEDDING_MODEL - legacy constants for the hash default
+    EMBEDDING_DIM / EMBEDDING_MODEL - constants for the hash space
 
-Deps: none (stdlib only)
+Deps: none (stdlib only); the semantic adapter is imported only when selected
 Extension: the local semantic adapter (`hotmem.semantic`, model2vec - a
     standard requirement since #158) must load an explicitly provisioned local
     artifact and implement this protocol. Hosted adapters follow the same seam.
@@ -145,8 +153,9 @@ class Embedder(Protocol):
 
 @dataclass(frozen=True)
 class HashEmbedder:
-    """The exact ``hotmem-hash-v1`` implementation - the zero-config default.
+    """The exact ``hotmem-hash-v1`` implementation - an explicit legacy choice.
 
+    Selected with ``--embedder hash`` / ``HOTMEM_EMBEDDER=hash`` (#158).
     Delegates to ``embed_text`` so the vector output stays bit-identical by
     construction; the #90 golden-vector oracle keeps proving it.
     """
@@ -159,11 +168,18 @@ class HashEmbedder:
         return embed_text(text)
 
 
-DEFAULT_EMBEDDER: Embedder = HashEmbedder()
+LEGACY_HASH_EMBEDDER: Embedder = HashEmbedder()
+# Compatibility alias for low-level record/package/search primitives called
+# without an embedder: they keep exact `hotmem-hash-v1` semantics. Runtimes
+# (CLI, HotMemRuntime, the HTTP app, MCP) never use it; they resolve
+# DEFAULT_EMBEDDER_SPEC through resolve_embedder_from_config (#158).
+DEFAULT_EMBEDDER: Embedder = LEGACY_HASH_EMBEDDER
 
 
 _EMBEDDER_CHOICES = ("hash", "local-semantic")
+DEFAULT_EMBEDDER_SPEC = "local-semantic"
 EMBEDDER_ENV = "HOTMEM_EMBEDDER"
+MODEL_PATH_ENV = "HOTMEM_EMBEDDER_MODEL_PATH"
 
 MISSING_MODEL2VEC_HINT = (
     "the local-semantic embedder requires model2vec==0.10.0, a standard HotMem "
@@ -182,6 +198,20 @@ def is_default_embedder_selection(spec: str | None = None) -> bool:
     return not (spec or "").strip() and not os.environ.get(EMBEDDER_ENV, "").strip()
 
 
+def _missing_model_message() -> str:
+    from hotmem.models import DEFAULT_MODEL, default_model_path
+
+    return (
+        f"embedder 'local-semantic' (the default: {DEFAULT_MODEL} via model2vec) needs "
+        f"its pinned local model, which is not provisioned at {default_model_path()}. "
+        "Run `hotmem model fetch` once (the only command that downloads it, with pinned "
+        f"checksums), or pass --embedder-model-path (or {MODEL_PATH_ENV}) for an "
+        "explicitly provisioned artifact. To use the legacy hash embedder instead, select "
+        f"it explicitly with --embedder hash (or {EMBEDDER_ENV}=hash). HotMem never "
+        "downloads models implicitly and never falls back to hash."
+    )
+
+
 def resolve_embedder_from_config(
     spec: str | None = None,
     *,
@@ -189,22 +219,27 @@ def resolve_embedder_from_config(
 ) -> Embedder:
     """Resolve the runtime embedder from one explicit configuration path.
 
-    ``spec`` selects the embedder: "hash" (the default — the
-    zero-configuration ``hotmem-hash-v1``) or "local-semantic" (the optional
-    ``[semantic]`` extra; loads ``model_path``, the
-    ``HOTMEM_EMBEDDER_MODEL_PATH`` fallback, or the explicitly fetched default
-    artifact). Flags take precedence over the ``HOTMEM_EMBEDDER`` /
-    ``HOTMEM_EMBEDDER_MODEL_PATH`` environment fallbacks; omitted spec means
-    hash, never a download (issue #78).
+    ``spec`` selects the embedder: "local-semantic" (the default since #158:
+    the pinned potion-base-8M model through model2vec) or "hash" (the explicit
+    legacy ``hotmem-hash-v1``). The flag wins over ``HOTMEM_EMBEDDER``; with
+    neither, the default applies. ``local-semantic`` loads ``model_path``,
+    the ``HOTMEM_EMBEDDER_MODEL_PATH`` fallback, or the checksum-verified
+    artifact that ``hotmem model fetch`` installed in the default location.
+
+    A missing or unverified model raises ``ValueError`` with the fix. There is
+    no download and no fallback to hash: switching embedding spaces is always
+    an explicit operator choice.
 
     Resolution is meant to run BEFORE serving so an invalid selection fails
     fast with an actionable message — never at import, hydration, or test
-    time. The optional adapter loads only when selected and never at module
+    time. The semantic adapter loads only when selected and never at module
     import.
     """
-    name = (spec or os.environ.get(EMBEDDER_ENV) or "hash").strip().lower()
-    resolved_path = model_path or os.environ.get("HOTMEM_EMBEDDER_MODEL_PATH")
-    if name in ("", "hash"):
+    name = (
+        (spec or "").strip() or os.environ.get(EMBEDDER_ENV, "").strip() or DEFAULT_EMBEDDER_SPEC
+    ).lower()
+    resolved_path = model_path or os.environ.get(MODEL_PATH_ENV)
+    if name == "hash":
         return HashEmbedder()
     if name == "local-semantic":
         try:
@@ -212,20 +247,16 @@ def resolve_embedder_from_config(
         except ImportError as err:
             raise ValueError(MISSING_MODEL2VEC_HINT) from err
         if not resolved_path:
-            # Fall back to the artifact an operator provisioned explicitly with
-            # `hotmem model fetch`. Resolution only ever reads local disk.
+            # Only the verified artifact from `hotmem model fetch` qualifies;
+            # an unverified one raises ModelError (a ValueError) with the fix.
+            # Resolution only ever reads local disk.
             from hotmem.models import resolve_provisioned_model_path
 
             provisioned = resolve_provisioned_model_path()
             if provisioned is not None:
                 resolved_path = str(provisioned)
         if not resolved_path:
-            raise ValueError(
-                "embedder 'local-semantic' requires a provisioned local model: run "
-                "`hotmem model fetch`, or pass --embedder-model-path (or "
-                "HOTMEM_EMBEDDER_MODEL_PATH) pointing at an explicitly provisioned "
-                "local model artifact; HotMem never downloads models implicitly"
-            )
+            raise ValueError(_missing_model_message())
         return LocalSemanticEmbedder(resolved_path)
     raise ValueError(f"unknown embedder {name!r}; expected one of: {', '.join(_EMBEDDER_CHOICES)}")
 

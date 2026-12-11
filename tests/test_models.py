@@ -160,4 +160,7 @@ def test_manually_pinned_artifact_is_reported_as_unverified(
     assert status.provisioned is True
     assert status.known is False
     assert status.verified is False
-    assert resolve_provisioned_model_path() == path
+    # The default location must hold the verified fetch artifact (#158); a
+    # hand-provisioned one is usable only through --embedder-model-path.
+    with pytest.raises(ModelError, match="hand-provisioned.*--embedder-model-path"):
+        resolve_provisioned_model_path()

@@ -6,13 +6,14 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from hotmem.embed import HashEmbedder  # explicit legacy embedder (#158)
 from hotmem.server import create_app
 
 
 @pytest.fixture
 def hotmem_url(tmp_path: Path) -> str:
     db_path = tmp_path / "langchain_test.sqlite"
-    app = create_app(db_path=db_path)
+    app = create_app(db_path=db_path, embedder=HashEmbedder())
     with TestClient(app) as transport:
         yield transport
 

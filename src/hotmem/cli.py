@@ -37,18 +37,21 @@ def main():
 
 
 def _embedder_options(cmd):
-    """Shared --embedder flags (issue #78): one explicit configuration path.
+    """Shared --embedder flags (issues #78, #158): one explicit configuration path.
 
-    Resolution happens before serving so an invalid selection fails fast;
-    ``--embedder-model-path`` (or HOTMEM_EMBEDDER_MODEL_PATH) provisions the
-    optional local semantic adapter — HotMem never downloads models.
+    Resolution happens before serving so an invalid selection fails fast.
+    The default is local-semantic (potion-base-8M via model2vec), loaded only
+    from the artifact `hotmem model fetch` verified; ``--embedder-model-path``
+    (or HOTMEM_EMBEDDER_MODEL_PATH) points at another explicitly provisioned
+    artifact. HotMem never downloads models and never falls back to hash.
     """
     cmd = click.option(
         "--embedder-model-path",
         "embedder_model_path",
         default=None,
         type=click.Path(),
-        help="Local model artifact directory for --embedder local-semantic.",
+        help="Explicitly provisioned model artifact directory for local-semantic "
+        "(default: the verified `hotmem model fetch` artifact).",
     )(cmd)
     return click.option(
         "--embedder",
@@ -56,9 +59,9 @@ def _embedder_options(cmd):
         default=None,
         type=click.Choice(["hash", "local-semantic"]),
         help=(
-            "Embedding implementation (default: hash, the deterministic "
-            "hotmem-hash-v1). 'local-semantic' requires the [semantic] extra "
-            "and an explicitly provisioned local model."
+            "Embedding implementation (default: HOTMEM_EMBEDDER, else local-semantic — "
+            "potion-base-8M via model2vec, provisioned once with `hotmem model fetch`). "
+            "'hash' explicitly selects the legacy hotmem-hash-v1."
         ),
     )(cmd)
 
@@ -119,25 +122,6 @@ def _guard_default_embedding_space(embedder, embedder_spec: str | None, db_path)
             "`hotmem reembed` converts them.",
             err=True,
         )
-
-
-def _note_hash_default(embedder, embedder_spec: str | None) -> None:
-    """Trace one hint when a long-running server falls back to the hash default.
-
-    Only for the implicit default: an operator who chose ``hash`` explicitly
-    (flag or HOTMEM_EMBEDDER) has decided and is not nagged.
-    """
-    from hotmem.embed import EMBEDDING_MODEL
-
-    if embedder_spec or os.environ.get("HOTMEM_EMBEDDER"):
-        return
-    if embedder.descriptor.key != EMBEDDING_MODEL:
-        return
-    _trace.info(
-        "embedder",
-        "using the hash default (matches character patterns, not meaning); for semantic "
-        "retrieval run `hotmem model fetch` and start with --embedder local-semantic",
-    )
 
 
 def _reranker_options(cmd):
@@ -1150,7 +1134,6 @@ def serve(
         )
 
     embedder = _resolve_embedder_or_fail(embedder_spec, embedder_model_path)
-    _note_hash_default(embedder, embedder_spec)
     reranker = _resolve_reranker_or_fail(reranker_spec, reranker_lambda, reranker_pool)
 
     swap_path = None
@@ -1393,7 +1376,6 @@ def mcp(
     from hotmem.mount import StoreIdentityError, StoreOwnershipError, bootstrap_mount
 
     embedder = _resolve_embedder_or_fail(embedder_spec, embedder_model_path)
-    _note_hash_default(embedder, embedder_spec)
     reranker = _resolve_reranker_or_fail(reranker_spec, reranker_lambda, reranker_pool)
 
     swap_path = None
@@ -2206,8 +2188,6 @@ def playground(
         if db_path
         else None
     )
-    if embedder is not None:
-        _note_hash_default(embedder, embedder_spec)
     reranker = _resolve_reranker_or_fail(reranker_spec, reranker_lambda, reranker_pool)
     extra_kwargs: dict[str, Any] = {}
     if daemon_token is not None:
@@ -3041,8 +3021,9 @@ def model_fetch(name: str | None, dest: str | None, force: bool):
         verified=True,
     )
     click.echo(
-        "next: pass --embedder local-semantic (or set HOTMEM_EMBEDDER=local-semantic); "
-        "convert an existing store with `hotmem reembed --db PATH --embedder local-semantic`",
+        "next: new stores use it by default (for example `hotmem serve --db PATH`); "
+        "convert an existing store with `hotmem reembed --db PATH`, or keep a "
+        "hash-backed store on its current space with --embedder hash",
         err=True,
     )
 
@@ -3103,8 +3084,9 @@ def model_status(db_path: str | None, as_json: bool):
             click.echo(f"store: {n} vector(s) under {key}")
         if set(counts) == {EMBEDDING_MODEL}:
             click.echo(
-                "store uses only the hash default (character patterns, not meaning); "
-                "`hotmem reembed --db PATH --embedder local-semantic` converts it"
+                "store uses only the legacy hash space (character patterns, not meaning); "
+                "`hotmem reembed --db PATH` converts it to the default embedder, or keep "
+                "serving it explicitly with --embedder hash"
             )
         elif len(counts) > 1:
             click.echo(
@@ -3127,9 +3109,12 @@ def reembed(
 ):
     """Rebuild a store's vectors under the selected embedder.
 
-    Needed after switching embedders: vectors from another embedding space
-    score zero cosine. Only the derived vector changes; memory text, ids,
-    provenance, and timestamps are untouched. The pass is resumable and
+    The explicit conversion path between embedding spaces (#158): vectors
+    from another space score zero cosine, and the implicit default refuses a
+    store that holds them. Without --embedder this converts to the default
+    (local-semantic, the pinned potion-base-8M); `--embedder hash` converts
+    back to the legacy space. Only the derived vector changes; memory text,
+    ids, provenance, and timestamps are untouched. The pass is resumable and
     safe to repeat. Requires exclusive ownership, so stop the daemon first.
     """
     from hotmem.db import MemoryDB

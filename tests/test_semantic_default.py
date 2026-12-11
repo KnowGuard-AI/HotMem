@@ -6,6 +6,10 @@ Focused checks, one section per work package:
 - WP2: the implicit default never reinterprets or mixes a store's existing
   vectors; an explicit selection is warned about, and `hotmem reembed` is the
   one explicit conversion path.
+- WP3: potion-base-8M is the default for new runtime use; a missing or
+  unverified model fails clearly with no download and no hash fallback;
+  hash stays an explicit choice; hash-backed stores and snapshots are
+  preserved and convert only explicitly.
 
 The ``default_env`` fixture isolates every check from the developer's real
 environment: no embedder override, a private models directory, a stub
@@ -31,9 +35,12 @@ from click.testing import CliRunner
 from hotmem.cli import main
 from hotmem.db import MemoryDB
 from hotmem.embed import (
+    DEFAULT_EMBEDDER_SPEC,
     EMBEDDING_MODEL,
     EmbeddingDescriptor,
     HashEmbedder,
+    embed_text,
+    pack_embedding,
     resolve_embedder_from_config,
 )
 from hotmem.reembed import (
@@ -327,3 +334,242 @@ def test_default_playground_backend_refuses_foreign_store(default_env, tmp_path:
     with pytest.raises(EmbeddingSpaceMismatchError):
         _DirectBackend(str(store))
     assert _digest(store) == before
+
+
+# ── WP3: the semantic default ───────────────────────────────────────────────
+
+
+def _vectors(path: Path) -> dict[str, tuple[str, int, bytes]]:
+    db = MemoryDB(path, read_only=True)
+    try:
+        return {
+            r["id"]: (r["embedding_model"], r["embedding_dim"], bytes(r["embedding"]))
+            for r in db.all_rows(include_embedding=True)
+        }
+    finally:
+        db.close()
+
+
+def test_default_spec_is_local_semantic():
+    assert DEFAULT_EMBEDDER_SPEC == "local-semantic"
+
+
+def test_default_resolves_the_pinned_potion_descriptor(default_env):
+    artifact = default_env.provision()
+    for spec in (None, "", "  "):
+        embedder = resolve_embedder_from_config(spec)
+        assert embedder.descriptor.key == SEMANTIC_KEY
+        assert embedder.descriptor.dimension == _STUB_DIM
+    assert _StubStaticModel.loads == [str(artifact)] * 3  # local artifact only
+
+
+def test_default_runtime_and_http_app_embed_with_potion(default_env, tmp_path: Path):
+    from fastapi.testclient import TestClient
+
+    from hotmem.server import create_app
+
+    default_env.provision()
+    runtime = HotMemRuntime(db_path=tmp_path / "rt.sqlite").open()
+    try:
+        assert runtime.embedder.descriptor.key == SEMANTIC_KEY
+    finally:
+        runtime.close()
+
+    store = tmp_path / "http.sqlite"
+    with TestClient(create_app(db_path=store)) as client:
+        health = client.get("/v1/health").json()
+        assert health["embedding"] == {"model": SEMANTIC_KEY, "dim": _STUB_DIM}
+        added = client.post(
+            "/v1/add", json={"identifier": "project", "fact": "the launch moved to spring"}
+        )
+        assert added.status_code == 200, added.text
+        hits = client.post("/v1/search", json={"query": "launch moved", "top_k": 1}).json()
+        assert hits["memories"][0]["content"] == "the launch moved to spring"
+    assert {model for model, _, _ in _vectors(store).values()} == {SEMANTIC_KEY}
+
+
+def test_default_cli_writes_new_stores_in_the_semantic_space(default_env, tmp_path: Path):
+    default_env.provision()
+    store = tmp_path / "cli.sqlite"
+    runner = CliRunner()
+    added = runner.invoke(
+        main, ["add", "project", "the launch moved to spring", "--db", str(store)]
+    )
+    assert added.exit_code == 0, added.output
+    found = runner.invoke(main, ["search", "launch moved", "--db", str(store)])
+    assert found.exit_code == 0, found.output
+    assert "the launch moved to spring" in found.output
+    assert [(m, d) for m, d, _ in _vectors(store).values()] == [(SEMANTIC_KEY, _STUB_DIM)]
+
+
+def test_missing_model_fails_clearly_with_no_download_or_hash_fallback(default_env):
+    with pytest.raises(ValueError) as err:
+        resolve_embedder_from_config(None)
+    message = str(err.value)
+    assert "hotmem model fetch" in message
+    assert "--embedder hash" in message
+    assert "never downloads" in message
+    assert "never falls back to hash" in message
+    assert str(default_env.models / "potion-base-8M") in message
+    assert _StubStaticModel.loads == []  # nothing loaded; the download trap never fired
+
+
+def test_missing_model_stops_runtimes_before_any_store_is_touched(default_env, tmp_path: Path):
+    from hotmem.server import create_app
+
+    store = tmp_path / "never.sqlite"
+    with pytest.raises(ValueError, match="hotmem model fetch"):
+        HotMemRuntime(db_path=store)
+    with pytest.raises(ValueError, match="hotmem model fetch"):
+        create_app(db_path=store)
+    assert not store.exists()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["serve", "--db", "{db}"],
+        ["add", "id", "fact", "--db", "{db}"],
+        ["search", "fact", "--db", "{db}"],
+        ["hydrate", "--file", "{db}.jsonl", "--db", "{db}"],
+    ],
+)
+def test_missing_model_cli_fails_before_serving_or_writing(
+    default_env, tmp_path: Path, args: list[str]
+):
+    store = tmp_path / "never.sqlite"
+    result = CliRunner().invoke(main, [a.format(db=store) for a in args])
+    assert result.exit_code != 0
+    assert "hotmem model fetch" in result.output
+    assert "--embedder hash" in result.output
+    assert not store.exists()
+
+
+def test_unverified_default_artifact_is_refused(default_env):
+    from hotmem.models import PIN_NAME
+
+    artifact = default_env.provision()
+    (artifact / "model.safetensors").write_bytes(b"tampered")
+    with pytest.raises(ValueError, match="failed checksum verification"):
+        resolve_embedder_from_config(None)
+
+    for child in artifact.iterdir():
+        child.unlink()
+    (artifact / PIN_NAME).write_text(json.dumps({"model": "mine", "revision": "x"}))
+    with pytest.raises(ValueError, match="hand-provisioned"):
+        resolve_embedder_from_config(None)
+    assert _StubStaticModel.loads == []
+
+
+def test_explicit_hash_needs_no_model_and_keeps_hash_vectors(default_env, tmp_path: Path):
+    """Nothing is provisioned: hash still works when selected explicitly."""
+    store = tmp_path / "hash.sqlite"
+    runner = CliRunner()
+    added = runner.invoke(
+        main, ["add", "vendor", "badge readers fail", "--db", str(store), "--embedder", "hash"]
+    )
+    assert added.exit_code == 0, added.output
+    ((model, dim, blob),) = _vectors(store).values()
+    assert (model, dim) == (EMBEDDING_MODEL, 64)
+    assert blob == pack_embedding(embed_text("badge readers fail"))
+
+    found = runner.invoke(
+        main, ["search", "badge readers", "--db", str(store)], env={"HOTMEM_EMBEDDER": "hash"}
+    )
+    assert found.exit_code == 0, found.output
+    assert "badge readers fail" in found.output
+    assert "warning" not in found.output
+
+
+def test_hash_environment_selects_hash_for_runtimes(
+    default_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("HOTMEM_EMBEDDER", "hash")
+    store = _store(tmp_path / "hash.sqlite", HashEmbedder())
+    runtime = HotMemRuntime(db_path=store).open()
+    try:
+        assert runtime.embedder.descriptor.key == EMBEDDING_MODEL
+    finally:
+        runtime.close()
+
+
+def test_existing_hash_store_is_preserved_under_the_new_default(default_env, tmp_path: Path):
+    default_env.provision()
+    store = _store(tmp_path / "v027.sqlite", HashEmbedder())
+    vectors = _vectors(store)
+    before = _digest(store)
+
+    result = CliRunner().invoke(main, ["serve", "--db", str(store)])
+    assert result.exit_code != 0
+    assert f"{EMBEDDING_MODEL} (2)" in result.output
+    assert "--embedder hash" in result.output
+    assert f"hotmem reembed --db {store}" in result.output
+    assert _digest(store) == before
+
+    # Explicitly kept on hash: the stored vectors are reused unchanged.
+    runtime = HotMemRuntime(db_path=store, embedder=HashEmbedder()).open()
+    runtime.close()
+    assert _vectors(store) == vectors
+
+
+def test_reembed_converts_a_hash_store_and_back_without_touching_records(
+    default_env, tmp_path: Path
+):
+    default_env.provision()
+    store = _store(tmp_path / "v027.sqlite", HashEmbedder())
+    rows, hash_vectors = _canonical_rows(store), _vectors(store)
+    runner = CliRunner()
+
+    forward = runner.invoke(main, ["reembed", "--db", str(store)])
+    assert forward.exit_code == 0, forward.output
+    assert {(m, d) for m, d, _ in _vectors(store).values()} == {(SEMANTIC_KEY, _STUB_DIM)}
+    assert _canonical_rows(store) == rows
+
+    back = runner.invoke(main, ["reembed", "--db", str(store), "--embedder", "hash"])
+    assert back.exit_code == 0, back.output
+    assert _vectors(store) == hash_vectors  # hash vectors are deterministic
+    assert _canonical_rows(store) == rows
+
+
+def test_hash_snapshot_keeps_its_descriptor_and_restores_only_by_explicit_choice(
+    default_env, tmp_path: Path
+):
+    from hotmem.snapshot import snapshot as snapshot_write
+
+    default_env.provision()
+    source = _store(tmp_path / "v027.sqlite", HashEmbedder())
+    snap = tmp_path / "snap"
+    db = MemoryDB(source)
+    try:
+        snapshot_write(db, snap)
+    finally:
+        db.close()
+    snapshot_files = {p: _digest(p) for p in sorted(snap.rglob("*")) if p.is_file()}
+    records = [
+        json.loads(line)
+        for line in (snap / "memories.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert {r["embedding_model"] for r in records} == {EMBEDDING_MODEL}
+
+    runner = CliRunner()
+    # Default restore: vectors are rebuilt from text under the default and
+    # reported as such - hash vectors are never relabeled as semantic.
+    rebuilt_db = tmp_path / "rebuilt.sqlite"
+    rebuilt = runner.invoke(main, ["hydrate", "--file", str(snap), "--db", str(rebuilt_db)])
+    assert rebuilt.exit_code == 0, rebuilt.output
+    assert "embedding_reused=0" in rebuilt.output
+    assert "embedding_rebuilt=2" in rebuilt.output
+    assert {(m, d) for m, d, _ in _vectors(rebuilt_db).values()} == {(SEMANTIC_KEY, _STUB_DIM)}
+
+    # Explicit hash restore reuses the snapshot's vectors byte for byte.
+    kept_db = tmp_path / "kept.sqlite"
+    kept = runner.invoke(
+        main, ["hydrate", "--file", str(snap), "--db", str(kept_db), "--embedder", "hash"]
+    )
+    assert kept.exit_code == 0, kept.output
+    assert "embedding_reused=2" in kept.output
+    assert _vectors(kept_db) == _vectors(source)
+
+    # Restoring never rewrites the snapshot itself.
+    assert {p: _digest(p) for p in snapshot_files} == snapshot_files
