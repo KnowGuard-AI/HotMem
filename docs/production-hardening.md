@@ -93,7 +93,8 @@ Native `hotmem serve` treats every non-loopback bind as remote exposure:
 `--remote` (or `HOTMEM_REMOTE=1`), or any `--host` other than `127.0.0.0/8`,
 `::1` or `localhost` (for example `0.0.0.0`, a LAN address or a hostname).
 With remote exposure, `hotmem serve` exits non-zero before binding, and before
-creating or opening the mount or database, unless a policy is loaded, it sets
+initializing the mount or creating any store files (it may read an existing
+mount's `policy.json` to discover the policy), unless a policy is loaded, it sets
 `require_auth: true`, and it has at least one credential that is not revoked. A
 policy file alone is not enough. `/v1/policy/reload` then rejects a policy that
 fails the same check (`409 remote_auth_required`) and keeps the current policy.
@@ -131,6 +132,7 @@ The Docker image is the one exception, described in
    Native install (`hotmem` on the host):
 
    ```bash
+   umask 077  # policy.json is private from creation
    mkdir -p data/hotmem
    export HOTMEM_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
    python make_policy.py data/hotmem/policy.json
@@ -142,20 +144,28 @@ The Docker image is the one exception, described in
    as uid 1001, which cannot read a `0600` policy owned by your account or
    write a bind-mounted directory it does not own. Run both containers as your
    own uid so the policy and database stay owned by, and readable only by, the
-   same account. Replace `<host-ip>` with the single host address to publish on:
+   same account. The host `umask` does not reach the container, so the policy
+   step sets its own. Replace `<host-ip>` with the single host address to
+   publish on:
 
    ```bash
+   umask 077
    mkdir -p data/hotmem
    export HOTMEM_TOKEN="$(docker run --rm --entrypoint python knowguard/hotmem \
      -c 'import secrets; print(secrets.token_urlsafe(32))')"
    docker run --rm -i --user "$(id -u):$(id -g)" -e HOTMEM_TOKEN \
-     -v "$PWD/data/hotmem:/data" --entrypoint python knowguard/hotmem \
-     - /data/policy.json < make_policy.py
+     -v "$PWD/data/hotmem:/data" --entrypoint sh knowguard/hotmem \
+     -c 'umask 077 && exec python - /data/policy.json' < make_policy.py
    chmod 600 data/hotmem/policy.json
    docker run -d --name hotmem --user "$(id -u):$(id -g)" \
      -p <host-ip>:8711:8711 -e HOTMEM_REMOTE=1 \
      -v "$PWD/data/hotmem:/data" knowguard/hotmem
    ```
+
+   Running as your own uid was checked with Docker Desktop on macOS only;
+   Linux was not tested. Rootless Docker, user-namespace remapping or SELinux
+   hosts may need different ownership of `data/hotmem` or a mount label (for
+   example `:Z`) before the container can read and write it.
 
 3. Clients send the token as `Authorization: Bearer <token>` (or
    `X-HotMem-Token`). Requests without a token get `401 missing_credential`;
@@ -175,7 +185,15 @@ mapping, so HotMem can neither detect nor enforce how the port is published:
 it cannot tell `-p 127.0.0.1:8711:8711` from a bare `-p 8711:8711` or
 `--network host`. The `-p` publication is the exposure boundary. Whenever you
 publish beyond host loopback, set `HOTMEM_REMOTE=1` so startup and reload apply
-the remote auth check; HotMem cannot remind you if you forget.
+the remote auth check; HotMem cannot remind you if you forget. That includes
+`--network host`, where the `0.0.0.0` listener binds directly on every host
+interface and `-p` does not apply.
+
+The exemption belongs to the image ENTRYPOINT and applies only to its `0.0.0.0`
+(or `::`) listener inside a Docker container. If you override the ENTRYPOINT
+(for example `--entrypoint hotmem ... serve --host 0.0.0.0`), the exemption is
+gone and any non-loopback bind needs an auth-enforcing policy, as with a native
+install.
 
 The daemon API is plain HTTP and bearer tokens travel in request headers. For
 any network you do not fully trust, put the daemon behind a transport that
