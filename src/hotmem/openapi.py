@@ -16,12 +16,18 @@ import json
 from pathlib import Path
 from typing import Any
 
+from hotmem.embed import LEGACY_HASH_EMBEDDER
 from hotmem.server import create_app
 
 
 def export_openapi() -> dict[str, Any]:
-    """Return the OpenAPI schema for the HotMem FastAPI app."""
-    app = create_app(db_path=":memory:")
+    """Return the OpenAPI schema for the HotMem FastAPI app.
+
+    The schema does not depend on the embedder, and exporting it opens no
+    store and embeds nothing. The hash embedder is injected only so schema
+    generation never requires the default model to be provisioned (#158).
+    """
+    app = create_app(db_path=":memory:", embedder=LEGACY_HASH_EMBEDDER)
     return app.openapi()
 
 

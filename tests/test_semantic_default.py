@@ -573,3 +573,12 @@ def test_hash_snapshot_keeps_its_descriptor_and_restores_only_by_explicit_choice
 
     # Restoring never rewrites the snapshot itself.
     assert {p: _digest(p) for p in snapshot_files} == snapshot_files
+
+
+def test_openapi_export_needs_no_model(default_env, tmp_path: Path):
+    """Schema export opens no store and embeds nothing, so it needs no model."""
+    out = tmp_path / "openapi.json"
+    result = CliRunner().invoke(main, ["openapi", "--output", str(out)])
+    assert result.exit_code == 0, result.output
+    assert json.loads(out.read_text(encoding="utf-8"))["openapi"]
+    assert _StubStaticModel.loads == []
