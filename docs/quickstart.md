@@ -115,14 +115,33 @@ results = client.search(query="programming preferences")
 ## 7. Docker
 
 ```bash
-docker run -p 8711:8711 -v ./data:/data knowguard/hotmem
+docker run -p 127.0.0.1:8711:8711 -v ./data:/data knowguard/hotmem
 ```
 
 Images built from this source provision the pinned model at build time with
 `hotmem model fetch`, so the container never downloads it at startup. To serve
 an existing hash-backed `/data` store unchanged, pass `-e HOTMEM_EMBEDDER=hash`.
 
-See [CLI](cli.md) for the full command reference and [API Reference](api.md) for endpoints.
+Inside the container, HotMem listens on `0.0.0.0:8711` so Docker's port
+forwarding can reach it. That address is local to the container's network
+namespace. The `-p` flag decides who on the host side can connect.
+`127.0.0.1:8711:8711` publishes the port on the host's loopback interface
+only, so only host clients connecting through loopback can reach the published
+port. A bare `-p 8711:8711` publishes on every host interface. Unless a daemon
+policy requires credentials, that exposes an unauthenticated memory API to any
+network that can reach the host. This quickstart is local-only; remote access
+requires a daemon policy that enforces authentication.
+
+Loopback publication limits host-side exposure only. The container listener
+is still unauthenticated on `0.0.0.0:8711`, so any local process on the host
+and any container on the same Docker network can reach it. On Linux,
+host-network mode (`--network host`) bypasses `-p` and can expose the
+`0.0.0.0` listener on host interfaces.
+
+Outside Docker, `hotmem serve` binds to `127.0.0.1` by default.
+
+See [CLI](cli.md) for the full command reference and [API Reference](api.md)
+for endpoints.
 
 ## Compatibility rules
 

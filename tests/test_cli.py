@@ -371,6 +371,28 @@ def test_cli_status_uses_renderer_directly(monkeypatch: pytest.MonkeyPatch):
     assert called.get("data") == {"status": "ok"}
 
 
+# ── network exposure boundary (#162) ───────────────────────────────────
+
+
+def test_serve_binds_loopback_by_default(tmp_path: Path):
+    with mock.patch("uvicorn.run") as run:
+        result = CliRunner().invoke(
+            main, ["serve", "--db", str(tmp_path / "x.sqlite"), "--embedder", "hash"]
+        )
+    assert result.exit_code == 0, result.output
+    run.assert_called_once()
+    assert run.call_args.kwargs["host"] == "127.0.0.1"
+
+
+def test_quickstart_docker_example_publishes_on_host_loopback():
+    root = Path(__file__).resolve().parents[1]
+    dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
+    assert '"--host", "0.0.0.0"' in dockerfile
+    quickstart = (root / "docs" / "quickstart.md").read_text(encoding="utf-8")
+    assert "docker run -p 127.0.0.1:8711:8711 " in quickstart
+    assert "docker run -p 8711:8711" not in quickstart
+
+
 # Real installed entry points, sockets, persistence, and file handles (#118).
 def _installed_cli(*args: str) -> list[str]:
     executable = shutil.which("hotmem", path=str(Path(sys.executable).parent))
