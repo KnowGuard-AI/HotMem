@@ -90,3 +90,28 @@ def test_serve_still_requires_an_explicit_store():
     result = CliRunner().invoke(main, ["serve"], env={})
     assert result.exit_code != 0
     assert "requires an explicit store" in result.output
+
+
+def test_serve_accepts_db_through_a_symlinked_database(tmp_path: Path, captured_serve):
+    mount = tmp_path / "brain"
+    mount.mkdir()
+    real = tmp_path / "elsewhere.sqlite"
+    real.touch()
+    (mount / "hotmem.sqlite").symlink_to(real)
+    result = _serve("--mount", str(mount), "--db", str(mount / "hotmem.sqlite"))
+    assert result.exit_code == 0, result.output
+
+
+def test_unexpanded_tilde_mount_is_not_treated_as_home(tmp_path: Path, captured_serve, monkeypatch):
+    """serve resolves ~ literally (relative to cwd), so reconcile must too."""
+    monkeypatch.chdir(tmp_path)
+    home_db = Path("~/brain/hotmem.sqlite").expanduser()
+    result = _serve(env={"HOTMEM_MOUNT": "~/brain", "HOTMEM_DB": str(home_db)})
+    assert result.exit_code != 0
+    assert "names a different store" in result.output
+    assert not captured_serve
+
+
+def test_mcp_missing_target_message_is_intact():
+    result = CliRunner().invoke(main, ["mcp"], env={})
+    assert "explicit target: pass --url" in result.output

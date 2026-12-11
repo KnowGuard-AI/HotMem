@@ -1252,6 +1252,8 @@ class HotMemRuntime:
             and min_score is None
             and not time_filters
             and not correction_view
+            and not tags
+            and not reserve_tags
             and len(messages) < top_k
             and self.vector_index is not None
             and not isinstance(self.vector_index, NullVectorIndex)

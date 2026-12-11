@@ -85,17 +85,23 @@ class Server:
             stderr=log,
             env=self.env,
         )
+        self.log = log
         deadline = started + 60
-        while time.perf_counter() < deadline:
-            if self.proc.poll() is not None:
-                raise RuntimeError(f"serve exited; see {log.name}")
-            try:
-                if httpx.get(self.url + "/v1/health", timeout=0.2).status_code == 200:
-                    self.start_ms = (time.perf_counter() - started) * 1000
-                    return self
-            except httpx.HTTPError:
-                time.sleep(0.01)
-        raise TimeoutError("serve did not become healthy")
+        try:
+            while time.perf_counter() < deadline:
+                if self.proc.poll() is not None:
+                    raise RuntimeError(f"serve exited; see {log.name}")
+                try:
+                    if httpx.get(self.url + "/v1/health", timeout=0.2).status_code == 200:
+                        self.start_ms = (time.perf_counter() - started) * 1000
+                        return self
+                except httpx.HTTPError:
+                    time.sleep(0.01)
+            raise TimeoutError("serve did not become healthy")
+        except BaseException:
+            # __exit__ does not run when __enter__ fails: stop the child here.
+            self.__exit__(None, None, None)
+            raise
 
     def __exit__(self, *_exc) -> None:
         if self.proc and self.proc.poll() is None:
@@ -105,6 +111,8 @@ class Server:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
                 self.proc.wait(timeout=5)
+        if getattr(self, "log", None) is not None:
+            self.log.close()
 
 
 def _score(rows: list[dict[str, Any]], case: dict[str, Any]) -> dict[str, Any]:

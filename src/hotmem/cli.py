@@ -109,8 +109,10 @@ def _reconcile_mount_and_db(mount: str | None, db_path: str | None) -> str | Non
     """
     if not (mount and db_path):
         return db_path
-    mount_db = _Path(mount).expanduser().resolve() / "hotmem.sqlite"
-    if _Path(db_path).expanduser().resolve() == mount_db:
+    # Resolve exactly as serve, mcp and bootstrap_mount do (no ~ expansion),
+    # then follow a symlinked database file on both sides.
+    mount_db = (_Path(mount).resolve() / "hotmem.sqlite").resolve()
+    if _Path(db_path).resolve() == mount_db:
         return None
     raise click.ClickException(
         f"{_flag_origin('mount', 'HOTMEM_MOUNT')} serves {mount_db}, but "
@@ -1385,7 +1387,7 @@ def mcp(
         db_path = _reconcile_mount_and_db(mount, db_path)
     if not url and not mount and not db_path:
         raise click.ClickException(
-            "mcp requires an explicit target:pass --url URL for daemon relay mode "
+            "mcp requires an explicit target: pass --url URL for daemon relay mode "
             "or --mount DIR / --db PATH for embedded mode"
         )
 
