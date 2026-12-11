@@ -582,3 +582,25 @@ def test_openapi_export_needs_no_model(default_env, tmp_path: Path):
     assert result.exit_code == 0, result.output
     assert json.loads(out.read_text(encoding="utf-8"))["openapi"]
     assert _StubStaticModel.loads == []
+
+
+def test_url_commands_use_the_daemon_embedder_without_a_local_model(
+    default_env, monkeypatch: pytest.MonkeyPatch
+):
+    """--url routes to the daemon, which owns its embedder: no local model needed."""
+    import hotmem.cli as cli
+
+    calls: list[tuple] = []
+
+    class _Daemon:
+        def search(self, query, **kwargs):
+            calls.append((query, kwargs))
+            return {"memories": [], "query": query}
+
+    monkeypatch.setattr(cli, "_make_daemon_client", lambda *_a, **_k: _Daemon())
+    result = CliRunner().invoke(
+        main, ["search", "anything", "--url", "http://127.0.0.1:1", "--json"]
+    )
+    assert result.exit_code == 0, result.output
+    assert calls and calls[0][0] == "anything"
+    assert "hotmem model fetch" not in result.output
