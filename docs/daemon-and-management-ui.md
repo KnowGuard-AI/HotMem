@@ -183,6 +183,15 @@ Closing or restarting the MCP host closes only the `stdio` relay; the daemon and
     start in that directory instead of ignoring the per-database tombstones.
   - Naming both `--caller` and `--approval` in one request persists both in a
     single atomic store replacement, or neither.
+  - Only a management caller can unrevoke, so revoking the last active
+    management caller while authentication is enforced is rejected with 409
+    `last_management_caller` and changes nothing. Add another management
+    credential to `policy.json` and reload before revoking one.
+  - Reissue: tombstones are keyed by `caller_id`, so a rotated token under the
+    same `caller_id` stays revoked until an authorized unrevoke. Put the new
+    token in `policy.json` (removing the compromised one), reload, then
+    unrevoke the caller; unrevoke rebuilds access from the last loaded
+    policy, so unrevoking before the reload would restore the old token.
   - `hotmem policy unrevoke --url ... --caller <id>` / `--approval <id>`
     (`POST /v1/policy/unrevoke`, `manage`) is the only way to clear a
     tombstone. Access is rebuilt from the daemon's last loaded policy: if

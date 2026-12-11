@@ -128,6 +128,44 @@ def test_new_runtime_on_same_mount_applies_store(tmp_path: Path):
         assert client.post("/v1/search", headers=_B, json=_SEARCH).status_code == 200
 
 
+_TOKEN_OPS2 = "synthetic-ops2-mgmt-token-fedcba9876"
+
+
+def test_revoking_last_management_caller_is_rejected_and_changes_nothing(tmp_path: Path):
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        runtime = app.state.runtime
+        before = runtime.policy.to_dict()
+        for body in ({"caller_id": "ops"}, {"caller_id": "ops", "approval_id": "any"}):
+            res = client.post("/v1/policy/revoke", headers=_OPS, json=body)
+            assert res.status_code == 409, res.text
+            assert res.json()["error"] == "last_management_caller"
+        assert runtime.policy.to_dict() == before
+        assert runtime._pinned == RevocationState()
+        assert not _store_path(tmp_path).exists()
+        assert client.post("/v1/policy/reload", headers=_OPS).status_code == 200
+
+        # With a second manager loaded, the first can be revoked.
+        policy = PolicyConfig.load(tmp_path / "policy.json")
+        policy.credentials.append(
+            CallerCredential.from_token(
+                token=_TOKEN_OPS2, caller_id="ops2", operations=("manage",), is_management=True
+            )
+        )
+        policy.save(tmp_path / "policy.json")
+        assert client.post("/v1/policy/reload", headers=_OPS).status_code == 200
+        res = client.post("/v1/policy/revoke", headers=_OPS, json={"caller_id": "ops"})
+        assert res.status_code == 200, res.text
+        assert client.post("/v1/policy/reload", headers=_OPS).json()["error"] == (
+            "revoked_credential"
+        )
+        # ops2 is now the last manager.
+        ops2 = {"Authorization": f"Bearer {_TOKEN_OPS2}"}
+        res = client.post("/v1/policy/revoke", headers=ops2, json={"caller_id": "ops2"})
+        assert res.status_code == 409
+    assert RevocationStore.for_db(tmp_path / "hotmem.sqlite").load().callers == {"ops"}
+
+
 @pytest.mark.parametrize("fail_at", ["write", "fsync", "replace"])
 def test_persist_failure_keeps_memory_denial_and_reports_not_durable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_at: str

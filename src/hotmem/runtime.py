@@ -563,6 +563,32 @@ class HotMemRuntime:
             [caller_id] if caller_id else (), [approval_id] if approval_id else ()
         )
 
+    def _require_other_manager(self, caller_id: str) -> None:
+        """Refuse to revoke the last active management caller (#163).
+
+        With authentication enforced, only a management caller can unrevoke,
+        so revoking the last one would leave nobody able to undo it.
+        """
+        policy = self.policy
+        if not (policy.require_auth or policy.credentials):
+            return
+        managers = {
+            c.caller_id
+            for c in policy.credentials
+            if c.is_management
+            and c.token_hash
+            and not c.revoked
+            and (not c.store_id or c.store_id == self.store_id)
+        }
+        if caller_id in managers and not managers - {caller_id}:
+            raise PolicyError(
+                409,
+                "last_management_caller",
+                f"caller {caller_id!r} is the only active management caller; add and "
+                f"reload another management credential before revoking it",
+                detail={"caller_id": caller_id},
+            )
+
     @staticmethod
     def _describe_targets(caller_id: str | None, approval_id: str | None) -> str:
         parts = []
@@ -639,6 +665,8 @@ class HotMemRuntime:
         targets = self._revocation_targets("revoke", caller_id, approval_id)
         failure: Exception | None = None
         with self._policy_lock:
+            if caller_id:
+                self._require_other_manager(caller_id)
             revoked = 0
             # Deny in memory first so denial holds even if persistence fails.
             if caller_id:
