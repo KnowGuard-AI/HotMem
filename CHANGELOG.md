@@ -19,6 +19,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   Snapshots, interchange, legacy swap files, and event replay preserve the
   assertions. See the [temporal API contract](docs/api.md#temporal-retrieval-142).
 
+### Changed
+
+- **External benchmark profile:** Future HotMem capability comparisons use both
+  Memory Arena and LongMemEval with the pinned local `potion-base-8M` semantic
+  profile. This does not change the zero-configuration hash embedder.
+
 ## [0.2.7] - 2026-11-04
 
 ### Added

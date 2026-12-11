@@ -57,6 +57,45 @@ fallback, with higher local search latency. The semantic run still has a 0.270
 near-duplicate slot rate and a 0.801 false-positive rate; it does not establish
 production behavior.
 
+## Standard external comparison runs
+
+For every future HotMem cross-system capability benchmark, run both the
+**Memory Arena** and **LongMemEval** task families. Report them as separate
+results; neither suite substitutes for the other, and the local synthetic
+retrieval evaluation above does not replace either one.
+
+Use the same pinned HotMem semantic profile for both suites:
+
+| Setting | Standard |
+|---|---|
+| Embedder | `local-semantic`, backed by `minishlab/potion-base-8M` |
+| Model revision | Hub revision `bf8b056651a2c21b8d2565580b8569da283cab23`; model revision `v1` |
+| Model artifact | 256 dimensions; `m2v-static-v1`; safetensors SHA-256 `f65d0f325faadc1e121c319e2faa41170d3fa07d8c89abd48ca5358d9a223de2` |
+| Embedding library | Pin `model2vec==0.10.0` for protocol reproduction |
+| Selection | Explicitly select `--embedder local-semantic` and the provisioned model path |
+
+Provision the model before timing with `hotmem model fetch`, then verify the
+artifact checksum. A benchmark run must not fetch a model implicitly or silently
+fall back to hash. If the semantic profile cannot be loaded, mark that run
+blocked instead of reporting it as the standard profile.
+
+Record the HotMem package version and source revision, Python and model2vec
+versions, effective embedding descriptor and artifact digest, dataset release
+and split, question-set digest, harness revision, reader and grader versions,
+retrieval settings, latency boundary, and access/egress/oracle checks for each
+suite. Keep each suite's question and oracle assets in its authorized harness;
+this repository carries only approved synthetic fixtures and aggregate public
+evidence.
+
+This is the required comparison profile, not a claim that both external suite
+runners are integrated into this repository. Their execution artifacts remain
+with the repositories that own the respective harnesses.
+
+This changes the **benchmark profile default only**. `HotMemRuntime()` keeps
+`hotmem-hash-v1` as its zero-configuration offline default and never downloads a
+model at import or startup. A hash run can be reported as a separately labeled
+diagnostic, but it does not replace either required semantic benchmark run.
+
 ## What the comparison supports
 
 - HotMem can run its retrieval evaluation locally, and its snapshot/hydration
