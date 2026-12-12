@@ -50,7 +50,7 @@ HotMem is deliberately small. Before proposing a new feature, check that it alig
 - **Local-first**: no external service dependencies
 - **Lean local runtime**: Python dependencies are listed in `pyproject.toml`; the pinned `model2vec` library runs the local semantic default, while its model artifact is fetched explicitly
 - **Single-file DB**: SQLite, nothing else
-- **LLM-ready output**: search returns message objects
+- **Untrusted recall output**: search returns typed memory items that are data, not instructions
 
 If your idea requires adding heavy dependencies or external services, it may be a better fit for the broader KnowGuard ecosystem rather than HotMem core.
 
@@ -83,7 +83,7 @@ If you are a code agent (Copilot, Cursor, Oz, Claude Code, etc.), follow these r
 
 ### API Contract
 
-- Search always returns LLM-ready message objects. Do not break this contract
+- Search returns typed, untrusted memory items (`type: "hotmem.memory"`, `trust: "untrusted"`) with memory ID, source and provenance (#164). Never give recalled text a system or developer role; consumers choose the channel. The deprecated `result_format="message"` shape is the only exception and must stay explicit
 - All endpoints live under `/v1`. Do not add routes outside this prefix
 - SQLite only. Do not introduce other storage backends
 

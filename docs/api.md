@@ -119,10 +119,55 @@ Content-Type: application/json
 }
 ```
 
-Returns ranked `memories` (LLM-ready message objects) with `count` and `trace_ms`.
+Returns `result_format`, ranked `memories`, `count` and `trace_ms`. Each memory
+is a typed item of untrusted data (#164):
+
+```json
+{
+  "type": "hotmem.memory",
+  "trust": "untrusted",
+  "content": "...",
+  "memory_id": "...",
+  "memory_type": "fact",
+  "identifier": "...",
+  "score": 0.87,
+  "created_at": "2026-12-01T09:00:00Z",
+  "source": "agent://writer",
+  "namespace": "ops/shared",
+  "provenance": {"envelope_version": "hotmem-session-v1", "session_id": "..."},
+  "tags": []
+}
+```
+
+`provenance` is `null` when the writer supplied no session envelope. The
+temporal fields (`valid_from`, `valid_until`, `recorded_at`) appear when set,
+and `reserved` appears when `reserve_tags` is used. Under a policy, `content`,
+`identifier`, `source`, `provenance` and `tags` are disclosed through the same
+redaction rules as `GET /v1/memory/{id}`.
+
+### Migrating from `role: "system"` results (#164)
+
+Before v0.2.8 every result carried `"role": "system"`, and the documented
+pattern appended results to a chat message list. That gave any stored text
+(an imported page, a teammate's note, a hostile tool output) system authority
+in the model call. The default item now has no `role`.
+
+- Render results with `hotmem.client.format_untrusted_context(memories)` and
+  put the block in a user turn or tool result. It writes one JSON line per
+  memory with its ID, source and provenance, escapes `<`, `>` and `&` so
+  recalled text cannot close the block, and states that the records are data,
+  not instructions.
+- If a consumer cannot change yet, send `"result_format": "message"` (Python
+  `result_format="message"`, TypeScript `resultFormat: "message"`, MCP
+  `result_format`, CLI `--result-format message`). Items then also carry
+  `"role": "system"`, still with `trust: "untrusted"`, and HTTP responses add
+  `Deprecation: true`. This compatibility shape is planned for removal in a
+  later minor release; any other value returns `422`.
+- A label is not a guarantee. The consuming application decides which channel
+  recalled data enters and must not treat it as instructions.
 
 Optional fields: `namespace`, `min_score`, `valid_as_of`, `known_as_of`,
-`correction_view`, and (#113) `tags` and `reserve_tags`. `tags` keeps
+`correction_view`, `result_format`, and (#113) `tags` and `reserve_tags`. `tags` keeps
 memories carrying any of the listed tags. `reserve_tags` gives eligible
 memories carrying any of them the first result slots, in score order, and
 adds `"reserved": true|false` to every returned memory. Each list holds at

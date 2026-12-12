@@ -17,7 +17,9 @@ The main rule is compatibility first:
 
 - Existing APIs continue to work.
 - Existing JSONL hydrate/snapshot continues to work.
-- Existing `/v1/search` message objects keep their default shape.
+- File-native features never change the `/v1/search` item shape. (The one
+  deliberate change to that shape is #164: items are typed untrusted data and
+  carry no chat role by default.)
 - `identifier` and `fact` remain valid request fields.
 - Chroma or any vector index remains optional and rebuildable.
 - New formats are additive and discoverable, not migration cliffs.

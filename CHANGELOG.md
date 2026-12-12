@@ -51,6 +51,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
+- **BREAKING: recalled memories are untrusted data (#164):** search results
+  from HTTP, the Python and TypeScript clients, embedded and relay MCP, the
+  CLI and `handoff receive --query` no longer carry `"role": "system"`. Each
+  item is `{"type": "hotmem.memory", "trust": "untrusted", ...}` with its
+  `memory_id`, writer `source`, `namespace`, `provenance` (or `null`) and
+  `tags`; the envelope adds `result_format`. Stored text can no longer claim
+  system authority just because it was retrieved. **Migration:** render
+  results with `hotmem.client.format_untrusted_context()` into a user turn or
+  tool result. `result_format="message"` (`--result-format message`,
+  `resultFormat: "message"`) temporarily restores the old role, still marked
+  untrusted, with a `Deprecation: true` header; it is planned for removal in a
+  later minor release. Adapters: Pydantic AI `recall_system_prompt` is
+  deprecated and no longer injects recall (use the `recall_memories` tool);
+  AutoGen `add_context` and Hermes `prefetch` return the delimited block;
+  LangChain retriever metadata carries `trust`/`provenance`, and the message
+  history keeps stored human/AI roles in insertion order and never builds a
+  `SystemMessage`. Disclosure redaction now covers `source` on search and get.
+  This is an incompatible change in a pre-1.0 release; see
+  [docs/api.md](docs/api.md#migrating-from-role-system-results-164).
 - **Default embedder is `potion-base-8M` (#158):** New HotMem runtime use
   (CLI, `HotMemRuntime`, the HTTP app, MCP and the playground) embeds with the
   pinned local `potion-base-8M` model through `model2vec` (`local-semantic`).

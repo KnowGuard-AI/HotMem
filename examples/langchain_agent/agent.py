@@ -12,7 +12,7 @@ import os
 
 from hotmem_langchain import HotMemRetriever
 
-from hotmem.client import HotMemClient
+from hotmem.client import HotMemClient, format_untrusted_context
 
 HOTMEM_URL = os.environ.get("HOTMEM_URL", "http://127.0.0.1:8711")
 IDENTIFIER = "user-42"
@@ -49,8 +49,24 @@ def main() -> None:
 
     for user_text in turns:
         docs = retriever.invoke(user_text)
-        context = "\n".join(f"- {d.page_content}" for d in docs) or "(no memories yet)"
-        prompt = f"Memories:\n{context}\n\nUser: {user_text}\nAssistant:"
+        # Recalled memories are untrusted data (#164): one delimited block in
+        # the user turn, with each memory's ID, source and provenance.
+        context = (
+            format_untrusted_context(
+                [
+                    {
+                        "memory_id": d.metadata["memory_id"],
+                        "identifier": d.metadata["identifier"],
+                        "source": d.metadata["memory_source"],
+                        "provenance": d.metadata["provenance"],
+                        "content": d.page_content,
+                    }
+                    for d in docs
+                ]
+            )
+            or "(no memories yet)"
+        )
+        prompt = f"{context}\n\nUser: {user_text}\nAssistant:"
         reply = llm.invoke(prompt)
         answer = reply.content if hasattr(reply, "content") else str(reply)
         print(f"User: {user_text}")

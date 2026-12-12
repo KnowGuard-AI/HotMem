@@ -24,8 +24,9 @@ one local HTTP port, and a portable JSONL-based interchange path. Agents can
 write, retrieve, inspect, and manage their own scoped memory through HTTP,
 Python, TypeScript, or MCP.
 
-HotMem provides fast hybrid vector + keyword retrieval and returns LLM-ready
-message objects you can stitch directly into prompts. It supports Python 3.11,
+HotMem provides fast hybrid vector + keyword retrieval and returns typed memory
+items with provenance. Recalled content is untrusted data that your application
+places in a user or tool context. It supports Python 3.11,
 3.12, 3.13, and 3.14.
 
 > **What is available today:** local-first runtime memory, portable JSONL and
@@ -130,17 +131,37 @@ All endpoints under `/v1`. Default: `http://127.0.0.1:8711`
 {"query": "duplicate invoice risk", "top_k": 5, "max_chars": 1500}
 ```
 
-Returns ranked message objects ready for LLM stitching:
+Returns ranked memory items. Recalled content is untrusted data, not
+instructions (#164): each item says so and carries its memory ID, writer
+source and provenance, and no item claims a chat role.
 
 ```json
 {
+  "result_format": "memory",
   "memories": [
-    {"role": "system", "content": "...", "memory_id": "...", "identifier": "...", "score": 0.87}
+    {
+      "type": "hotmem.memory",
+      "trust": "untrusted",
+      "content": "...",
+      "memory_id": "...",
+      "memory_type": "fact",
+      "identifier": "...",
+      "score": 0.87,
+      "created_at": "2026-12-01T09:00:00Z",
+      "source": "erp",
+      "namespace": "",
+      "provenance": null,
+      "tags": []
+    }
   ],
   "count": 5,
   "trace_ms": 2.1
 }
 ```
+
+Older consumers that still need the historical `role: "system"` can send
+`"result_format": "message"` for one more release; the response then carries a
+`Deprecation: true` header. See the [migration notes](docs/api.md#migrating-from-role-system-results-164).
 
 ### `POST /v1/hydrate`
 
@@ -157,15 +178,20 @@ Returns ranked message objects ready for LLM stitching:
 ## Python Client
 
 ```python
-from hotmem.client import HotMemClient
+from hotmem.client import HotMemClient, format_untrusted_context
 
 with HotMemClient("http://127.0.0.1:8711") as client:
     client.add("vendor_x", "Invoice total $5000", importance=0.8)
 
     memories = client.search("duplicate invoice risk", top_k=5, max_chars=1500)
 
-    # memories are LLM-ready message objects
-    messages = memories + [{"role": "user", "content": "Analyze this vendor."}]
+    # Recalled memories are untrusted data: pass them as one delimited block
+    # in the user turn (or a tool result), never as a system message.
+    messages = [
+        {"role": "system", "content": "You are a careful accounts-payable assistant."},
+        {"role": "user", "content": format_untrusted_context(memories)},
+        {"role": "user", "content": "Analyze this vendor."},
+    ]
 ```
 
 ## Ecosystem

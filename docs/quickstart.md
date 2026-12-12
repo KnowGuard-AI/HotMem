@@ -148,7 +148,8 @@ for endpoints.
 ## Compatibility rules
 
 - `/v1/add` accepts `identifier` and `fact`.
-- `/v1/search` returns LLM-ready message objects by default.
+- `/v1/search` returns typed, untrusted memory items by default (#164); the
+  deprecated `result_format: "message"` keeps the historical `role: "system"`.
 - JSONL hydrate/snapshot remains supported.
 - File-native features must be additive.
 
