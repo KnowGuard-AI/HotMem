@@ -852,6 +852,7 @@ class CallerContext:
             "fact_summary",
             "content",
             "identifier",
+            "source",
             "source_uri",
         ):
             val = out.get(text_field)

@@ -32,7 +32,7 @@ def test_add_and_search(mock_client: HotMemClient):
 
     memories = mock_client.search("invoice risk", top_k=3)
     assert len(memories) >= 1
-    assert memories[0]["role"] == "system"
+    assert memories[0]["trust"] == "untrusted" and "role" not in memories[0]
     assert "score" in memories[0]
 
 

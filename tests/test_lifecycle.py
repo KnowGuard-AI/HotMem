@@ -441,7 +441,7 @@ def test_api_search_shape_unchanged_without_lifecycle(client: TestClient):
     resp = client.post("/v1/search", json={"query": "searchable"})
     assert resp.status_code == 200
     body = resp.json()
-    assert set(body.keys()) == {"memories", "count", "trace_ms"}
+    assert set(body.keys()) == {"result_format", "memories", "count", "trace_ms"}
 
 
 def test_api_files_shape_unchanged(client: TestClient, fixture_file: Path):

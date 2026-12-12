@@ -105,29 +105,59 @@ def test_search_response_shape(client):
     resp = client.post("/v1/search", json={"query": "duplicate invoice risk", "top_k": 2})
     assert resp.status_code == 200
     body = resp.json()
-    assert_keys_exact(body, {"memories", "count", "trace_ms"}, "POST /v1/search")
+    assert_keys_exact(body, {"result_format", "memories", "count", "trace_ms"}, "POST /v1/search")
+    assert body["result_format"] == "memory"
 
     assert body["count"] == len(body["memories"])
     assert body["count"] <= 2
     expected_msg = _load_fixture("search_expected.json")
     for m in body["memories"]:
-        assert m["role"] == "system"  # role is a stable literal, part of the contract
+        # #164: the one intentional, non-additive break of this contract.
+        # type/trust are stable literals; no chat role is returned by default.
+        assert "role" not in m
         masked = mask(m)
-        masked["role"] = m["role"]  # preserve the literal for the shape compare
-        assert masked == expected_msg, f"search message drift: {masked} != {expected_msg}"
+        masked["type"], masked["trust"] = m["type"], m["trust"]
+        assert masked == expected_msg, f"search item drift: {masked} != {expected_msg}"
 
 
 def test_search_message_object_keys_locked(client):
-    """The message-object key set is the part clients depend on most."""
+    """The result item key set is the part clients depend on most (#164)."""
     client.post("/v1/add", json={"identifier": "a", "fact": "duplicate invoice risk"})
     resp = client.post("/v1/search", json={"query": "invoice", "top_k": 1})
     msg = resp.json()["memories"][0]
     assert_keys_exact(
         msg,
-        {"role", "content", "memory_id", "memory_type", "identifier", "score", "created_at"},
-        "search message object",
+        {
+            "type",
+            "trust",
+            "content",
+            "memory_id",
+            "memory_type",
+            "identifier",
+            "score",
+            "created_at",
+            "source",
+            "namespace",
+            "provenance",
+            "tags",
+        },
+        "search result item",
     )
+    assert (msg["type"], msg["trust"]) == ("hotmem.memory", "untrusted")
+
+
+def test_search_legacy_message_format_is_the_old_keys_plus_trust(client):
+    """result_format=message keeps the historical role, explicitly and deprecated."""
+    client.post("/v1/add", json={"identifier": "a", "fact": "duplicate invoice risk"})
+    resp = client.post(
+        "/v1/search", json={"query": "invoice", "top_k": 1, "result_format": "message"}
+    )
+    assert resp.headers["Deprecation"] == "true"
+    msg = resp.json()["memories"][0]
     assert msg["role"] == "system"
+    legacy = {"role", "content", "memory_id", "memory_type", "identifier", "score", "created_at"}
+    assert legacy <= set(msg)
+    assert (msg["type"], msg["trust"]) == ("hotmem.memory", "untrusted")
 
 
 # ── /v1/memories ──────────────────────────────────────────────────────────────

@@ -90,7 +90,7 @@ from hotmem.revocations import (
     apply_persisted_revocations,
     apply_revocations,
 )
-from hotmem.search import search_memories
+from hotmem.search import RESULT_FORMATS, search_memories
 from hotmem.snapshot import hydrate as snapshot_hydrate
 from hotmem.snapshot import snapshot as snapshot_write
 from hotmem.storage import get_adapter
@@ -1551,8 +1551,15 @@ class HotMemRuntime:
         correction_view: bool = False,
         tags: list[str] | None = None,
         reserve_tags: list[str] | None = None,
+        result_format: str = "memory",
     ) -> dict[str, Any]:
         ctx.require_operation("read")
+        if result_format not in RESULT_FORMATS:
+            raise PolicyError(
+                400,
+                "invalid_result_format",
+                f"result_format must be one of {', '.join(RESULT_FORMATS)}",
+            )
         time_filters = _validated_time_filters(valid_as_of, known_as_of)
         row_filter = (
             (lambda row: ctx.can_access_row(row, operation="read"))
@@ -1599,6 +1606,7 @@ class HotMemRuntime:
                     correction_visibility=disclosure_visible if ctx.policy_enforced else None,
                     tags=tags,
                     reserve_tags=reserve_tags,
+                    result_format=result_format,
                     **time_filters,
                 )
             return run_messages, run_report, run_timer
@@ -1621,6 +1629,7 @@ class HotMemRuntime:
             # that window are never starved.
             messages, report, t = _run_search(None)
         result: dict[str, Any] = {
+            "result_format": result_format,
             "memories": messages,
             "count": len(messages),
             "trace_ms": round(t.ms, 2),

@@ -201,7 +201,7 @@ def test_regression_search_response_unchanged(client: TestClient):
     resp = client.post("/v1/search", json={"query": "duplicate invoice", "top_k": 2})
     assert resp.status_code == 200
     data = resp.json()
-    assert set(data.keys()) == {"memories", "count", "trace_ms"}
+    assert set(data.keys()) == {"result_format", "memories", "count", "trace_ms"}
 
 
 def test_regression_hydrate_response_unchanged(client: TestClient, tmp_path: Path):

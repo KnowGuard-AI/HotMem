@@ -410,6 +410,31 @@ def test_disclosure_boundary_redacts_every_vendor_in_search_list_get(tmp_path: P
         assert all(v not in json.dumps(body["disclosure"]) for v in VENDORS.values())
 
 
+def test_disclosure_redacts_secret_shaped_source(tmp_path: Path):
+    """The writer ``source`` (returned by get and by typed search items, #164) is
+    redacted like every other disclosed text field."""
+    from hotmem.server import create_app
+
+    n = VENDORS["npm"]
+    app = create_app(db_path=tmp_path / "s.sqlite", policy=_policy(), base_dir=tmp_path)
+    with TestClient(app) as client:
+        added = client.post(
+            "/v1/add",
+            headers={**_OWNER, "X-HotMem-Source": f"ci-{n}"},
+            json={"identifier": "ops/deploy", "fact": "deploy pipeline notes"},
+        )
+        assert added.status_code == 200, added.text
+        mid = added.json()["memory_id"]
+        hit = client.post(
+            "/v1/search", headers=_READER, json={"query": "deploy pipeline", "top_k": 1}
+        ).json()["memories"][0]
+        got = client.get(f"/v1/memory/{mid}", headers=_READER).json()
+    for source in (hit["source"], got["source"]):
+        assert n not in source
+        assert source == f"ci-{PREFIXED}"
+    assert n not in json.dumps(hit["provenance"])
+
+
 # -- handoff boundary ----------------------------------------------------------
 
 

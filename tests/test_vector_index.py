@@ -597,15 +597,20 @@ def test_search_response_shape_unchanged_with_acceleration(tmp_path: Path):
         c.post("/v1/add", json={"identifier": "test", "fact": "invoice validation rules"})
         c.post("/v1/vector-index/rebuild")
         accelerated = c.post("/v1/search", json={"query": "invoice", "top_k": 5}).json()
-        assert set(accelerated.keys()) == {"memories", "count", "trace_ms"}
+        assert set(accelerated.keys()) == {"result_format", "memories", "count", "trace_ms"}
         msg_keys = {
-            "role",
+            "type",
+            "trust",
             "content",
             "memory_id",
             "memory_type",
             "identifier",
             "score",
             "created_at",
+            "source",
+            "namespace",
+            "provenance",
+            "tags",
         }
         assert all(set(m.keys()) == msg_keys for m in accelerated["memories"])
 

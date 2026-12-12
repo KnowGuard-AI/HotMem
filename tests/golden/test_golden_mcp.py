@@ -138,6 +138,7 @@ def test_mcp_search_memory_argument_shape_locked(tmp_path):
         "known_as_of",
         "tags",
         "reserve_tags",
+        "result_format",
     }
     assert props["query"] == {"type": "string"}
     assert props["top_k"] == {"type": "integer", "minimum": 1, "maximum": 100}
@@ -151,6 +152,8 @@ def test_mcp_search_memory_argument_shape_locked(tmp_path):
         assert props[key]["type"] == "array"
         assert props[key]["items"] == {"type": "string", "minLength": 1}
         assert props[key]["maxItems"] == 32
+    # Additive in #164: optional explicit result shape.
+    assert props["result_format"] == {"type": "string", "enum": ["memory", "message"]}
     assert tools["search_memories"]["inputSchema"]["required"] == ["query"]
 
 
@@ -223,19 +226,25 @@ def test_mcp_search_result_shape_locked(tmp_path):
     try:
         _handle_add_memory(st, {"identifier": "a", "fact": "invoice risk"})
         payload = _text(_handle_search_memories(st, {"query": "invoice", "top_k": 1}))
-        assert set(payload) == {"memories", "count", "trace_ms"}
+        assert set(payload) == {"result_format", "memories", "count", "trace_ms"}
         assert payload["count"] == len(payload["memories"])
         msg = payload["memories"][0]
         assert set(msg) == {
-            "role",
+            "type",
+            "trust",
             "content",
             "memory_id",
             "memory_type",
             "identifier",
             "score",
             "created_at",
+            "source",
+            "namespace",
+            "provenance",
+            "tags",
         }
-        assert msg["role"] == "system"
+        assert "role" not in msg  # #164: recalled memories carry no chat role
+        assert (msg["type"], msg["trust"]) == ("hotmem.memory", "untrusted")
     finally:
         st.db.close()
 

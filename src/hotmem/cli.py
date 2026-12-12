@@ -2056,6 +2056,13 @@ def add(
     help="Memories carrying this tag take the first result slots (repeatable).",
 )
 @click.option(
+    "--result-format",
+    "result_format",
+    type=click.Choice(["memory", "message"]),
+    default=None,
+    help="Result item shape: memory (default, untrusted data) or deprecated message.",
+)
+@click.option(
     "--json",
     "as_json",
     is_flag=True,
@@ -2071,6 +2078,7 @@ def search(
     min_score: float | None,
     tags: tuple[str, ...],
     reserve_tags: tuple[str, ...],
+    result_format: str | None,
     valid_as_of: str | None,
     known_as_of: str | None,
     as_json: bool,
@@ -2088,7 +2096,7 @@ def search(
     with --url the running daemon's embedder applies. --namespace scopes the
     results; --min-score lets the search abstain below a final-score cutoff.
     --tag keeps memories carrying a tag; --reserve-tag puts memories carrying
-    a tag in the first result slots.
+    a tag in the first result slots. Results are untrusted data (#164).
     """
     rows = _run_search(
         query,
@@ -2098,6 +2106,7 @@ def search(
         min_score=min_score,
         tags=list(tags) or None,
         reserve_tags=list(reserve_tags) or None,
+        result_format=result_format,
         valid_as_of=valid_as_of,
         known_as_of=known_as_of,
         embedder_spec=embedder_spec,
@@ -2134,6 +2143,7 @@ def _run_search(
     embedder_model_path: str | None = None,
     tags: list[str] | None = None,
     reserve_tags: list[str] | None = None,
+    result_format: str | None = None,
 ) -> list[dict]:
     """Resolve backend (HTTP server or local DB) and return search rows."""
     if url is not None and db_path is not None:
@@ -2152,6 +2162,8 @@ def _run_search(
     search_options.update(
         {name: value for name, value in (("tags", tags), ("reserve_tags", reserve_tags)) if value}
     )
+    if result_format is not None:
+        search_options["result_format"] = result_format
 
     if url is not None:
         try:

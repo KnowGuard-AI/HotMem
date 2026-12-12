@@ -1,13 +1,16 @@
-"""HotMem search — hybrid ranking with message-shaped output.
+"""HotMem search — hybrid ranking with typed, untrusted result items.
 
 Purpose:
      Given a query, embed it, retrieve candidates from the DB, apply hybrid scoring
-     (cosine + FTS5 BM25 + importance), and return LLM-ready message objects.
+     (cosine + FTS5 BM25 + importance), and return typed memory items. Recalled
+     text is untrusted data (#164): every item says so (``trust: "untrusted"``)
+     and carries its memory ID, source and provenance; no item claims a chat
+     role unless the caller explicitly asks for the deprecated
+     ``result_format="message"`` compatibility shape.
 
      File-backed memories with a summary are searched by their summary; those
      without a summary have NULL embeddings (cosine 0) and NULL fact_text, so
-     they are skipped (no searchable text). The /v1/search response shape is
-     unchanged: each result carries role/content/memory_id/identifier/score.
+     they are skipped (no searchable text).
 
      An optional derived vector index (#49) may supply cosine CANDIDATES; the
      same hybrid scorer always recomputes final ranking from SQLite rows, so
@@ -17,7 +20,8 @@ Purpose:
 
 Interface:
       search_memories(db, query, top_k, max_chars?, include_archived?, vector_index?,
-                      embedder?, namespace?, min_score?)
+                      embedder?, namespace?, min_score?, result_format?)
+      RESULT_FORMATS — ("memory", "message"); "memory" is the default
 
 Deps: hotmem.db, hotmem.embed, hotmem.trace
 Extension: add reranking, decay weighting, or MMR diversity here.
@@ -44,6 +48,12 @@ _trace = get_tracer("search")
 W_COSINE = 0.6
 W_FTS = 0.2
 W_IMPORTANCE = 0.2
+
+# Result contract (#164). "memory" is the typed untrusted item; "message" is
+# the deprecated compatibility shape that adds the historical system role.
+MEMORY_ITEM_TYPE = "hotmem.memory"
+UNTRUSTED = "untrusted"
+RESULT_FORMATS = ("memory", "message")
 
 
 def _normalize_bm25(rows: list[dict[str, Any]]) -> dict[str, float]:
@@ -250,8 +260,9 @@ def search_memories(
     row_transform: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
     tags: list[str] | None = None,
     reserve_tags: list[str] | None = None,
+    result_format: str = "memory",
 ) -> list[dict[str, Any]]:
-    """Search memories and return ranked, LLM-ready message objects.
+    """Search memories and return ranked, typed untrusted memory items.
 
     Archived memories are excluded by default; pass ``include_archived=True``
     for audit/full profiles.
@@ -286,8 +297,21 @@ def search_memories(
     response shape are unchanged.
 
     Returns:
-        List of dicts with keys: role, content, memory_id, identifier, score
+        A list of result items. By default (``result_format="memory"``) each
+        is untrusted data, never an instruction (#164)::
+
+            {"type": "hotmem.memory", "trust": "untrusted", "content",
+             "memory_id", "memory_type", "identifier", "score", "created_at",
+             "source", "namespace", <temporal fields>, "provenance", "tags",
+             ["reserved"]}
+
+        ``result_format="message"`` is the deprecated compatibility shape:
+        the same item with the historical ``"role": "system"`` prepended.
+        Consumers decide which channel recalled data goes into; HotMem never
+        asks for system or developer authority.
     """
+    if result_format not in RESULT_FORMATS:
+        raise ValueError(f"result_format must be one of {', '.join(RESULT_FORMATS)}")
     if namespace is not None and not isinstance(namespace, str):
         raise ValueError("namespace must be a string")
     tag_filter = _validated_tags("tags", tags)
@@ -419,7 +443,8 @@ def search_memories(
             )
         top = [{**row, "_reserved": True} for row in reserved] + scored[:open_slots]
 
-        # Build message objects
+        # Build result items (#164): recalled memories are untrusted data,
+        # never instructions, so the default item carries no chat role.
         messages = []
         char_budget = max_chars
         for item in top:
@@ -431,13 +456,16 @@ def search_memories(
                 char_budget -= len(content)
 
             msg: dict[str, Any] = {
-                "role": "system",
+                "type": MEMORY_ITEM_TYPE,
+                "trust": UNTRUSTED,
                 "content": content,
                 "memory_id": item["id"],
                 "memory_type": item.get("memory_type", "fact"),
                 "identifier": item["identifier"],
                 "score": round(item["final_score"], 4),
                 "created_at": item.get("created_at"),
+                "source": str(item.get("source") or ""),
+                "namespace": str(item.get("namespace") or ""),
             }
             msg.update(temporal_values(item))
             raw_prov = item.get("provenance_json")
@@ -447,8 +475,7 @@ def search_memories(
                     parsed_prov = json.loads(raw_prov) if isinstance(raw_prov, str) else raw_prov
                 except (json.JSONDecodeError, TypeError):
                     parsed_prov = None
-                if parsed_prov is not None:
-                    msg["provenance"] = parsed_prov
+            msg["provenance"] = parsed_prov
             raw_tags = item.get("tags")
             parsed_tags: list[str] = []
             if raw_tags:
@@ -458,10 +485,13 @@ def search_memories(
                         parsed_tags = [str(t) for t in loaded_tags]
                 except (json.JSONDecodeError, TypeError):
                     parsed_tags = []
-            if parsed_tags or parsed_prov is not None:
-                msg["tags"] = parsed_tags
+            msg["tags"] = parsed_tags
             if reserved_tags:
                 msg["reserved"] = bool(item.get("_reserved"))
+            if result_format == "message":
+                # Deprecated compatibility shape: the historical chat role,
+                # still labelled as untrusted data.
+                msg = {"role": "system", **msg}
             messages.append(msg)
 
     _trace.info(

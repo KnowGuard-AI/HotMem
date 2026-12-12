@@ -815,7 +815,7 @@ def test_installed_cli_http_restart_and_verified_restore(tmp_path: Path):
             client.add("windows-test", fact, source="synthetic-fixture", metadata={"run": "118"})
         before = client.search("invoice approval", top_k=2)
         assert len(before) == 2
-        assert all(row["role"] == "system" for row in before)
+        assert all(row["trust"] == "untrusted" and "role" not in row for row in before)
         assert client.snapshot(str(snapshot))["exported"] == 2
         # Windows tree termination is abrupt: acknowledged writes must survive.
         _stop_sidecar(proc)

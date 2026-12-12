@@ -1,9 +1,14 @@
 {
-  "role": "system",
+  "type": "hotmem.memory",
+  "trust": "untrusted",
   "content": "<str>",
   "memory_id": "<uuid>",
   "memory_type": "<str>",
   "identifier": "<str>",
   "score": "<float>",
-  "created_at": "<ts>"
+  "created_at": "<ts>",
+  "source": "<str>",
+  "namespace": "<str>",
+  "provenance": "<null>",
+  "tags": []
 }

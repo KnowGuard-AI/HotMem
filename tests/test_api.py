@@ -77,7 +77,7 @@ def test_add_and_search(client: TestClient):
     data = resp.json()
     assert data["count"] <= 2
     assert len(data["memories"]) <= 2
-    assert all(m["role"] == "system" for m in data["memories"])
+    assert all(m["trust"] == "untrusted" and "role" not in m for m in data["memories"])
     assert "trace_ms" in data
 
 

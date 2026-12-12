@@ -17,7 +17,7 @@ from contextlib import asynccontextmanager
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as pkg_version
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
@@ -166,6 +166,14 @@ class SearchRequest(BaseModel):
         default=None,
         max_length=32,
         description="Memories carrying any of these tags take the first result slots.",
+    )
+    result_format: Literal["memory", "message"] = Field(
+        default="memory",
+        description=(
+            "Result item shape (#164). 'memory' (default) returns typed untrusted "
+            "data with no chat role. 'message' is deprecated: it adds the historical "
+            "role 'system' for older consumers and sets a Deprecation header."
+        ),
     )
 
 
@@ -461,8 +469,14 @@ def create_app(
         return await asyncio.to_thread(owned_runtime.correct, ctx, **req.model_dump())
 
     @app.post("/v1/search")
-    async def search(req: SearchRequest, request: Request):
+    async def search(req: SearchRequest, request: Request, response: Response):
         ctx = _resolve_caller(owned_runtime, request)
+        if req.result_format == "message":
+            response.headers["Deprecation"] = "true"
+            _trace.warn(
+                "search",
+                "result_format=message is deprecated; recalled memories are untrusted data",
+            )
         return owned_runtime.search(
             ctx,
             query=req.query,
@@ -475,6 +489,7 @@ def create_app(
             correction_view=req.correction_view,
             tags=req.tags,
             reserve_tags=req.reserve_tags,
+            result_format=req.result_format,
         )
 
     @app.get("/v1/memories")

@@ -212,9 +212,23 @@ def test_sync_client_return_shapes(tmp_path):
         assert isinstance(results, list)
         assert_keys_exact(
             results[0],
-            {"role", "content", "memory_id", "memory_type", "identifier", "score", "created_at"},
+            {
+                "type",
+                "trust",
+                "content",
+                "memory_id",
+                "memory_type",
+                "identifier",
+                "score",
+                "created_at",
+                "source",
+                "namespace",
+                "provenance",
+                "tags",
+            },
             "client.search()[0]",
         )
+        assert results[0]["trust"] == "untrusted"  # #164: typed data, no chat role
 
         listed = client.list("v", order="asc")
         assert isinstance(listed, list)
