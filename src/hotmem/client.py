@@ -280,6 +280,7 @@ class HotMemClient:
         tags: list[str] | None = None,
         reserve_tags: list[str] | None = None,
         result_format: str | None = None,
+        view: str | None = None,
     ) -> list[dict[str, Any]]:
         """Search memories and return typed, untrusted memory items (#164).
 
@@ -287,7 +288,8 @@ class HotMemClient:
         gives memories carrying any of them the first result slots.
         ``result_format="message"`` requests the deprecated item shape with the
         historical ``role: "system"``. Pass results to a model through
-        :func:`format_untrusted_context`, not a system prompt.
+        :func:`format_untrusted_context`, not a system prompt. ``view`` is
+        ``"current"`` (default, server side) or ``"history"`` (#166).
         """
         payload: dict[str, Any] = {"query": query, "top_k": top_k}
         if max_chars is not None:
@@ -306,6 +308,8 @@ class HotMemClient:
             payload["reserve_tags"] = list(reserve_tags)
         if result_format is not None:
             payload["result_format"] = result_format
+        if view is not None:
+            payload["view"] = view
         resp = self._client.post("/v1/search", json=payload)
         resp.raise_for_status()
         return resp.json()["memories"]
@@ -334,6 +338,7 @@ class HotMemClient:
         limit: int = 100,
         valid_as_of: str | None = None,
         known_as_of: str | None = None,
+        view: str | None = None,
     ) -> dict[str, Any]:
         """Return the complete exact-identifier envelope, including disclosure counts."""
         params: dict[str, Any] = {"order": order, "limit": limit}
@@ -350,6 +355,8 @@ class HotMemClient:
             params["valid_as_of"] = valid_as_of
         if known_as_of is not None:
             params["known_as_of"] = known_as_of
+        if view is not None:
+            params["view"] = view
         resp = self._client.get(
             "/v1/memories",
             params=params,
@@ -369,6 +376,7 @@ class HotMemClient:
         limit: int = 100,
         valid_as_of: str | None = None,
         known_as_of: str | None = None,
+        view: str | None = None,
     ) -> list[dict[str, Any]]:
         """Return visible memories for an identifier in deterministic list order."""
         return self.list_with_disclosure(
@@ -381,6 +389,7 @@ class HotMemClient:
             limit=limit,
             valid_as_of=valid_as_of,
             known_as_of=known_as_of,
+            view=view,
         )["memories"]
 
     def delete(self, memory_id: str, reason: str = "") -> dict[str, Any]:
@@ -748,6 +757,7 @@ class AsyncHotMemClient:
         tags: list[str] | None = None,
         reserve_tags: list[str] | None = None,
         result_format: str | None = None,
+        view: str | None = None,
     ) -> list[dict[str, Any]]:
         """Search memories and return typed, untrusted memory items (#164).
 
@@ -755,7 +765,8 @@ class AsyncHotMemClient:
         gives memories carrying any of them the first result slots.
         ``result_format="message"`` requests the deprecated item shape with the
         historical ``role: "system"``. Pass results to a model through
-        :func:`format_untrusted_context`, not a system prompt.
+        :func:`format_untrusted_context`, not a system prompt. ``view`` is
+        ``"current"`` (default, server side) or ``"history"`` (#166).
         """
         payload: dict[str, Any] = {"query": query, "top_k": top_k}
         if max_chars is not None:
@@ -774,6 +785,8 @@ class AsyncHotMemClient:
             payload["reserve_tags"] = list(reserve_tags)
         if result_format is not None:
             payload["result_format"] = result_format
+        if view is not None:
+            payload["view"] = view
         resp = await self._client.post("/v1/search", json=payload)
         resp.raise_for_status()
         return resp.json()["memories"]
@@ -802,6 +815,7 @@ class AsyncHotMemClient:
         limit: int = 100,
         valid_as_of: str | None = None,
         known_as_of: str | None = None,
+        view: str | None = None,
     ) -> dict[str, Any]:
         """Return the complete exact-identifier envelope, including disclosure counts."""
         params: dict[str, Any] = {"order": order, "limit": limit}
@@ -818,6 +832,8 @@ class AsyncHotMemClient:
             params["valid_as_of"] = valid_as_of
         if known_as_of is not None:
             params["known_as_of"] = known_as_of
+        if view is not None:
+            params["view"] = view
         resp = await self._client.get(
             "/v1/memories",
             params=params,
@@ -837,6 +853,7 @@ class AsyncHotMemClient:
         limit: int = 100,
         valid_as_of: str | None = None,
         known_as_of: str | None = None,
+        view: str | None = None,
     ) -> list[dict[str, Any]]:
         """Return visible memories for an identifier in deterministic list order."""
         return (
@@ -850,6 +867,7 @@ class AsyncHotMemClient:
                 limit=limit,
                 valid_as_of=valid_as_of,
                 known_as_of=known_as_of,
+                view=view,
             )
         )["memories"]
 

@@ -62,6 +62,7 @@ def test_minimal_and_extended_add_produce_identical_search_masks(tmp_path):
     # the chat role and gained type/trust/source/namespace/provenance/tags.
     assert mask(minimal) == {
         "result_format": "<str>",
+        "view": "<str>",
         "memories": [
             {
                 "type": "<str>",
@@ -76,6 +77,7 @@ def test_minimal_and_extended_add_produce_identical_search_masks(tmp_path):
                 "namespace": "<str>",
                 "provenance": "<null>",
                 "tags": [],
+                "current": "<bool>",
             },
         ],
         "count": "<int>",

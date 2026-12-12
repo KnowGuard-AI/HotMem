@@ -2063,6 +2063,13 @@ def add(
     help="Result item shape: memory (default, untrusted data) or deprecated message.",
 )
 @click.option(
+    "--view",
+    "view",
+    type=click.Choice(["current", "history"]),
+    default=None,
+    help="current (default) hides superseded claims; history shows every version.",
+)
+@click.option(
     "--json",
     "as_json",
     is_flag=True,
@@ -2079,6 +2086,7 @@ def search(
     tags: tuple[str, ...],
     reserve_tags: tuple[str, ...],
     result_format: str | None,
+    view: str | None,
     valid_as_of: str | None,
     known_as_of: str | None,
     as_json: bool,
@@ -2107,6 +2115,7 @@ def search(
         tags=list(tags) or None,
         reserve_tags=list(reserve_tags) or None,
         result_format=result_format,
+        view=view,
         valid_as_of=valid_as_of,
         known_as_of=known_as_of,
         embedder_spec=embedder_spec,
@@ -2144,6 +2153,7 @@ def _run_search(
     tags: list[str] | None = None,
     reserve_tags: list[str] | None = None,
     result_format: str | None = None,
+    view: str | None = None,
 ) -> list[dict]:
     """Resolve backend (HTTP server or local DB) and return search rows."""
     if url is not None and db_path is not None:
@@ -2164,6 +2174,8 @@ def _run_search(
     )
     if result_format is not None:
         search_options["result_format"] = result_format
+    if view is not None:
+        search_options["view"] = view
 
     if url is not None:
         try:

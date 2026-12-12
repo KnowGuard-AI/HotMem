@@ -225,6 +225,7 @@ def test_sync_client_return_shapes(tmp_path):
                 "namespace",
                 "provenance",
                 "tags",
+                "current",
             },
             "client.search()[0]",
         )
@@ -244,6 +245,7 @@ def test_sync_client_return_shapes(tmp_path):
                 "source",
                 "created_at",
                 "namespace",
+                "current",  # #166: additive claim-view lineage
             },
             "client.list()[0]",
         )

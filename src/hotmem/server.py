@@ -157,7 +157,17 @@ class SearchRequest(BaseModel):
     namespace: str | None = None
     valid_as_of: str | None = None
     known_as_of: str | None = None
-    correction_view: bool = False
+    correction_view: bool | None = Field(
+        default=None,
+        description="Deprecated alias for view (true = current, false = history).",
+    )
+    view: Literal["current", "history"] | None = Field(
+        default=None,
+        description=(
+            "Claim view (#166). 'current' (default) hides versions superseded by a "
+            "visible correction; 'history' returns every version with its lineage."
+        ),
+    )
     min_score: float | None = Field(default=None, ge=0.0, le=1.0)
     tags: list[SearchTag] | None = Field(
         default=None, max_length=32, description="Keep memories carrying any of these tags."
@@ -487,6 +497,7 @@ def create_app(
             valid_as_of=req.valid_as_of,
             known_as_of=req.known_as_of,
             correction_view=req.correction_view,
+            view=req.view,
             tags=req.tags,
             reserve_tags=req.reserve_tags,
             result_format=req.result_format,
@@ -504,7 +515,8 @@ def create_app(
         limit: int = 100,
         valid_as_of: str | None = None,
         known_as_of: str | None = None,
-        correction_view: bool = False,
+        correction_view: bool | None = None,
+        view: Literal["current", "history"] | None = None,
     ):
         ctx = _resolve_caller(owned_runtime, request)
         if order not in ("asc", "desc"):
@@ -523,6 +535,7 @@ def create_app(
             valid_as_of=valid_as_of,
             known_as_of=known_as_of,
             correction_view=correction_view,
+            view=view,
         )
 
     @app.delete("/v1/memory/{memory_id}")

@@ -27,8 +27,12 @@ from typing import Any
 from hotmem.annotations import validate_metadata
 from hotmem.bundle_index import index_bundles
 from hotmem.corrections import (
+    CORRECTION_KEY,
     CorrectionConflictError,
     assert_correction_metadata_is_managed,
+    build_lineage,
+    predecessor,
+    resolve_view,
     write_correction,
 )
 from hotmem.db import MemoryDB
@@ -174,6 +178,40 @@ def _validated_time_filters(valid_as_of: str | None, known_as_of: str | None) ->
     except ValueError as err:
         raise PolicyError(400, "invalid_temporal", str(err)) from err
     return {name: value for name, value in filters.items() if value is not None}
+
+
+def _resolved_view(view: str | None, correction_view: bool | None) -> str:
+    try:
+        return resolve_view(view, correction_view)
+    except ValueError as err:
+        raise PolicyError(400, "invalid_view", str(err)) from err
+
+
+def _lineage_visibility(ctx: CallerContext):
+    """Which versions count for correction lineage, for this caller (#166).
+
+    A version is visible when the caller may read it and disclosure would
+    return it. A disclosure policy that would fail closed on a version makes
+    it invisible here, so lineage never raises an error that names a version
+    the request did not return.
+    """
+    if not ctx.policy_enforced and ctx.namespace is None:
+        return None
+
+    def visible(row: dict[str, Any]) -> bool:
+        if not ctx.can_access_row(row, operation="read"):
+            return False
+        if not ctx.policy_enforced:
+            return True
+        try:
+            return (
+                ctx.apply_disclosure_to_row(row, report=DisclosureReport(), operation="read")
+                is not None
+            )
+        except PolicyError:
+            return False
+
+    return visible
 
 
 _IN_MEMORY_NOTE = (
@@ -1518,7 +1556,13 @@ class HotMemRuntime:
                     embedding_model=active.descriptor.key,
                 )
             except CorrectionConflictError as err:
-                raise PolicyError(409, "correction_conflict", str(err)) from err
+                # Version IDs are global; never say where the ID is bound or
+                # what it holds, only that this caller cannot use it (#166).
+                raise PolicyError(
+                    409,
+                    "version_id_unavailable",
+                    "version_id is already bound to different content; choose a new version_id",
+                ) from err
             except ValueError as err:
                 raise PolicyError(400, "invalid_correction", str(err)) from err
             if existing is None:
@@ -1548,10 +1592,11 @@ class HotMemRuntime:
         min_score: float | None = None,
         valid_as_of: str | None = None,
         known_as_of: str | None = None,
-        correction_view: bool = False,
+        correction_view: bool | None = None,
         tags: list[str] | None = None,
         reserve_tags: list[str] | None = None,
         result_format: str = "memory",
+        view: str | None = None,
     ) -> dict[str, Any]:
         ctx.require_operation("read")
         if result_format not in RESULT_FORMATS:
@@ -1560,23 +1605,14 @@ class HotMemRuntime:
                 "invalid_result_format",
                 f"result_format must be one of {', '.join(RESULT_FORMATS)}",
             )
+        resolved_view = _resolved_view(view, correction_view)
         time_filters = _validated_time_filters(valid_as_of, known_as_of)
         row_filter = (
             (lambda row: ctx.can_access_row(row, operation="read"))
             if (ctx.policy_enforced or ctx.namespace is not None)
             else None
         )
-
-        if correction_view and ctx.namespace is not None and not ctx.policy_enforced:
-
-            def row_filter(row):
-                return row["namespace"] == ctx.namespace
-
-        def disclosure_visible(row):
-            return (
-                ctx.apply_disclosure_to_row(row, report=DisclosureReport(), operation="read")
-                is not None
-            )
+        disclosure_visible = _lineage_visibility(ctx)
 
         def _run_search(vector_index):
             run_report = DisclosureReport() if ctx.policy_enforced else None
@@ -1587,7 +1623,7 @@ class HotMemRuntime:
             )
             with (
                 self._read_db() as db,
-                db.read_snapshot() if correction_view else contextlib.nullcontext(),
+                db.read_snapshot(),
                 Timer() as run_timer,
             ):
                 run_messages = search_memories(
@@ -1602,8 +1638,8 @@ class HotMemRuntime:
                     reranker=self.reranker,
                     row_filter=row_filter,
                     row_transform=run_transform,
-                    correction_view=correction_view,
-                    correction_visibility=disclosure_visible if ctx.policy_enforced else None,
+                    view=resolved_view,
+                    correction_visibility=disclosure_visible,
                     tags=tags,
                     reserve_tags=reserve_tags,
                     result_format=result_format,
@@ -1617,7 +1653,6 @@ class HotMemRuntime:
             and namespace is None
             and min_score is None
             and not time_filters
-            and not correction_view
             and not tags
             and not reserve_tags
             and len(messages) < top_k
@@ -1630,6 +1665,7 @@ class HotMemRuntime:
             messages, report, t = _run_search(None)
         result: dict[str, Any] = {
             "result_format": result_format,
+            "view": resolved_view,
             "memories": messages,
             "count": len(messages),
             "trace_ms": round(t.ms, 2),
@@ -1749,11 +1785,13 @@ class HotMemRuntime:
         limit: int = 100,
         valid_as_of: str | None = None,
         known_as_of: str | None = None,
-        correction_view: bool = False,
+        correction_view: bool | None = None,
+        view: str | None = None,
     ) -> dict[str, Any]:
         ctx.require_operation("read")
         if not identifier and not namespace:
             raise PolicyError(422, "selector_required", "identifier or namespace is required")
+        resolved_view = _resolved_view(view, correction_view)
         scope = hashlib.sha256(
             json.dumps(
                 [
@@ -1764,7 +1802,7 @@ class HotMemRuntime:
                     order,
                     valid_as_of,
                     known_as_of,
-                    correction_view,
+                    resolved_view,
                     ctx.caller_id,
                     ctx.namespace,
                 ]
@@ -1810,33 +1848,27 @@ class HotMemRuntime:
         )
         with (
             self._read_db() as db,
-            db.read_snapshot() if correction_view else contextlib.nullcontext(),
+            db.read_snapshot(),
             Timer() as t,
         ):
-            if correction_view:
+            # Lineage and rows come from one snapshot. Lists include archived
+            # rows, so archived successors count as well (#166).
+            lineage = build_lineage(
+                db,
+                view=resolved_view,
+                known_as_of=known_as_of,
+                identifier=identifier,
+                include_archived=True,
+                visible=_lineage_visibility(ctx),
+            )
+            if resolved_view == "current" and lineage.suppressed:
                 scope_filter = row_filter
 
-                def visible(row):
-                    if not ctx.policy_enforced and ctx.namespace is not None:
-                        return row["namespace"] == ctx.namespace and (
-                            scope_filter is None or scope_filter(row)
-                        )
-                    return (scope_filter is None or scope_filter(row)) and (
-                        not ctx.policy_enforced
-                        or ctx.apply_disclosure_to_row(
-                            row, report=DisclosureReport(), operation="read"
-                        )
-                        is not None
+                def row_filter(row):
+                    return row["id"] not in lineage.suppressed and (
+                        scope_filter is None or scope_filter(row)
                     )
 
-                heads = db.current_claim_ids(
-                    identifier=identifier, known_as_of=known_as_of, visible=visible
-                )
-
-                def is_head(row):
-                    return row["id"] in heads
-
-                row_filter = is_head
             rows = db.list_by_identifier(
                 identifier,
                 order=order,
@@ -1852,7 +1884,14 @@ class HotMemRuntime:
             )
         has_more = paged and len(rows) > limit
         rows = rows[:limit]
+        for row in rows:
+            lineage.annotate(row, row["id"])
+            if "metadata_json" in row:
+                row["metadata_json"] = lineage.disclosed_metadata_json(
+                    row["id"], row["metadata_json"]
+                )
         result: dict[str, Any] = {
+            "view": resolved_view,
             "memories": rows,
             "count": len(rows),
             "trace_ms": round(t.ms, 2),
@@ -1891,13 +1930,20 @@ class HotMemRuntime:
 
     def get_memory(self, ctx: CallerContext, memory_id: str) -> dict[str, Any] | None:
         ctx.require_operation("read")
-        with self._read_db() as db:
+        with self._read_db() as db, db.read_snapshot():
             record = get_memory_metadata(db, memory_id)
-        if record is None:
-            return None
-        if not ctx.can_access_row(record, operation="read"):
-            # Out-of-scope rows are reported as missing (no existence oracle).
-            return None
+            if record is None:
+                return None
+            if not ctx.can_access_row(record, operation="read"):
+                # Out-of-scope rows are reported as missing (no existence oracle).
+                return None
+            lineage = build_lineage(
+                db,
+                view="history",
+                identifier=record["identifier"],
+                include_archived=True,
+                visible=_lineage_visibility(ctx),
+            )
         report: DisclosureReport | None = None
         if ctx.policy_enforced:
             report = DisclosureReport()
@@ -1921,7 +1967,9 @@ class HotMemRuntime:
             "embedding_model": record["embedding_model"],
             "source": record["source"],
             "importance": record["importance"],
-            "metadata": _safe_json(record["metadata_json"], {}),
+            "metadata": lineage.disclosed_metadata(
+                record["id"], _safe_json(record["metadata_json"], {})
+            ),
             "tags": parsed_tags,
             "content_hash": record["content_hash"],
             "source_uri": ctx.sanitize_source_uri(record.get("source_uri"), base_dir=self.base_dir),
@@ -1933,6 +1981,7 @@ class HotMemRuntime:
             "created_at": record["created_at"],
         }
         out.update(temporal_values(record))
+        lineage.annotate(out, record["id"])
         if report is not None:
             out["disclosure"] = report.to_dict()
             out["policy_revision"] = self.policy.revision
@@ -2651,6 +2700,27 @@ class HotMemRuntime:
             out["warnings"] = sanitized_warnings
         return out
 
+    def _hide_unseen_correction_link(
+        self, ctx: CallerContext, db: MemoryDB, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Drop an event's correction link when the caller cannot see the predecessor (#166)."""
+        raw = payload.get("metadata_json")
+        if not isinstance(raw, str) or CORRECTION_KEY not in raw:
+            return payload
+        metadata = _safe_json(raw, None)
+        if not isinstance(metadata, dict) or CORRECTION_KEY not in metadata:
+            return payload
+        try:
+            prior_id = predecessor(metadata)
+        except ValueError:
+            prior_id = None
+        prior = db.get_memory(prior_id) if prior_id else None
+        visible = _lineage_visibility(ctx)
+        if prior is not None and (visible is None or visible(prior)):
+            return payload
+        stripped = {k: v for k, v in metadata.items() if k != CORRECTION_KEY}
+        return {**payload, "metadata_json": json.dumps(stripped)}
+
     def _collect_permitted_events(
         self,
         ctx: CallerContext,
@@ -2802,6 +2872,7 @@ class HotMemRuntime:
                         sanitized_payload[path_key] = ctx.sanitize_source_uri(
                             sanitized_payload.get(path_key), base_dir=self.base_dir
                         )
+                sanitized_payload = self._hide_unseen_correction_link(ctx, db, sanitized_payload)
                 filtered_events.append({**ev, "payload": sanitized_payload})
             if len(filtered_events) >= limit or len(page) < limit:
                 break

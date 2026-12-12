@@ -10,5 +10,6 @@
   "source": "<str>",
   "namespace": "<str>",
   "provenance": "<null>",
-  "tags": []
+  "tags": [],
+  "current": "<bool>"
 }

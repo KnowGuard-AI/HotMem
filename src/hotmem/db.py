@@ -32,7 +32,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from hotmem.corrections import collect_correction, predecessor, validate_restored_corrections
+from hotmem.corrections import (
+    CORRECTION_KEY,
+    collect_correction,
+    predecessor,
+    validate_restored_corrections,
+)
 from hotmem.derivation import collect_derivation, validate_derivation, validate_restored_derivations
 from hotmem.embed import EMBEDDING_DIM, EMBEDDING_MODEL, cosine
 from hotmem.interchange.canonical import compute_file_reference_hash, normalize_source_uri
@@ -2856,6 +2861,35 @@ class MemoryDB:
                 (namespace, content_hash),
             ).fetchone()
         return row is not None
+
+    def correction_successors(
+        self,
+        *,
+        known_as_of: str | None = None,
+        identifier: str | None = None,
+        include_archived: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Return live rows that carry a correction link (#166).
+
+        Rows without correction metadata are excluded by SQLite, so stores
+        without corrections never materialize rows in Python.
+        """
+        temporal_sql, temporal_params = self._temporal_where(None, known_as_of)
+        archived_sql = "" if include_archived else " AND promotion_state != 'ARCHIVED'"
+        identifier_sql = ""
+        params: tuple[str, ...] = (f'%"{CORRECTION_KEY}"%', *temporal_params)
+        if identifier is not None:
+            identifier_sql = " AND identifier = ?"
+            params += (identifier,)
+        rows = self._conn.execute(
+            f"""SELECT id, identifier, fact_text, fact_summary, namespace, metadata_json,
+                       provenance_json, source, tags, promotion_state
+                FROM memories
+                WHERE metadata_json LIKE ?
+                  AND {_ttl_live()}{archived_sql}{temporal_sql}{identifier_sql}""",
+            params,
+        )
+        return [dict(row) for row in rows]
 
     def current_claim_ids(
         self, *, known_as_of=None, identifier=None, visible=None, include_archived=False

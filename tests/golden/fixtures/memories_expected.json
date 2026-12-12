@@ -7,5 +7,6 @@
   "metadata_json": "<str>",
   "source": "<str>",
   "created_at": "<ts>",
-  "namespace": "<str>"
+  "namespace": "<str>",
+  "current": "<bool>"
 }

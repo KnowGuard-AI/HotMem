@@ -192,7 +192,7 @@ def test_http_correction_history_snapshot_and_restart(app_client, tmp_path):
             assert [row["memory_id"] for row in search.raise_for_status().json()["memories"]] == [
                 expected
             ]
-        history = client.get("/v1/memories", params={"identifier": "claim"})
+        history = client.get("/v1/memories", params={"identifier": "claim", "view": "history"})
         assert {row["id"] for row in history.raise_for_status().json()["memories"]} == {
             original,
             "correction-1",
@@ -242,15 +242,15 @@ def test_http_correction_view_reads_one_snapshot(app_client, monkeypatch):
             "recorded_at": CORRECTED,
         },
     ).raise_for_status()
-    real_heads = MemoryDB.current_claim_ids
+    real_lineage = MemoryDB.correction_successors
 
     def heads_during_delete(db, **kwargs):
-        heads = real_heads(db, **kwargs)
+        heads = real_lineage(db, **kwargs)
         with closing(MemoryDB(app_client.mount_dir / "hotmem.sqlite")) as writer:
             writer.delete_memory_row("b")
         return heads
 
-    monkeypatch.setattr(MemoryDB, "current_claim_ids", heads_during_delete)
+    monkeypatch.setattr(MemoryDB, "correction_successors", heads_during_delete)
     response = app_client.get(
         "/v1/memories", params={"identifier": "claim", "correction_view": True}
     ).raise_for_status()

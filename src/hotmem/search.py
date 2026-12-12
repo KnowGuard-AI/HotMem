@@ -33,6 +33,7 @@ import json
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from hotmem.corrections import build_lineage, resolve_view
 from hotmem.db import MemoryDB
 from hotmem.embed import DEFAULT_EMBEDDER, Embedder, EmbeddingDescriptor, pack_embedding
 from hotmem.rerank import IdentityReranker, Reranker, SearchCandidate, validate_rerank_output
@@ -254,18 +255,26 @@ def search_memories(
     min_score: float | None = None,
     valid_as_of: str | None = None,
     known_as_of: str | None = None,
-    correction_view: bool = False,
+    correction_view: bool | None = None,
     correction_visibility: Callable[[dict[str, Any]], bool] | None = None,
     row_filter: Callable[[dict[str, Any]], bool] | None = None,
     row_transform: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
     tags: list[str] | None = None,
     reserve_tags: list[str] | None = None,
     result_format: str = "memory",
+    view: str | None = None,
 ) -> list[dict[str, Any]]:
     """Search memories and return ranked, typed untrusted memory items.
 
     Archived memories are excluded by default; pass ``include_archived=True``
     for audit/full profiles.
+
+    ``view`` (#166) is ``"current"`` by default: a version superseded by a
+    correction the caller can see is not returned. ``"history"`` returns
+    every version. Every item carries ``current`` plus the visible
+    ``supersedes`` / ``superseded_by`` lineage. ``correction_view`` is the
+    deprecated alias (``True`` = current, ``False`` = history);
+    ``correction_visibility`` narrows which successors count as visible.
 
     When ``vector_index`` is provided and not stale, it supplies cosine
     candidates (oversampled) which are re-scored in SQLite with the identical
@@ -303,7 +312,7 @@ def search_memories(
             {"type": "hotmem.memory", "trust": "untrusted", "content",
              "memory_id", "memory_type", "identifier", "score", "created_at",
              "source", "namespace", <temporal fields>, "provenance", "tags",
-             ["reserved"]}
+             ["reserved"], "current", ["supersedes"], ["superseded_by"]}
 
         ``result_format="message"`` is the deprecated compatibility shape:
         the same item with the historical ``"role": "system"`` prepended.
@@ -337,23 +346,34 @@ def search_memories(
 
         active_row_filter = _in_scope
 
-    if correction_view:
-        scope_filter = active_row_filter
+    lineage_view = resolve_view(view, correction_view)
+    scope_filter = active_row_filter
 
-        def visible(row):
-            return (scope_filter is None or scope_filter(row)) and (
-                correction_visibility is None or correction_visibility(row)
-            )
-
-        heads = db.current_claim_ids(
-            known_as_of=known_as_of, visible=visible, include_archived=include_archived
+    def lineage_visible(row):
+        return (scope_filter is None or scope_filter(row)) and (
+            correction_visibility is None or correction_visibility(row)
         )
 
-        def is_head(row):
-            return row["id"] in heads
+    lineage = build_lineage(
+        db,
+        view=lineage_view,
+        known_as_of=known_as_of,
+        include_archived=include_archived,
+        visible=(
+            lineage_visible
+            if scope_filter is not None or correction_visibility is not None
+            else None
+        ),
+    )
+    if lineage_view == "current" and lineage.suppressed:
+        # Superseded versions drop out before scoring; stores without
+        # corrections keep the unfiltered (and index-accelerated) path.
+        def is_current(row):
+            return row["id"] not in lineage.suppressed and (
+                scope_filter is None or scope_filter(row)
+            )
 
-        active_row_filter = is_head
-        vector_index = None
+        active_row_filter = is_current
 
     active = embedder if embedder is not None else DEFAULT_EMBEDDER
     with Timer() as t:
@@ -488,6 +508,7 @@ def search_memories(
             msg["tags"] = parsed_tags
             if reserved_tags:
                 msg["reserved"] = bool(item.get("_reserved"))
+            lineage.annotate(msg, item["id"])
             if result_format == "message":
                 # Deprecated compatibility shape: the historical chat role,
                 # still labelled as untrusted data.

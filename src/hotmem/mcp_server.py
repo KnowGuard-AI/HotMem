@@ -37,7 +37,7 @@ from mcp.server.stdio import stdio_server
 from mcp.types import CallToolResult, TextContent, Tool
 
 from hotmem.annotations import AnnotationValidationError, validate_metadata
-from hotmem.corrections import assert_correction_metadata_is_managed
+from hotmem.corrections import assert_correction_metadata_is_managed, build_lineage, resolve_view
 from hotmem.db import MemoryDB
 from hotmem.derivation import matches_derivation
 from hotmem.embed import (
@@ -120,6 +120,7 @@ _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 ),
             },
             "result_format": {"type": "string", "enum": ["memory", "message"]},
+            "view": {"type": "string", "enum": ["current", "history"]},
         },
         "required": ["query"],
     },
@@ -131,6 +132,7 @@ _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             "limit": {"type": "integer", "minimum": 1, "maximum": 1000},
             "valid_as_of": {"type": "string", "format": "date-time"},
             "known_as_of": {"type": "string", "format": "date-time"},
+            "view": {"type": "string", "enum": ["current", "history"]},
         },
         "required": ["identifier"],
     },
@@ -622,7 +624,14 @@ def create_relay_server(
                 payload.update(
                     _supplied_options(
                         arguments,
-                        ("valid_as_of", "known_as_of", "tags", "reserve_tags", "result_format"),
+                        (
+                            "valid_as_of",
+                            "known_as_of",
+                            "tags",
+                            "reserve_tags",
+                            "result_format",
+                            "view",
+                        ),
                     )
                 )
                 resp = await owned_client._client.post("/v1/search", json=payload)
@@ -636,7 +645,7 @@ def create_relay_server(
                         identifier,
                         order=order,
                         limit=limit,
-                        **_supplied_options(arguments, ("valid_as_of", "known_as_of")),
+                        **_supplied_options(arguments, ("valid_as_of", "known_as_of", "view")),
                     )
                 )
 
@@ -952,18 +961,38 @@ def _parse_list_memories_arguments(arguments: dict[str, Any]) -> tuple[str, str,
 def _handle_list_memories(state: _ServerState, arguments: dict[str, Any]) -> CallToolResult:
     """List exact-identifier memories with the embedded namespace applied when configured."""
     identifier, order, limit = _parse_list_memories_arguments(arguments)
+    view = resolve_view(arguments.get("view"))
     namespace = getattr(state, "namespace", "") or ""
     row_filter = (lambda row: row.get("namespace") == namespace) if namespace else None
-    with Timer() as t:
+    time_options = _supplied_options(arguments, ("valid_as_of", "known_as_of"))
+    with Timer() as t, state.db.read_snapshot():
+        lineage = build_lineage(
+            state.db,
+            view=view,
+            known_as_of=time_options.get("known_as_of"),
+            identifier=identifier,
+            include_archived=True,
+        )
+        scope_filter = row_filter
+        if view == "current" and lineage.suppressed:
+
+            def row_filter(row):
+                return row["id"] not in lineage.suppressed and (
+                    scope_filter is None or scope_filter(row)
+                )
+
         memories = state.db.list_by_identifier(
             identifier,
             order=order,
             limit=limit,
             row_filter=row_filter,
-            **_supplied_options(arguments, ("valid_as_of", "known_as_of")),
+            **time_options,
         )
+    for row in memories:
+        lineage.annotate(row, row["id"])
     return _ok(
         {
+            "view": view,
             "memories": memories,
             "count": len(memories),
             "trace_ms": round(t.ms, 2),
@@ -977,6 +1006,7 @@ def _handle_search_memories(state: _ServerState, arguments: dict[str, Any]) -> C
     result_format = arguments.get("result_format", "memory")
     if result_format not in RESULT_FORMATS:
         raise ValueError(f"result_format must be one of {', '.join(RESULT_FORMATS)}")
+    view = resolve_view(arguments.get("view"))
     top_k = int(arguments.get("top_k", 5))
     max_chars = arguments.get("max_chars")
     if max_chars is not None:
@@ -1002,7 +1032,7 @@ def _handle_search_memories(state: _ServerState, arguments: dict[str, Any]) -> C
         if not 0.0 <= min_score <= 1.0:
             raise ValueError("min_score must be between 0 and 1")
 
-    with Timer() as t:
+    with Timer() as t, state.db.read_snapshot():
         messages = search_memories(
             state.db,
             query=query,
@@ -1014,11 +1044,13 @@ def _handle_search_memories(state: _ServerState, arguments: dict[str, Any]) -> C
             min_score=min_score,
             row_filter=namespace_guard,
             result_format=result_format,
+            view=view,
             **_supplied_options(arguments, ("valid_as_of", "known_as_of", "tags", "reserve_tags")),
         )
 
     payload = {
         "result_format": result_format,
+        "view": view,
         "memories": messages,
         "count": len(messages),
         "trace_ms": round(t.ms, 2),

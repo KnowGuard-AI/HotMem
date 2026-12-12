@@ -105,8 +105,11 @@ def test_search_response_shape(client):
     resp = client.post("/v1/search", json={"query": "duplicate invoice risk", "top_k": 2})
     assert resp.status_code == 200
     body = resp.json()
-    assert_keys_exact(body, {"result_format", "memories", "count", "trace_ms"}, "POST /v1/search")
+    assert_keys_exact(
+        body, {"result_format", "view", "memories", "count", "trace_ms"}, "POST /v1/search"
+    )
     assert body["result_format"] == "memory"
+    assert body["view"] == "current"  # #166: additive, default claim view
 
     assert body["count"] == len(body["memories"])
     assert body["count"] <= 2
@@ -117,6 +120,7 @@ def test_search_response_shape(client):
         assert "role" not in m
         masked = mask(m)
         masked["type"], masked["trust"] = m["type"], m["trust"]
+        assert m["current"] is True  # #166: no corrections, every row is current
         assert masked == expected_msg, f"search item drift: {masked} != {expected_msg}"
 
 
@@ -140,6 +144,7 @@ def test_search_message_object_keys_locked(client):
             "namespace",
             "provenance",
             "tags",
+            "current",
         },
         "search result item",
     )
@@ -170,7 +175,7 @@ def test_memories_response_shape(client):
     resp = client.get("/v1/memories", params={"identifier": "chat", "order": "asc"})
     assert resp.status_code == 200
     body = resp.json()
-    assert_keys_exact(body, {"memories", "count", "trace_ms"}, "GET /v1/memories")
+    assert_keys_exact(body, {"view", "memories", "count", "trace_ms"}, "GET /v1/memories")
     assert body["count"] == len(body["memories"]) == 2
 
     expected_row = _load_fixture("memories_expected.json")
