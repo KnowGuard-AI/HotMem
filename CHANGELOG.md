@@ -84,6 +84,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **Credential redaction beyond named assignments (#165):** one shared engine
+  now serves handoff, daemon disclosure (search, list, get, hydrate, events,
+  export) and MCP error text. It adds Google (`AIza`), Hugging Face (`hf_`) and
+  npm (`npm_`) shapes to `prefixed_credential` in prose, JSON `value` fields
+  and nested metadata. Secret-named structured fields (`client_secret`,
+  `accessToken`, `{"name": "NPM_TOKEN", "value": ...}`) redact their values as
+  `api_key`. `token: Bearer <jwt>` no longer leaks the JWT. Every pattern is
+  bounded, so long adversarial input stays near-linear. Handoff packages also
+  redact file-reference notes and paths, memory identifiers and tags, the
+  session label and the consent statement; `verify` gates all of them, and
+  entry truncation never splits a credential. Reports and logs carry kinds,
+  never values. **Compatibility:** `package_id` changes for inputs that newly
+  match; an older package holding a newly detected shape now fails `verify`
+  with `secret_content`; `max_tokens`-style fields are no longer redacted.
+  Patterns cannot recognise every arbitrary secret.
 - **`GET /v1/hygiene` is read-only (#168):** the endpoint no longer appends
   `hygiene.checked`/`hygiene.warning` events or trims the event log to the
   newest 10,000 entries for write-capable or unauthenticated callers. The

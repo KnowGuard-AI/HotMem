@@ -284,6 +284,15 @@ rules** across retrieval (`search`, `list`, `get_memory`, `hydrate`,
   (support aliases, bot accounts) and `pii_ssn` matches 3-2-4 digit strings, so
   shared rows can be redacted or fail closed on benign data. Set
   `secret_action: "allow"` for a share when those patterns are unacceptable.
+- **One redaction engine (#165).** Disclosure uses the handoff credential
+  patterns plus the two PII patterns; there is no per-transport filter.
+  `prefixed_credential` includes Google (`AIza`), Hugging Face (`hf_`) and npm
+  (`npm_`) shapes. Metadata, provenance and tags are walked recursively: a
+  secret-named key (`client_secret`, `accessToken`, `*_API_KEY`) or a
+  `{"name": "<secret name>", "value": ...}` pair redacts the value as
+  `api_key`; counters and names such as `max_tokens`, `token_count` and
+  `secret_name` are left alone. Direct self-owned access and stores with no
+  policy keep `secret_action: "allow"` and return stored text as written.
 - **Artifact validation is point-in-time.** `hydrate` scans namespaces before
   the loader re-reads the artifact; a caller with write access to `base_dir`
   could race a replacement between the two reads. Treat the daemon base
