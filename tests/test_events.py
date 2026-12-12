@@ -451,8 +451,8 @@ def test_snapshot_hydrate_emits_imported_event(client_with_events: TestClient, t
     assert ev["payload"]["format"] == "legacy"
 
 
-def test_hygiene_emits_summary_and_warning_events(tmp_path: Path, fixture_file: Path):
-    """Hygiene emits one hygiene.checked summary plus one hygiene.warning per error."""
+def test_hygiene_reports_warnings_without_emitting_events(tmp_path: Path, fixture_file: Path):
+    """#168: hygiene reports the error in its response and writes no event."""
     from hotmem.server import create_app
 
     mount = tmp_path / "mount"
@@ -474,18 +474,17 @@ def test_hygiene_emits_summary_and_warning_events(tmp_path: Path, fixture_file: 
         )
         mid = resp.json()["memory_id"]
         target.unlink()
+        before = c.get("/v1/events").json()["count"]
 
-        c.get("/v1/hygiene")
+        body = c.get("/v1/hygiene").json()
+        assert body["error_count"] >= 1
+        warn = next(w for w in body["warnings"] if w["severity"] == "error")
+        assert warn["category"] == "missing_backing_file"
+        assert warn["detail"]["memory_id"] == mid
 
-        summary = c.get("/v1/events", params={"event_type": EventType.HYGIENE_CHECKED}).json()
-        assert summary["count"] == 1
-        assert summary["events"][0]["payload"]["error_count"] >= 1
-
-        warnings = c.get("/v1/events", params={"event_type": EventType.HYGIENE_WARNING}).json()
-        assert warnings["count"] >= 1
-        warn = warnings["events"][0]
-        assert warn["payload"]["category"] == "missing_backing_file"
-        assert warn["memory_id"] == mid
+        assert c.get("/v1/events").json()["count"] == before
+        for event_type in (EventType.HYGIENE_CHECKED, EventType.HYGIENE_WARNING):
+            assert c.get("/v1/events", params={"event_type": event_type}).json()["count"] == 0
 
 
 # ── Retention helpers (unexposed) ─────────────────────────────────────────

@@ -126,15 +126,22 @@ def daemon_app(tmp_path: Path):
 
 def test_hygiene_is_scoped_and_read_only_callers_do_not_mutate_events(daemon_app):
     app, client = daemon_app
-    before = client.get("/v1/events", headers=_hdr("tok-mgmt")).json()["count"]
+    db = app.state.runtime.db
 
+    def store_wide_event_count() -> int:
+        # Count from the store itself: /v1/events is caller-scoped and cannot see
+        # namespace-less rows, so it would hide a hygiene write (#168).
+        return db._conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+
+    before = store_wide_event_count()
+    # tok-b can write; tok-mgmt is read-only. Neither GET may mutate (#168).
     hy = client.get("/v1/hygiene", headers=_hdr("tok-b")).json()
     # Only B's share-approved rows are visible in stats.
     assert hy["stats"]["total_memories"] == 2
     assert "PRIVATE CANARY" not in json.dumps(hy)
+    client.get("/v1/hygiene", headers=_hdr("tok-mgmt"))
 
-    after = client.get("/v1/events", headers=_hdr("tok-mgmt")).json()["count"]
-    assert after == before  # GET did not append hygiene events for a read-only caller
+    assert store_wide_event_count() == before
 
 
 def test_hygiene_warnings_do_not_leak_private_identifiers(daemon_app, tmp_path: Path):

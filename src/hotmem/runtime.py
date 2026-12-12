@@ -2620,50 +2620,9 @@ class HotMemRuntime:
         row_filter = _hygiene_filter if (ctx.policy_enforced or ctx.namespace is not None) else None
         with self._read_db() as db:
             report = check_hygiene(db, base_dir=self.base_dir, row_filter=row_filter)
-        counts = {
-            "warning_count": len(report.warnings),
-            "error_count": sum(1 for w in report.warnings if w.severity == "error"),
-            "warn_count": sum(1 for w in report.warnings if w.severity == "warn"),
-            "info_count": sum(1 for w in report.warnings if w.severity == "info"),
-        }
-        # A GET must not mutate on behalf of a read-only caller. Only callers
-        # with write authority record the audit events (and may trim).
-        can_write = not ctx.policy_enforced or (
-            ctx.credential is not None and "write" in ctx.credential.operations
-        )
-        if can_write:
-            with self._write_slot() as db:
-                append_event(
-                    db,
-                    event_type=EventType.HYGIENE_CHECKED,
-                    payload=counts,
-                )
-                for w in report.warnings:
-                    if w.severity != "error":
-                        continue
-                    raw_uri = w.detail.get("source_uri")
-                    sanitized_uri = (
-                        ctx.sanitize_source_uri(raw_uri, base_dir=self.base_dir)
-                        if raw_uri is not None
-                        else None
-                    )
-                    msg = w.message
-                    if raw_uri and sanitized_uri is not None and raw_uri != sanitized_uri:
-                        msg = msg.replace(str(raw_uri), sanitized_uri or "<redacted>")
-                    append_event(
-                        db,
-                        event_type=EventType.HYGIENE_WARNING,
-                        memory_id=w.detail.get("memory_id"),
-                        payload={
-                            "category": w.category,
-                            "severity": w.severity,
-                            "message": msg,
-                            "source_uri": sanitized_uri,
-                            "identifier": w.detail.get("identifier"),
-                        },
-                    )
-                with contextlib.suppress(Exception):
-                    db.trim_events_by_count(10_000)
+        # GET /v1/hygiene is a pure read for every caller (#168): it never
+        # appends events, trims the event log, or touches any persisted state.
+        # Event retention is an explicit authorized maintenance contract (#167).
         out = report.to_dict()
         if ctx.redact_host_paths_enabled and isinstance(out.get("warnings"), list):
             sanitized_warnings = []
