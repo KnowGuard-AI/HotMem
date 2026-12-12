@@ -20,8 +20,9 @@ Interface:
         MalformedSourceError — fail-closed diagnostics (location, never
         content)
 
-Deps: stdlib + hotmem.handoff (ids/limits) + hotmem.interchange.canonical
-    (content hashes) + hotmem.trace.
+Deps: stdlib + hotmem.handoff (ids/limits) + hotmem.handoff.redact (secret
+    spans for safe truncation) + hotmem.interchange.canonical (content
+    hashes) + hotmem.trace.
 Extension: additional source adapters implement the same read contract;
     package/verify/hydrate layers are adapter-agnostic.
 """
@@ -41,6 +42,7 @@ from hotmem.handoff import (
     Limits,
     entry_id_for,
 )
+from hotmem.handoff.redact import DEFAULT_ENGINE
 from hotmem.handoff.report import (
     OMISSION_MEMORIES_CAPPED,
     OMISSION_POLICY_HIDDEN,
@@ -152,16 +154,29 @@ def _truncate(text: str, max_bytes: int) -> str:
     ``exceeded the per-entry byte bound; truncated`` must not itself exceed
     it). When the bound is smaller than the marker, the text is hard-clipped
     with no marker and the omission record still documents the truncation.
+
+    Truncation runs before redaction, so the cut never splits a credential
+    match (#165): a partial key would no longer match its fixed-length
+    pattern and would leak. A match that straddles the cut is dropped whole.
     """
     raw = text.encode()
     if len(raw) <= max_bytes:
         return text
     marker = _TRUNCATION_MARKER.encode()
     if max_bytes <= len(marker):
-        return raw[:max_bytes].decode(errors="ignore")
+        return _cut_outside_secrets(text, raw[:max_bytes].decode(errors="ignore"))
     budget = max_bytes - len(marker)
     # errors="ignore" only ever drops bytes, so the result stays within budget.
-    return raw[:budget].decode(errors="ignore") + _TRUNCATION_MARKER
+    return _cut_outside_secrets(text, raw[:budget].decode(errors="ignore")) + _TRUNCATION_MARKER
+
+
+def _cut_outside_secrets(text: str, head: str) -> str:
+    """Shorten ``head`` (a prefix of ``text``) so it ends outside every match."""
+    cut = len(head)
+    for start, end in DEFAULT_ENGINE.secret_spans(text):
+        if start < cut < end:
+            cut = start
+    return text[:cut]
 
 
 def _record_unsupported_fields(

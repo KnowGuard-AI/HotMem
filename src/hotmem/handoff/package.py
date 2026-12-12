@@ -59,8 +59,8 @@ from hotmem.handoff import (
 )
 from hotmem.handoff.brief import build_brief
 from hotmem.handoff.codex_source import read_codex_export
-from hotmem.handoff.redact import redact_normalized
-from hotmem.handoff.report import OMISSION_RESUME_BOUNDED, build_coverage, omission
+from hotmem.handoff.redact import DEFAULT_ENGINE, redact_normalized
+from hotmem.handoff.report import OMISSION_RESUME_BOUNDED, build_coverage, omission, redaction
 from hotmem.handoff.session import NormalizedSession
 from hotmem.interchange.canonical import canonical_line, sha256_file
 from hotmem.trace import Timer, get_tracer
@@ -188,12 +188,20 @@ def prepare_handoff(
     entries_by_kind: dict[str, int] = {}
     for entry in session.entries:
         entries_by_kind[entry["kind"]] = entries_by_kind.get(entry["kind"], 0) + 1
+    # The consent statement is caller-written text: it goes through the same
+    # engine as every other package field (#165) and is reported likewise.
+    consent_statement, consent_hits = DEFAULT_ENGINE.redact_text(
+        consent.strip()[: limits.max_consent_chars]
+    )
+    redactions = list(session.redactions) + [
+        redaction("manifest", "consent.statement", h["kind"], h["reason"], recoverable=True)
+        for h in consent_hits
+    ]
     coverage = build_coverage(
         transferred=len(session.entries),
         omissions=session.omissions,
-        redactions=session.redactions,
+        redactions=redactions,
     )
-    consent_statement = consent.strip()[: limits.max_consent_chars]
 
     final = Path(out_dir).resolve()
     final.parent.mkdir(parents=True, exist_ok=True)

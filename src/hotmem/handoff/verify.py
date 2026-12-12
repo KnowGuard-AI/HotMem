@@ -461,25 +461,49 @@ def _verify_coverage_and_identity(
         )
 
 
-def _verify_secret_gate(entries: list[dict[str, Any]], brief: dict[str, Any] | None) -> None:
-    """The layer-3 gate as a package invariant (handoff-v1 §7)."""
-    for entry in entries:
+def _verify_secret_gate(
+    entries: list[dict[str, Any]],
+    brief: dict[str, Any] | None,
+    memories: list[dict[str, Any]] | None = None,
+    manifest: dict[str, Any] | None = None,
+) -> None:
+    """The layer-3 gate as a package invariant (handoff-v1 §7).
+
+    Every payload file is gated (#165): entry text, summaries and artifact
+    notes/paths; memory identifiers, facts and tags; the brief; and the
+    caller-written manifest strings (session label and consent statement).
+    """
+
+    def _gate(text: Any, where: str, file: str, ref: str) -> None:
+        if not isinstance(text, str) or not text:
+            return
         try:
-            assert_no_secrets(str(entry.get("text") or ""), where="session entry")
-            summary = entry.get("summary")
-            if isinstance(summary, str) and summary:
-                assert_no_secrets(summary, where="session entry summary")
+            assert_no_secrets(text, where=where)
         except Exception as err:  # RedactionLeakError — structured re-raise
-            raise HandoffError(
-                "secret_content",
-                file=SESSION_STREAM_NAME,
-                actual=f"{entry.get('id', '')[:12]}: {err}",
-            ) from err
+            actual = f"{ref}: {err}" if ref else str(err)
+            raise HandoffError("secret_content", file=file, actual=actual) from err
+
+    for entry in entries:
+        ref = str(entry.get("id", ""))[:12]
+        _gate(entry.get("text"), "session entry", SESSION_STREAM_NAME, ref)
+        _gate(entry.get("summary"), "session entry summary", SESSION_STREAM_NAME, ref)
+        for artifact in entry.get("artifacts") or []:
+            if isinstance(artifact, dict):
+                _gate(artifact.get("note"), "artifact note", SESSION_STREAM_NAME, ref)
+                _gate(artifact.get("path"), "artifact path", SESSION_STREAM_NAME, ref)
+    for record in memories or []:
+        ref = str(record.get("id", ""))[:12]
+        _gate(record.get("identifier"), "memory identifier", MEMORIES_NAME, ref)
+        _gate(record.get("fact_text"), "memory fact", MEMORIES_NAME, ref)
+        for tag in record.get("tags") or []:
+            _gate(tag, "memory tag", MEMORIES_NAME, ref)
     if brief is not None:
-        try:
-            assert_no_secrets(str(brief.get("text") or ""), where="resume brief")
-        except Exception as err:
-            raise HandoffError("secret_content", file=BRIEF_NAME, actual=str(err)) from err
+        _gate(brief.get("text"), "resume brief", BRIEF_NAME, "")
+    if manifest is not None:
+        source = manifest.get("source") if isinstance(manifest.get("source"), dict) else {}
+        consent = manifest.get("consent") if isinstance(manifest.get("consent"), dict) else {}
+        _gate(source.get("label"), "manifest source label", MANIFEST_NAME, "")
+        _gate(consent.get("statement"), "manifest consent statement", MANIFEST_NAME, "")
 
 
 def verify_handoff(pkg_dir: str | Path) -> VerifiedHandoff:
@@ -509,7 +533,7 @@ def verify_handoff(pkg_dir: str | Path) -> VerifiedHandoff:
             raise HandoffError("malformed_brief", file=BRIEF_NAME, actual="char_count")
 
     _verify_coverage_and_identity(manifest, entries, memories)
-    _verify_secret_gate(entries, brief)
+    _verify_secret_gate(entries, brief, memories, manifest)
 
     _trace.info(
         "verify",
