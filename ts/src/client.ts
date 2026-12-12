@@ -133,7 +133,8 @@ export class HotMemClient {
    *
    * Every item is untrusted data (`trust: "untrusted"`) with its memory ID,
    * source and provenance; it carries no chat role unless the deprecated
-   * `resultFormat: "message"` is requested.
+   * `resultFormat: "message"` is requested. `view: "history"` returns every
+   * corrected version with its lineage (#166).
    * @returns An array of memories sorted by relevance.
    */
   async search(query: string, options: SearchOptions = {}): Promise<Memory[]> {
@@ -152,6 +153,9 @@ export class HotMemClient {
     }
     if (options.resultFormat !== undefined) {
       payload.result_format = options.resultFormat;
+    }
+    if (options.view !== undefined) {
+      payload.view = options.view;
     }
     const res = await this.request<{ memories: Memory[] }>("POST", "/v1/search", payload);
     return res.memories;

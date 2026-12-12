@@ -105,6 +105,7 @@ describe("HotMemClient", () => {
             namespace: "",
             tags: [],
             provenance: null,
+            current: true,
           },
         ],
         count: 1,
@@ -120,6 +121,18 @@ describe("HotMemClient", () => {
     expect(mems[0].source).toBe("importer:web");
     expect(mems[0].score).toBe(0.9);
     expect(JSON.parse(calls[0].init.body as string)).not.toHaveProperty("result_format");
+  });
+
+  it("search() forwards the history view only on request", async () => {
+    const calls = mockFetch(() => ({
+      status: 200,
+      body: { result_format: "memory", view: "history", memories: [], count: 0, trace_ms: 0.1 },
+    }));
+    const c = new HotMemClient();
+    await c.search("risk");
+    await c.search("risk", { view: "history" });
+    expect(JSON.parse(calls[0].init.body as string)).not.toHaveProperty("view");
+    expect(JSON.parse(calls[1].init.body as string)).toMatchObject({ view: "history" });
   });
 
   it("search() forwards the deprecated message format only on request", async () => {

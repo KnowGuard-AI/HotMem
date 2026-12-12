@@ -52,12 +52,16 @@ export interface AddResponse {
 /** Result item shape (#164). "message" is deprecated and adds role "system". */
 export type ResultFormat = "memory" | "message";
 
+/** Claim view (#166). "current" (default) hides superseded versions. */
+export type MemoryView = "current" | "history";
+
 export interface SearchOptions {
   topK?: number;
   maxChars?: number;
   validAsOf?: string;
   knownAsOf?: string;
   resultFormat?: ResultFormat;
+  view?: MemoryView;
 }
 
 export interface SearchRequest {
@@ -67,6 +71,7 @@ export interface SearchRequest {
   valid_as_of?: string;
   known_as_of?: string;
   result_format?: ResultFormat;
+  view?: MemoryView;
 }
 
 /**
@@ -93,12 +98,19 @@ export interface Memory {
   tags: string[];
   provenance: Record<string, unknown> | null;
   reserved?: boolean;
+  /** False when a correction the caller can see supersedes this version (#166). */
+  current: boolean;
+  /** The visible version this one corrects. */
+  supersedes?: string;
+  /** Visible versions that correct this one. */
+  superseded_by?: string[];
   /** @deprecated Only returned for `resultFormat: "message"`. */
   role?: "system";
 }
 
 export interface SearchResponse {
   result_format: ResultFormat;
+  view: MemoryView;
   memories: Memory[];
   count: number;
   trace_ms: number;

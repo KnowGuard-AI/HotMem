@@ -7,6 +7,7 @@ export {
   type HotMemClientOptions,
   type HydrateResponse,
   type Memory,
+  type MemoryView,
   type ResultFormat,
   type SearchOptions,
   type SnapshotResponse,
