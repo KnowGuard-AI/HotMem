@@ -44,7 +44,12 @@ class HotMemMemory:
         )
 
     def search(self, query: str, top_k: int = 5) -> list[dict[str, Any]]:
-        """Search memories and return ranked results."""
+        """Search memories and return ranked, typed untrusted items (#164).
+
+        Each item has ``trust: "untrusted"``, its memory ID, source and
+        provenance. Render them with ``hotmem.client.format_untrusted_context``
+        before they reach a model; never place them in a system prompt.
+        """
         return self._client.search(query, top_k=top_k)
 
     def load(self, query: str, top_k: int = 5) -> list[dict[str, Any]]:

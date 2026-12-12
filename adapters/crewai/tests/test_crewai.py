@@ -36,6 +36,9 @@ def test_save_and_search(hotmem_url):
     results = mem.search("acme terms", top_k=5)
     assert len(results) >= 1
     assert "NET-30" in results[0]["content"]
+    assert results[0]["trust"] == "untrusted"
+    assert "role" not in results[0]
+    assert results[0]["source"] == "crewai"
 
 
 def test_load_alias(hotmem_url):

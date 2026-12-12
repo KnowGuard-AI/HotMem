@@ -1,4 +1,9 @@
-"""LangChain BaseRetriever backed by HotMem search."""
+"""LangChain BaseRetriever backed by HotMem search.
+
+Documents carry recalled text as untrusted data (#164): ``metadata["trust"]``
+is ``"untrusted"`` and the memory ID, writer source and provenance travel with
+each document. Place documents in a user or tool context, not a system prompt.
+"""
 
 from __future__ import annotations
 
@@ -46,6 +51,10 @@ class HotMemRetriever(BaseRetriever):
                     "identifier": m["identifier"],
                     "score": m["score"],
                     "source": "hotmem",
+                    "trust": m.get("trust", "untrusted"),
+                    "memory_source": m.get("source", ""),
+                    "namespace": m.get("namespace", ""),
+                    "provenance": m.get("provenance"),
                 },
             )
             for m in memories

@@ -2,13 +2,15 @@
 
 Compatible with AutoGen 0.4+ memory conventions: a memory store exposes
 add_context()/update_context() to inject recalled context and save messages.
+Recalled context is one delimited, untrusted data block (#164); put it in a
+user message, not a system message.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from hotmem.client import HotMemClient
+from hotmem.client import HotMemClient, format_untrusted_context
 
 
 class HotMemMemoryPlugin:
@@ -35,12 +37,8 @@ class HotMemMemoryPlugin:
         return self._client
 
     def add_context(self, query: str) -> str:
-        """Return recalled memories as a context string for the agent."""
-        memories = self._client.search(query, top_k=self.top_k)
-        if not memories:
-            return ""
-        lines = [f"- {m['content']}" for m in memories]
-        return "Relevant memories:\n" + "\n".join(lines)
+        """Return recalled memories as one delimited, untrusted data block."""
+        return format_untrusted_context(self._client.search(query, top_k=self.top_k))
 
     def update_context(self, query: str) -> str:
         """Alias for add_context."""
