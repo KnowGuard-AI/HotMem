@@ -1442,8 +1442,15 @@ class _AppDaemonClient:
     def _post(self, path: str, caller_id, approval_id) -> dict:
         body = {k: v for k, v in (("caller_id", caller_id), ("approval_id", approval_id)) if v}
         resp = self._client.post(path, headers=self._headers, json=body)
-        resp.raise_for_status()
-        return resp.json()
+        # Starlette's TestClient may use httpx2. Match the exception type
+        # emitted by HotMemClient's production httpx transport.
+        response = httpx.Response(
+            resp.status_code,
+            content=resp.content,
+            request=httpx.Request("POST", str(resp.request.url)),
+        )
+        response.raise_for_status()
+        return response.json()
 
     def revoke_policy(self, *, caller_id=None, approval_id=None) -> dict:
         return self._post("/v1/policy/revoke", caller_id, approval_id)
