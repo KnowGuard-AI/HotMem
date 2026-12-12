@@ -2,9 +2,9 @@
 
 This page maps each acceptance bullet in #162 (WP31) and #163 (WP32) to the
 tests or observed runs that support it. It also states what was not verified.
-It is evidence for review readiness only. Merge and release checks, such as
-PR CI including the Windows job and the docs build, have not run on this
-branch.
+It is evidence for review readiness only. PR CI, including the Windows job,
+has not run on this branch. A local strict docs build was run on 2026-12-12;
+the exact locked docs CI environment has not been run.
 
 - Branch: `codex/hotmem-162-163`, base `80584aa` (merge of #161).
 - Code under test: `0ebedd1`. Later commits on the branch change only docs
@@ -26,7 +26,7 @@ Test paths below are relative to `tests/`. `rev163` means
 | 162-2 | Documented/default Docker publication is host-loopback only | `test_cli.py::test_quickstart_docker_example_publishes_on_host_loopback`, `test_serve_container_listener_exempts_docker_wildcard`, `test_serve_container_listener_cannot_exempt_specific_host`, `test_serve_container_listener_refused_natively_without_auth`, `test_serve_container_listener_is_hidden` | Run D1: `docker port` = `127.0.0.1:18711` only; loopback 200; LAN address refused. A repo-wide search of docs, examples, adapters, Dockerfile and compose files found no publication other than `127.0.0.1:...` (local) or the documented `<host-ip>` remote step. The repo has no compose file. | Verified |
 | 162-3a | Remote setup: startup fails closed when auth is missing | `test_cli.py::test_serve_remote_refuses_without_policy`, `test_serve_remote_env_alias_refuses_without_policy`, `test_serve_remote_refuses_policy_without_usable_auth[no-auth,all-revoked]`, `test_serve_remote_refuses_auth_policy_without_credentials`, `test_serve_native_non_loopback_requires_auth_policy[...]`, `test_serve_container_listener_still_honors_remote`, `test_serve_mount_remote_refusal_has_no_mount_side_effects`, `test_serve_remote_refusal_does_not_create_mount`; `rev163::test_remote_startup_does_not_count_stored_revoked_caller` | Runs N2 and D2: every missing or no-auth case exits 1 before binding, with no listener | Verified |
 | 162-3b | Remote setup: authenticated request allowed, unauthenticated denied | `test_cli.py::test_serve_remote_starts_with_auth_policy`, `test_remote_requests_and_reload_keep_auth`, `test_serve_native_non_loopback_starts_with_auth_policy`, `test_serve_mount_autodiscovers_remote_policy` (these use the in-process TestClient, not a network socket) | Runs N3 and D3 over the LAN address: token gets 200; no token gets 401 `missing_credential`; wrong token gets 401 `invalid_credential` | Verified |
-| 162-3c | Remote reload cannot drop auth (plan item) | `test_cli.py::test_remote_requests_and_reload_keep_auth` (409 `remote_auth_required`, previous policy kept), `test_remote_reload_with_unreadable_or_malformed_policy_keeps_current` | Not exercised manually | Verified by tests only |
+| 162-3c | Remote reload cannot drop auth (plan item) | test_cli.py::test_remote_requests_and_reload_keep_auth (409 remote_auth_required, previous policy kept), test_remote_reload_with_unreadable_or_malformed_policy_keeps_current | Live check L1 (2026-12-12): a real loopback daemon rejected a no-auth reload with 409 remote_auth_required, retained the existing token, rejected missing/wrong tokens with 401, then accepted a valid policy reload | Verified by tests and live process |
 | 162-4 | Exact setup documented; docs do not imply the container's internal bind protects host publication | Docs: `quickstart.md` section 7, `production-hardening.md` sections "Local (default)", "Intentional remote exposure" and "Docker host publication", plus `cli.md` `--remote`/`--host`. The test only checks the quickstart command string. | Runs N3 and D3 followed the documented steps, with the deviations listed below. The docs state that `-p` is the boundary and that HotMem cannot detect host publication. | Verified by review and runs |
 
 ### #163: durable caller and share revocation
@@ -35,7 +35,7 @@ Test paths below are relative to `tests/`. `rev163` means
 |---|---|---|---|
 | 163-1 | Caller revocation denied immediately | `rev163::test_revoke_persists_ids_only_across_reload`, `test_revocation_survives_real_daemon_restart` | Verified |
 | 163-2 | Caller revocation denied after `/v1/policy/reload` | `rev163::test_revoke_persists_ids_only_across_reload`, `test_revocation_survives_real_daemon_restart` | Verified |
-| 163-3 | Caller revocation denied after closing/reopening the daemon on the same mount | `rev163::test_revocation_survives_real_daemon_restart` (a separate `hotmem serve` process is stopped and started; the test asserts a new PID), `test_new_runtime_on_same_mount_applies_store` (in-process re-init) | Verified (macOS, real process) |
+| 163-3 | Caller revocation denied after closing/reopening the daemon on the same mount | rev163::test_revocation_survives_real_daemon_restart (separate process, new PID), test_new_runtime_on_same_mount_applies_store (in-process re-init), and Docker run D4 below | Verified (macOS, native process and Docker same-mount restart) |
 | 163-4 | Share approval revocation: immediate, reload, restart | `rev163::test_share_revocation_reload_restore_restart_and_unrevoke` (immediate, reload, in-process re-init), `test_share_and_caller_revocation_survive_real_restart_and_cli_unrevoke` (real process restart) | Verified |
 | 163-5 | Repeated revocation | `rev163::test_revoke_persists_ids_only_across_reload` (second revoke reports `revoked: 0`, one stored entry), `test_share_revocation_reload_restore_restart_and_unrevoke` (two repeats, no duplicate entries) | Verified |
 | 163-6 | Explicit authorized unrevoke is the only clearing path; unauthorized is rejected | `rev163::test_share_revocation_reload_restore_restart_and_unrevoke` (no token 401; non-management 403; empty body 400; store unchanged; authorized 200 persists across reload and re-init; repeat unrevoke reports 0), `test_share_and_caller_revocation_survive_real_restart_and_cli_unrevoke` (CLI unrevoke with a non-management token fails; management succeeds; state survives a real restart), `test_revoking_last_management_caller_is_rejected_and_changes_nothing`, `test_unrevoke_keeps_literal_source_revocation`, `test_unrevoking_cascaded_caller_restores_its_share_approvals`, `test_unrevoked_approval_blocked_by_caller_tombstone_reports_caller`, `test_async_client_unrevoke_wrapper` | Verified |
@@ -156,6 +156,39 @@ with the image, name and port changed as listed above.
   the owning account (and root) can reach them, which matches the docs.
 - The token did not appear in the container log.
 
+### L1: live remote reload guard (2026-12-12)
+
+A real daemon ran with remote mode enabled and bound to 127.0.0.1:18731.
+Replacing policy.json with require_auth: false and posting to
+/v1/policy/reload as the management caller returned 409 remote_auth_required.
+The original reader token still returned 200; no token and a wrong token
+returned 401 missing_credential and invalid_credential. Restoring an
+auth-enabled policy then reloading returned 200. This was a separate daemon
+process. Its log contained neither synthetic token, and the temporary policy
+and mount were removed.
+
+### D4: Docker stop/start with the same mount (2026-12-12)
+
+Built the image from this branch as hotmem-verify-162-163:20261212 (image ID
+sha256:1ed8792a497c3f944dde63ab6928ee58982b29b84045445022e8dbd1b5caa09f).
+Published only on 127.0.0.1:18732 and mounted a fresh temporary directory. A
+reader initially returned 200; management revoke returned 200 with durable
+true; the reader then returned 403 revoked_credential. After docker stop and
+docker start on the same container and mount, the reader still returned 403
+while the management caller returned 200. The per-database revocation file
+contained the caller ID but neither token; Docker logs contained neither
+token. The container, image and scratch mount were removed. Shared Docker
+build cache was left intact.
+
+### Strict documentation build (2026-12-12)
+
+Generated OpenAPI into a disposable clone using this branch's hotmem openapi
+command, then ran mkdocs build --strict --clean with MkDocs 1.6.1 and the
+output directed to /private/tmp. Exit code 0. MkDocs emitted informational
+messages for the acceptance evidence and Windows field-check pages not being
+in the navigation. The repository's exact locked uv sync --extra docs CI
+environment was not recreated.
+
 ### Cleanup
 
 All containers named `hm-pkge-63944-*` were removed, along with the image
@@ -171,9 +204,6 @@ touched.
 - Linux Docker, rootless Docker, user-namespace remapping and SELinux hosts.
   Only Docker Desktop on macOS was exercised, as the docs already state.
 - `--network host`, IPv6 binds and a TLS reverse proxy were not exercised.
+- The exact locked documentation CI dependency environment was not run; the local strict build above passed.
 - Power-loss durability. Crash behavior is covered only by the simulated
   pre-replace crash and injected fsync/replace failures.
-- Revocation across a Docker container restart was not run manually. Real
-  restart is covered by native subprocess tests on the same mount.
-- The remote reload guard (162-3c) is covered by in-process tests only.
-- `mkdocs build --strict` was not run.
