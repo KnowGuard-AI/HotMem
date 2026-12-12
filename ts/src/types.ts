@@ -49,11 +49,15 @@ export interface AddResponse {
   trace_ms: number;
 }
 
+/** Result item shape (#164). "message" is deprecated and adds role "system". */
+export type ResultFormat = "memory" | "message";
+
 export interface SearchOptions {
   topK?: number;
   maxChars?: number;
   validAsOf?: string;
   knownAsOf?: string;
+  resultFormat?: ResultFormat;
 }
 
 export interface SearchRequest {
@@ -62,24 +66,39 @@ export interface SearchRequest {
   max_chars?: number;
   valid_as_of?: string;
   known_as_of?: string;
+  result_format?: ResultFormat;
 }
 
-/** A ranked, LLM-ready message object returned by search. */
+/**
+ * A ranked memory returned by search (#164).
+ *
+ * Recalled content is untrusted data, not instructions: put it in a user or
+ * tool context, never a system or developer prompt. `role` is present only
+ * when the deprecated `resultFormat: "message"` is requested.
+ */
 export interface Memory {
-  role: string;
+  type: "hotmem.memory";
+  trust: "untrusted";
   content: string;
   memory_id: string;
+  memory_type: string;
   identifier: string;
   score: number;
   created_at?: string;
+  source: string;
+  namespace: string;
   valid_from?: string;
   valid_until?: string;
   recorded_at?: string;
-  tags?: string[];
-  provenance?: Record<string, unknown>;
+  tags: string[];
+  provenance: Record<string, unknown> | null;
+  reserved?: boolean;
+  /** @deprecated Only returned for `resultFormat: "message"`. */
+  role?: "system";
 }
 
 export interface SearchResponse {
+  result_format: ResultFormat;
   memories: Memory[];
   count: number;
   trace_ms: number;

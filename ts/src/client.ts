@@ -129,7 +129,11 @@ export class HotMemClient {
   }
 
   /**
-   * Search memories and return ranked, LLM-ready message objects.
+   * Search memories and return ranked, typed memory items (#164).
+   *
+   * Every item is untrusted data (`trust: "untrusted"`) with its memory ID,
+   * source and provenance; it carries no chat role unless the deprecated
+   * `resultFormat: "message"` is requested.
    * @returns An array of memories sorted by relevance.
    */
   async search(query: string, options: SearchOptions = {}): Promise<Memory[]> {
@@ -145,6 +149,9 @@ export class HotMemClient {
     }
     if (options.knownAsOf !== undefined) {
       payload.known_as_of = options.knownAsOf;
+    }
+    if (options.resultFormat !== undefined) {
+      payload.result_format = options.resultFormat;
     }
     const res = await this.request<{ memories: Memory[] }>("POST", "/v1/search", payload);
     return res.memories;
