@@ -14,7 +14,9 @@ Extension: add new subcommands (e.g. `hotmem inspect`, `hotmem gc`) here.
 
 from __future__ import annotations
 
+import copy as _copy
 import hashlib
+import ipaddress
 import json
 import os
 import sqlite3
@@ -1093,6 +1095,31 @@ def _task_sync_process(
     return None
 
 
+def _is_loopback_host(host: str) -> bool:
+    """True only for binds that cannot accept off-host connections (#162)."""
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+# Docker creates this marker in every container it runs; its absence means the
+# internal-listener exemption cannot apply (#162).
+_DOCKER_MARKER = _Path("/.dockerenv")
+_CONTAINER_WILDCARD_HOSTS = frozenset({"0.0.0.0", "::"})
+
+
+def _container_listener_exempt(container_listener: bool, host: str) -> bool:
+    """True only for the official ENTRYPOINT's wildcard bind inside Docker (#162)."""
+    return (
+        container_listener
+        and host.strip("[]") in _CONTAINER_WILDCARD_HOSTS
+        and _DOCKER_MARKER.exists()
+    )
+
+
 @main.command()
 @click.option("--port", default=8711, type=int, help="Port to listen on.")
 @click.option(
@@ -1120,6 +1147,24 @@ def _task_sync_process(
     help="Path to daemon policy JSON file (#109/#110).",
 )
 @click.option(
+    "--remote",
+    is_flag=True,
+    default=False,
+    envvar="HOTMEM_REMOTE",
+    help="Opt in to remote exposure: refuse to start (and reject reloads) unless "
+    "the policy sets require_auth: true with an active credential (#162). "
+    "Any non-loopback --host applies the same check.",
+)
+@click.option(
+    "--container-listener",
+    is_flag=True,
+    default=False,
+    hidden=True,
+    help="Internal: the official Docker ENTRYPOINT's container-local 0.0.0.0 "
+    "listener; honored only for 0.0.0.0 or :: inside a Docker container. "
+    "Host-side publication is not observable here (#162).",
+)
+@click.option(
     "--store-id",
     "store_id",
     default=None,
@@ -1142,6 +1187,8 @@ def serve(
     db_path: str | None,
     host: str,
     policy_path: str | None,
+    remote: bool,
+    container_listener: bool,
     store_id: str | None,
     vector_backend: str,
     embedder_spec: str | None,
@@ -1160,6 +1207,11 @@ def serve(
         ensure_store_available,
     )
     from hotmem.policy import PolicyConfig
+    from hotmem.revocations import (
+        RevocationStore,
+        RevocationStoreError,
+        apply_persisted_revocations,
+    )
     from hotmem.server import create_app
 
     db_path = _reconcile_mount_and_db(mount, db_path)
@@ -1175,6 +1227,41 @@ def serve(
     swap_path = None
     policy: PolicyConfig | None = None
 
+    if mount and policy_path is None and (_Path(mount).resolve() / "policy.json").exists():
+        policy_path = str(_Path(mount).resolve() / "policy.json")
+    if policy_path is not None:
+        policy = PolicyConfig.load(policy_path)
+    # Check remote auth against a copy with persisted revocations applied, so
+    # a revoked caller never counts as an active credential (#163), while the
+    # runtime still receives the unmutated source policy. Reading a missing
+    # store creates nothing; a corrupt one fails startup.
+    store_db_path = _Path(mount).resolve() / "hotmem.sqlite" if mount else _Path(db_path)
+    effective_policy = _copy.deepcopy(policy)
+    try:
+        apply_persisted_revocations(effective_policy, RevocationStore.for_db(store_db_path))
+    except RevocationStoreError as err:
+        raise click.ClickException(f"{err}; refusing to start") from err
+    # Fail closed before any store or mount side effect (#162). A native
+    # non-loopback bind is remote exposure; only the Docker ENTRYPOINT's
+    # wildcard listener inside a Docker container is exempt, and it still
+    # honors --remote.
+    container_exempt = _container_listener_exempt(container_listener, host)
+    remote_auth = remote or not (container_exempt or _is_loopback_host(host))
+    if remote_auth:
+        problem = (
+            "no policy file loaded (pass --policy or place policy.json in the mount)"
+            if effective_policy is None
+            else effective_policy.remote_exposure_problem()
+        )
+        if problem is not None:
+            requester = "--remote" if remote else f"non-loopback --host {host!r}"
+            if container_listener and not remote:
+                problem += (
+                    "; the internal container listener exemption applies only to "
+                    "0.0.0.0 or :: inside a Docker container"
+                )
+            raise click.ClickException(f"{requester} requires an auth-enforcing policy: {problem}")
+
     if mount:
         # Inspect a pre-existing store before bootstrap can write a manifest.
         db_path = str(_Path(mount).resolve() / "hotmem.sqlite")
@@ -1184,8 +1271,6 @@ def serve(
         config = bootstrap_mount(mount)
         db_path = str(config.db_path)
         swap_path = str(config.swap_path)
-        if policy_path is None and (config.mount_path / "policy.json").exists():
-            policy_path = str(config.mount_path / "policy.json")
 
     assert db_path is not None
     if not mount:
@@ -1196,9 +1281,6 @@ def serve(
         ensure_store_available(db_path)
     except StoreOwnershipError as err:
         raise click.ClickException(str(err)) from err
-
-    if policy_path is not None:
-        policy = PolicyConfig.load(policy_path)
 
     try:
         app = create_app(
@@ -1211,6 +1293,7 @@ def serve(
             policy=policy,
             store_id=store_id,
             policy_path=policy_path,
+            remote_exposure=remote_auth,
         )
     except (StoreOwnershipError, StoreIdentityError) as err:
         raise click.ClickException(str(err)) from err
@@ -1218,7 +1301,13 @@ def serve(
     _trace.info(
         "serve",
         f"starting server on {host}:{port}",
-        detail={"db": db_path, "mount": mount, "store_id": app.state.runtime.store_id},
+        detail={
+            "db": db_path,
+            "mount": mount,
+            "store_id": app.state.runtime.store_id,
+            "remote": remote_auth,
+            "container_listener": container_exempt,
+        },
     )
     try:
         uvicorn.run(app, host=host, port=port, log_level="warning")
@@ -2550,6 +2639,46 @@ def policy():
     """Manage daemon policy at runtime (#110: immediate revocation)."""
 
 
+def _raise_policy_mutation_error(err: Exception) -> None:
+    """Like _raise_cli_http_error, but keep revoke/unrevoke outcome fields (#163)."""
+    import httpx
+
+    if isinstance(err, httpx.HTTPStatusError):
+        try:
+            body = err.response.json()
+        except Exception:
+            body = None
+        if isinstance(body, dict) and "durable" in body:
+            outcome = ", ".join(
+                f"{k}={str(body[k]).lower() if isinstance(body[k], bool) else body[k]}"
+                for k in ("durable", "store_state", "audit_recorded")
+                if k in body
+            )
+            code = body.get("error") or f"http_{err.response.status_code}"
+            raise click.ClickException(f"{code}: {body.get('message')} ({outcome})") from err
+    _raise_cli_http_error(err)
+
+
+def _report_policy_mutation(label: str, res: dict[str, Any], **kv: Any) -> None:
+    """Print a revoke/unrevoke result; exit nonzero unless it is durable (#163)."""
+    durable = res.get("durable") is True
+    get_renderer().summary(
+        label,
+        **kv,
+        durable=str(durable).lower(),
+        audit_recorded=str(res.get("audit_recorded") is True).lower(),
+    )
+    for key in ("warning", "note"):
+        if res.get(key):
+            click.echo(f"{key}: {res[key]}", err=True)
+    if not durable:
+        state = res.get("store_state") or "unknown"
+        raise click.ClickException(
+            f"{label} applied but not durable (store_state={state}); "
+            "it may not survive a daemon restart"
+        )
+
+
 @policy.command("revoke")
 @click.option("--url", required=True, help="Running daemon URL.")
 @click.option("--token", "daemon_token", default=None, envvar="HOTMEM_TOKEN")
@@ -2577,12 +2706,54 @@ def policy_revoke(
         ) as client:
             res = client.revoke_policy(caller_id=caller_id, approval_id=approval_id)
     except Exception as err:
-        _raise_cli_http_error(err)
-    get_renderer().summary(
+        _raise_policy_mutation_error(err)
+    _report_policy_mutation(
         "policy-revoke",
+        res,
         revoked=res["revoked"],
         caller_id=res.get("caller_id") or "-",
         approval_id=res.get("approval_id") or "-",
+        policy_revision=res["policy_revision"],
+    )
+
+
+@policy.command("unrevoke")
+@click.option("--url", required=True, help="Running daemon URL.")
+@click.option("--token", "daemon_token", default=None, envvar="HOTMEM_TOKEN")
+@click.option("--store-id", "expected_store_id", default=None, envvar="HOTMEM_STORE_ID")
+@click.option("--caller", "caller_id", default=None, help="Caller id to unrevoke.")
+@click.option("--approval", "approval_id", default=None, help="Share approval id to unrevoke.")
+def policy_unrevoke(
+    url: str,
+    daemon_token: str | None,
+    expected_store_id: str | None,
+    caller_id: str | None,
+    approval_id: str | None,
+):
+    """Clear a durable caller and/or share approval revocation (#163).
+
+    Access is rebuilt from the daemon's last loaded policy; if policy.json
+    changed, run `hotmem policy reload` first. A literal `revoked: true` in
+    the policy stays in force and is reported as still revoked.
+    """
+    if not caller_id and not approval_id:
+        raise click.ClickException("pass --caller and/or --approval")
+    try:
+        with _make_daemon_client(
+            url, token=daemon_token, expected_store_id=expected_store_id
+        ) as client:
+            res = client.unrevoke_policy(caller_id=caller_id, approval_id=approval_id)
+    except Exception as err:
+        _raise_policy_mutation_error(err)
+    still = res.get("still_revoked") or {}
+    _report_policy_mutation(
+        "policy-unrevoke",
+        res,
+        unrevoked=res["unrevoked"],
+        caller_id=res.get("caller_id") or "-",
+        approval_id=res.get("approval_id") or "-",
+        still_revoked=",".join([*still.get("caller_ids", []), *still.get("approval_ids", [])])
+        or "-",
         policy_revision=res["policy_revision"],
     )
 

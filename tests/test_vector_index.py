@@ -383,6 +383,20 @@ def test_fingerprint_changes_on_mutation(tmp_db: MemoryDB):
     assert db_fingerprint(tmp_db) != before
 
 
+def test_fingerprint_ignores_policy_audit_events_only(tmp_db: MemoryDB):
+    from hotmem.db import FINGERPRINT_IGNORED_EVENT_TYPES
+    from hotmem.events import POLICY_AUDIT_EVENT_TYPES, EventType, append_event
+
+    assert set(FINGERPRINT_IGNORED_EVENT_TYPES) == {*POLICY_AUDIT_EVENT_TYPES, "index.rebuilt"}
+    _add_fact(tmp_db, "1", "one")
+    before = db_fingerprint(tmp_db)
+    for event_type in sorted(POLICY_AUDIT_EVENT_TYPES):
+        append_event(tmp_db, event_type=event_type, payload={"action": "revoke"})
+    assert db_fingerprint(tmp_db) == before
+    append_event(tmp_db, event_type=EventType.HYGIENE_CHECKED, payload={})
+    assert db_fingerprint(tmp_db) != before
+
+
 def test_index_search_failure_falls_back(tmp_db: MemoryDB):
     _add_fact(tmp_db, "1", "invoice validation")
 

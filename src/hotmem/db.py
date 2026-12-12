@@ -54,6 +54,16 @@ _trace = get_tracer("db")
 # 999-variable limit even with the embedding parameter plus headroom (#92).
 _SEARCH_BIND_CHUNK = 900
 
+# Events that never change memory content, so they must not mark the derived
+# vector index stale: its own rebuild event and the policy audit events
+# (hotmem.events.POLICY_AUDIT_EVENT_TYPES; events imports db, so listed here).
+FINGERPRINT_IGNORED_EVENT_TYPES: tuple[str, ...] = (
+    "index.rebuilt",
+    "policy.persistence_failed",
+    "policy.revoked",
+    "policy.unrevoked",
+)
+
 # Single source of truth for the memories table column order. Drives INSERT
 # statement generation and SQLite-to-SQLite import projection so the three
 # write paths cannot drift.
@@ -2544,14 +2554,17 @@ class MemoryDB:
         happen to be unchanged (rowid reuse). ``index.rebuilt`` events are
         excluded — the rebuild endpoint appends its own event AFTER
         snapshotting the fingerprint, and that event must not invalidate the
-        marker it just wrote. Pure SQL — no file I/O.
+        marker it just wrote. Policy audit events (#163) are excluded too:
+        they never change memory content. Pure SQL — no file I/O.
         """
+        marks = ", ".join("?" * len(FINGERPRINT_IGNORED_EVENT_TYPES))
         row = self._conn.execute(
-            """SELECT (SELECT COUNT(*) FROM memories),
+            f"""SELECT (SELECT COUNT(*) FROM memories),
                       COALESCE((SELECT MAX(rowid) FROM memories), 0),
                       COALESCE(
-                          (SELECT MAX(seq) FROM events WHERE event_type != 'index.rebuilt'),
-                          0)"""
+                          (SELECT MAX(seq) FROM events WHERE event_type NOT IN ({marks})),
+                          0)""",
+            FINGERPRINT_IGNORED_EVENT_TYPES,
         ).fetchone()
         return (int(row[0]), int(row[1]), int(row[2]))
 

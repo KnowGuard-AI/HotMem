@@ -163,9 +163,64 @@ Closing or restarting the MCP host closes only the `stdio` relay; the daemon and
 - **`X-HotMem-Store-Id` is a typo-safety assertion**, not a credential: it lets
   a client fail fast when it points at the wrong daemon. Authorization always
   comes from the bearer token and the credential's `store_id` binding.
-- **Revocation is immediate.** Management callers can revoke at runtime:
+- **Revocation is immediate and durable (#163).** Management callers can revoke at runtime:
   `hotmem policy revoke --url ... --caller caller-b` or `--approval <id>`, and
   `hotmem policy reload --url ...` to re-read the policy file.
+  - Revocations are stored as caller/approval ID tombstones in a
+    per-database file beside the database, `<db file>.revocations.json`
+    (for a mount, `hotmem.sqlite.revocations.json`; no tokens or digests), so
+    two databases in one directory never share tombstones. Startup and
+    every reload apply them, so neither a reload, a restart on the same mount,
+    nor restoring an older `policy.json` brings the access back. An
+    in-memory database (`--db :memory:`) keeps revocations only for the
+    process: responses report `durable: false` and `store_state: "in_memory"`,
+    and no file is read or written.
+  - Migration: an earlier directory-wide `revocations.json` (format 1 or 2) is
+    never deleted. Every database in that directory without its own store
+    starts from its tombstones (fail closed); clear them per database with
+    unrevoke. The first per-database write rewrites `revocations.json` as a
+    format 3 marker that keeps the same IDs, so older binaries refuse to
+    start in that directory instead of ignoring the per-database tombstones.
+  - Naming both `--caller` and `--approval` in one request persists both in a
+    single atomic store replacement, or neither.
+  - Only a management caller can unrevoke, so revoking the last active
+    management caller while authentication is enforced is rejected with 409
+    `last_management_caller` and changes nothing. Add another management
+    credential to `policy.json` and reload before revoking one.
+  - Reissue: tombstones are keyed by `caller_id`, so a rotated token under the
+    same `caller_id` stays revoked until an authorized unrevoke. Put the new
+    token in `policy.json` (removing the compromised one), reload, then
+    unrevoke the caller; unrevoke rebuilds access from the last loaded
+    policy, so unrevoking before the reload would restore the old token.
+  - `hotmem policy unrevoke --url ... --caller <id>` / `--approval <id>`
+    (`POST /v1/policy/unrevoke`, `manage`) is the only way to clear a
+    tombstone. Access is rebuilt from the daemon's last loaded policy: if
+    `policy.json` changed, reload first. A literal `revoked: true` in the
+    policy file stays in force and is listed in the response's
+    `still_revoked`. Revoking a caller also revokes approvals whose audience
+    names it, so an unrevoked approval can stay denied by a caller tombstone:
+    the response lists it in `blocked_by_revoked_callers` and the `note` says
+    to unrevoke those callers.
+  - The CLI prints `durable` and `audit_recorded` for every revoke/unrevoke,
+    and any `warning` or `note` on stderr. It exits nonzero when the change
+    is not durable (a persistence failure, or an in-memory database).
+  - If the store cannot be written, the request fails with
+    `revocation_not_durable` / `unrevoke_not_durable`, the in-memory denial
+    remains, and `store_state` says whether the file is `unchanged` or
+    `indeterminate` (replaced but not confirmed synced; retry to confirm). A
+    corrupt or unsupported store stops startup and rejects reload.
+  - Platform limits: on POSIX the store is written to a temp file, fsynced,
+    renamed over the store, and the directory is fsynced. Native Windows
+    instead fsyncs the temp file and requests a write-through
+    `MoveFileExW` replace. Its crash durability has not been tested on
+    Windows and is not claimed to match POSIX.
+  - Each revoke, unrevoke and persistence failure appends a non-secret
+    `policy.revoked`, `policy.unrevoked` or `policy.persistence_failed` event
+    (IDs, result, policy revision, exception class name). Only management
+    callers see these events in `/v1/events` and health activity. Audit append
+    failure does not change the outcome and is reported as
+    `audit_recorded: false`. The event log is bounded (hygiene trims it), so
+    these events are not a permanent audit trail.
 - **Exports are self-describing.** Scoped snapshot/package exports record their
   `scope`, `exported_count`, `omitted_count`, `redacted_count`, and
   `disclosure` summary in the manifest/metadata and redact host/database paths.
@@ -536,7 +591,8 @@ Every route on the daemon is registered in `DAEMON_ROUTE_INVENTORY` (`src/hotmem
 | `POST` | `/v1/vector-index/rebuild` | `manage` | Rebuild derived vector index |
 | `GET` | `/v1/vector-index/status` | `read` | Derived vector index status |
 | `DELETE` | `/v1/vector-index` | `manage` | Clear derived vector index |
-| `POST` | `/v1/policy/revoke` | `manage` | Immediately revoke a caller credential and/or share approval |
+| `POST` | `/v1/policy/revoke` | `manage` | Immediately and durably revoke a caller credential and/or share approval |
+| `POST` | `/v1/policy/unrevoke` | `manage` | Clear a durable caller and/or share approval revocation |
 | `POST` | `/v1/policy/reload` | `manage` | Reload the daemon policy file without restart |
 
 ---
