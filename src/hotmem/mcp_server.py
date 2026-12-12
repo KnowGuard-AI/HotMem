@@ -47,6 +47,7 @@ from hotmem.embed import (
     pack_embedding,
     resolve_embedder_from_config,
 )
+from hotmem.handoff.redact import scrub
 from hotmem.policy import (
     PolicyError,
     SessionEnvelope,
@@ -284,13 +285,13 @@ def create_server(
             if name == "handoff_hydrate":
                 return _handle_handoff_hydrate(active_state, arguments)
         except KeyError as err:
-            _trace.error("tool", f"missing required argument: {err}", detail={"tool": name})
+            _trace.error("tool", scrub(f"missing required argument: {err}"), detail={"tool": name})
             return _error(f"missing required argument: {err}")
         except PolicyError as err:
-            _trace.error("tool", f"{err.error}: {err.message}", detail={"tool": name})
+            _trace.error("tool", scrub(f"{err.error}: {err.message}"), detail={"tool": name})
             return _error(f"{err.error}: {err.message}")
         except (ValueError, AnnotationValidationError) as err:
-            _trace.error("tool", f"invalid argument: {err}", detail={"tool": name})
+            _trace.error("tool", scrub(f"invalid argument: {err}"), detail={"tool": name})
             return _error(f"invalid argument: {err}")
 
         return _error(f"unknown tool: {name}")
@@ -1171,8 +1172,12 @@ def _ok(payload: dict[str, Any]) -> CallToolResult:
 
 
 def _error(message: str) -> CallToolResult:
-    """Return a failed tool result as JSON text content with isError set."""
+    """Return a failed tool result as JSON text content with isError set.
+
+    Error text often echoes caller arguments; it passes through the shared
+    redaction engine so credential shapes never leave in a diagnostic (#165).
+    """
     return CallToolResult(
         isError=True,
-        content=[TextContent(type="text", text=json.dumps({"error": message}))],
+        content=[TextContent(type="text", text=json.dumps({"error": scrub(message)}))],
     )
