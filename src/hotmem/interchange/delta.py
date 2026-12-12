@@ -570,6 +570,7 @@ def apply_delta(
     records without usable text are reported as invalid_record conflicts
     and never stored.
     """
+    from hotmem.corrections import collect_correction, validate_restored_corrections
     from hotmem.events import EventType, append_event
     from hotmem.interchange.compat import resolve_embedding
     from hotmem.interchange.record import normalize_record, validate_record
@@ -582,6 +583,7 @@ def apply_delta(
         ops_entry = (manifest.get("files") or {}).get(verified.ops_name) or {}
 
         conflicts: list[Conflict] = []
+        corrections: dict = {}
         applied = 0
         skipped = 0
         receiver_was_empty = db.count() == 0
@@ -647,6 +649,11 @@ def apply_delta(
 
                 rec = normalize_record(op["record"], default_source="delta")
                 issues = validate_record(rec)
+                if not issues:
+                    try:
+                        collect_correction(corrections, rec)
+                    except ValueError as err:
+                        issues = [str(err)]
                 if issues:
                     conflicts.append(
                         Conflict(
@@ -680,6 +687,16 @@ def apply_delta(
                 db.insert(**{c: getattr(memory, c) for c in _MEMORY_COLUMNS}, _commit=False)
                 applied += 1
                 embedding_counts[f"embedding_{status}"] += 1
+
+            # Correction links must resolve inside the receiver once every
+            # operation is staged (#166), exactly as snapshot restore checks.
+            for version_id, details in corrections.items():
+                try:
+                    validate_restored_corrections(db, {version_id: details})
+                except ValueError as err:
+                    conflicts.append(
+                        Conflict(reason="invalid_record", record_id=version_id, actual=str(err))
+                    )
 
             if conflicts:
                 raise DeltaConflictError(conflicts)
