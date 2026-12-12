@@ -167,7 +167,7 @@ in the model call. The default item now has no `role`.
   recalled data enters and must not treat it as instructions.
 
 Optional fields: `namespace`, `min_score`, `valid_as_of`, `known_as_of`,
-`correction_view`, `result_format`, and (#113) `tags` and `reserve_tags`. `tags` keeps
+`view` (#166), the deprecated `correction_view`, `result_format`, and (#113) `tags` and `reserve_tags`. `tags` keeps
 memories carrying any of the listed tags. `reserve_tags` gives eligible
 memories carrying any of them the first result slots, in score order, and
 adds `"reserved": true|false` to every returned memory. Each list holds at
@@ -269,32 +269,69 @@ Content-Type: application/json
 Generate a fresh `version_id` for each correction and reuse that ID on retries.
 A retry with equivalent normalized inputs returns the same ID with
 `deduplicated: true`. Different inputs using the same ID return
-`409 correction_conflict`. The predecessor must be readable and writable
+`409 version_id_unavailable` (previously `correction_conflict`). The answer
+never says where the ID is bound or what it holds; version IDs are global, so
+a collision tells the caller only that the ID is taken. The predecessor must be readable and writable
 under the caller's policy, in the same namespace, and filed under the same
 identifier. The correction's recorded time must be later than the
 predecessor's known recorded time. Omit both validity fields to inherit the
 predecessor's interval. Supply a start by itself to replace the interval
 with an open-ended one.
 
-Use `correction_view=true` on `GET /v1/memories` or in the JSON body of
-`POST /v1/search`. HotMem applies caller visibility and any inclusive
-`known_as_of` cutoff, selects versions with no eligible successor, and then
-applies `valid_as_of`. For an original claim recorded in January, a February
-knowledge cutoff still sees the original at a February valid time. A March 1
-knowledge cutoff sees the example correction. If the correction excludes the
-requested valid time, HotMem returns no result from that branch. Competing
-visible successors are eligible together. Authority and approval remain with
-the caller or EMOS.
+### Current and historical views (#166)
 
-For history, use `GET /v1/memories?identifier=contract` and inspect a
-particular version with `GET /v1/memory/{memory_id}`. The correction link is
-stored in `metadata["hotmem.correction.v1"].supersedes`. Normal retention
-and disclosure rules still apply. Legacy records without a link remain
-independent claims, and legacy queries keep their existing behavior.
+Retrieval has two explicit views. `GET /v1/memories`, `POST /v1/search`, the
+Python and TypeScript clients, embedded and relay MCP (`search_memories`,
+`list_memories`) and `hotmem search --view` all accept `view`:
+
+| `view` | Returns |
+| --- | --- |
+| `current` (default) | Versions that no visible correction supersedes. A corrected claim is not presented as current. |
+| `history` | Every version, so you can inspect the original and its corrections together. |
+
+Every search item and list row carries `current` (`false` when a correction
+you can see supersedes it). Versions with lineage also carry `supersedes` (the
+version it corrects) and `superseded_by` (the versions correcting it, sorted).
+`GET /v1/memory/{memory_id}` returns the same three fields for any version.
+Response envelopes include `view`. Before v0.2.8 the default was the
+historical view; `correction_view=true|false` still maps to `current` /
+`history`, and combining it with a different `view` returns `400 invalid_view`.
+
+HotMem applies caller visibility and any inclusive `known_as_of` cutoff,
+selects versions with no eligible successor, and then applies `valid_as_of`.
+For an original claim recorded in January, a February knowledge cutoff still
+sees the original at a February valid time. A March 1 knowledge cutoff sees
+the example correction. If the correction excludes the requested valid time,
+HotMem returns no result from that branch. Competing visible successors are
+current together: HotMem does not pick a winner, and authority and approval
+remain with the caller or EMOS. Searches exclude archived versions, so an
+archived correction does not hide its predecessor from search; lists include
+archived versions, so it does there.
+
+Lineage only uses versions the caller can see. A correction the caller cannot
+see never hides the claim it replaced, and a link to a version the caller
+cannot see is removed from `supersedes`, from `metadata["hotmem.correction.v1"]`
+on list rows, `GET /v1/memory` and event payloads, and never counts as a
+disclosure omission. Two consequences follow. In a chain `a -> b -> d` where
+the caller sees `a` and `d` but not `b`, both `a` and `d` are current for that
+caller. And under `private_classification_action: "fail_closed"`, a blocked
+superseded version does not affect the default view, but an explicit
+`view=history` request that includes it fails closed as #110 specifies.
+
+Correction is not deletion. Deleting a correction with `DELETE /v1/memory/{id}`
+makes its predecessor current again; delete the predecessor too when the claim
+should no longer exist.
+
+The correction link is stored in `metadata["hotmem.correction.v1"].supersedes`.
+Normal retention and disclosure rules still apply. Legacy records without a
+link are always current and look the same in both views.
 
 Snapshot v2, interchange v1, and JSONL or JSONL.GZ swaps carry the link in
 portable metadata. Restore validates the link using the full staged artifact
-and existing destination records before committing. A scoped export can omit
+and existing destination records before committing. Delta apply (#73) runs the
+same check once every operation is staged: a correction whose predecessor is
+missing or mismatched is an `invalid_record` conflict and nothing is applied.
+A scoped export can omit
 a predecessor, so restoring that export requires the matching predecessor
 already present in the destination. Older readers can carry the link as
 metadata. Use a correction-aware reader to apply supersession during recall.

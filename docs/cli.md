@@ -46,6 +46,12 @@ claims. Moving the validity time to April 1 excludes the original terms,
 whose interval ends at that instant. Use `--url` in place of `--db` to run
 the same commands against a daemon. See the [API temporal contract](api.md#temporal-retrieval-142).
 
+These two `add` calls are independent claims. A correction recorded with
+`POST /v1/corrections` supersedes its predecessor, and `hotmem search` then
+returns only the current version; pass `--view history` to see every version
+with its `current`, `supersedes` and `superseded_by` lineage. See
+[current and historical views](api.md#current-and-historical-views-166).
+
 ## 3. Compatibility Rules
 
 - `hydrate` and `snapshot` keep JSONL support.

@@ -51,6 +51,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
+- **BREAKING: the current claim view is the default (#166):** search and list
+  (HTTP, Python and TypeScript clients, embedded and relay MCP, `hotmem
+  search`, `handoff receive --query`, task-sync recall) no longer return a
+  version that a visible correction supersedes. `view="history"` returns every
+  version. Items and rows carry `current`, plus `supersedes` /
+  `superseded_by` when there is visible lineage; `GET /v1/memory/{id}` returns
+  the same fields and envelopes add `view`. `correction_view` remains as a
+  deprecated alias. Lineage only uses versions the caller can see: a hidden
+  correction never hides its predecessor, links to hidden versions are removed
+  from list rows, get and event payloads, superseded rows are not disclosure
+  omissions, and fail-closed policy on a superseded version no longer fails a
+  default read. A conflicting correction `version_id` returns
+  `409 version_id_unavailable` without naming where the ID is bound. Delta
+  apply validates correction links like snapshot restore. The current view
+  keeps the vector index and only reads correction-bearing rows, so stores
+  without corrections take the existing search path. Deleting a correction
+  still makes its predecessor current. **Migration:** pass `view="history"`
+  (or `correction_view=false`) where the old all-versions list was intended.
 - **BREAKING: recalled memories are untrusted data (#164):** search results
   from HTTP, the Python and TypeScript clients, embedded and relay MCP, the
   CLI and `handoff receive --query` no longer carry `"role": "system"`. Each
