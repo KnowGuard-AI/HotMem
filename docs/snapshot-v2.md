@@ -422,7 +422,9 @@ delete` sequences without duplicate application or deleted-record resurrection:
      "observational"`)**: `memory.deduplicated`, `memory.promotion`,
      `memory.candidate`, `snapshot.imported`, `bundle.imported`,
      `bundle.discovered`, `hygiene.checked`, `hygiene.warning`, `index.rebuilt`,
-     `sync.applied`, and `handoff.applied`. Observational events are never
+     `sync.applied`, and `handoff.applied`. Since #168 HotMem no longer writes
+     `hygiene.*` events; existing ones remain valid observational events.
+     Observational events are never
      applied as state transitions during replay, and replay cursors rejecting
      non-reconstructing `event_types` fail closed with
      `ReplayCursorError(reason="non_reconstructing_event_type")`.

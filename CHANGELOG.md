@@ -84,6 +84,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **`GET /v1/hygiene` is read-only (#168):** the endpoint no longer appends
+  `hygiene.checked`/`hygiene.warning` events or trims the event log to the
+  newest 10,000 entries for write-capable or unauthenticated callers. The
+  diagnostic response is unchanged and repeated reads are stable. Because the
+  trim was the only production retention path, the event log now grows until
+  the explicit, authorized maintenance action in
+  [#167](https://github.com/KnowGuard-AI/HotMem/issues/167) (v0.2.9) exists. A
+  GET no longer advances `trimmed_through_seq`, so it cannot invalidate replay
+  cursors (`stale_base`) or mark the vector index stale.
 - **`--mount` with `--db` (#113):** v0.2.7 `serve` refused the pair outright,
   even when `--db` (often a global `HOTMEM_DB`) named the mount's own
   `hotmem.sqlite`. That redundant pair is now accepted and the mount is

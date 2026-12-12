@@ -219,8 +219,10 @@ Closing or restarting the MCP host closes only the `stdio` relay; the daemon and
     (IDs, result, policy revision, exception class name). Only management
     callers see these events in `/v1/events` and health activity. Audit append
     failure does not change the outcome and is reported as
-    `audit_recorded: false`. The event log is bounded (hygiene trims it), so
-    these events are not a permanent audit trail.
+    `audit_recorded: false`. These events are not a permanent audit trail:
+    `GET /v1/hygiene` no longer trims the log (#168), so the event log grows
+    until the explicit, authorized retention maintenance tracked in
+    [#167](https://github.com/KnowGuard-AI/HotMem/issues/167) exists.
 - **Exports are self-describing.** Scoped snapshot/package exports record their
   `scope`, `exported_count`, `omitted_count`, `redacted_count`, and
   `disclosure` summary in the manifest/metadata and redact host/database paths.
@@ -581,7 +583,7 @@ Every route on the daemon is registered in `DAEMON_ROUTE_INVENTORY` (`src/hotmem
 | `GET` | `/v1/files` | `read` | List file-backed references visible to caller |
 | `GET` | `/v1/bundles` | `manage` | List indexed bundles |
 | `POST` | `/v1/discover` | `manage` | Scan directory root for bundles |
-| `GET` | `/v1/hygiene` | `read` | Run store hygiene check |
+| `GET` | `/v1/hygiene` | `read` | Run store hygiene check (read-only; never writes events or trims the log) |
 | `GET` | `/v1/events` | `read` | Scoped activity stream with `store_id`, `runtime_generation`, `policy_revision` (strips raw `fact_text` & `embedding_b64`) |
 | `POST` | `/v1/memory/{memory_id}/promote` | `promote` | Lifecycle state transition (`HOT` -> `READY` -> `PROMOTED` -> `ARCHIVED`) |
 | `POST` | `/v1/memory/{memory_id}/candidate` | `promote` | Flag/unflag promotion candidate |

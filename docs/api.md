@@ -40,8 +40,11 @@ unauthenticated embedded server and are intentional for multi-caller use:
   responses include `policy_enforced: true` and `policy_revision`;
   `total_memory_count` is non-zero only for management callers.
 - `GET /v1/bundles` and `POST /v1/discover` require management authority.
-- `GET /v1/hygiene` reports only the caller's visible rows and does not write
-  audit events for read-only callers.
+- `GET /v1/hygiene` reports only the caller's visible rows and is read-only
+  for every caller (#168): it never appends events, trims the event log, or
+  changes any persisted state, so repeated reads return the same diagnostics.
+  Event retention is a separate, explicitly authorized maintenance action
+  tracked in [#167](https://github.com/KnowGuard-AI/HotMem/issues/167).
 - `POST /v1/snapshot` records `scope` (`exported_count`,
   `scope_omitted_count`, `disclosure_omitted_count`, `omitted_count`,
   `redacted_count`) in the manifest/metadata and redacts host/database paths.
