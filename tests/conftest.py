@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import pytest
@@ -77,3 +78,77 @@ def app_client(tmp_path: Path, fixture_file: Path):
         c.mount_dir = mount  # type: ignore[attr-defined]
         c.fixture_path = target  # type: ignore[attr-defined]
         yield c
+
+
+class _LogCapture(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(level=logging.DEBUG)
+        self.lines: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.lines.append(self.format(record))
+
+    @property
+    def text(self) -> str:
+        return "\n".join(self.lines)
+
+
+@pytest.fixture
+def hotmem_logs():
+    """Capture every HotMem trace line, including its JSON detail payload.
+
+    Used to prove sensitive values (credentials, #165; private-session query
+    text, #160) never reach logs.
+    """
+    from hotmem.trace import _JsonFormatter
+
+    handler = _LogCapture()
+    handler.setFormatter(_JsonFormatter())
+    loggers = [
+        logging.getLogger(name)
+        for name in list(logging.Logger.manager.loggerDict)
+        if name.startswith("hotmem.")
+    ]
+    for logger in loggers:
+        logger.addHandler(handler)
+    yield handler
+    for logger in loggers:
+        logger.removeHandler(handler)
+
+
+DURABLE_TABLES = (
+    "memories",
+    "events",
+    "store_meta",
+    "operation_ledger",
+    "memory_tombstones",
+    "memory_replay_watermarks",
+    "bundle_index",
+    "handoff_ledger",
+    "sync_checkpoints",
+)
+
+
+def _capture_durable_state(db_path: Path) -> dict[str, list[tuple]]:
+    import sqlite3
+
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        present = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        return {
+            table: sorted(conn.execute(f"SELECT * FROM {table}").fetchall(), key=repr)
+            for table in DURABLE_TABLES
+            if table in present
+        }
+    finally:
+        conn.close()
+
+
+@pytest.fixture
+def durable_state():
+    """Return a function capturing every row of every durable table (#160, #168).
+
+    Reads through an independent read-only connection, so the capture itself
+    cannot change the store.
+    """
+    return _capture_durable_state

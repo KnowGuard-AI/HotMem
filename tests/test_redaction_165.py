@@ -19,7 +19,6 @@ Covers, for one shared engine:
 from __future__ import annotations
 
 import json
-import logging
 import time
 from pathlib import Path
 
@@ -335,34 +334,6 @@ _OWNER = {
 _READER = {"Authorization": "Bearer tok-reader", "X-HotMem-Store-Id": "store-165"}
 
 
-class _Capture(logging.Handler):
-    def __init__(self) -> None:
-        super().__init__(level=logging.DEBUG)
-        self.lines: list[str] = []
-
-    def emit(self, record: logging.LogRecord) -> None:
-        self.lines.append(self.format(record))
-
-
-@pytest.fixture
-def hotmem_logs():
-    """Capture every HotMem tracer, including the JSON detail payloads."""
-    from hotmem.trace import _JsonFormatter
-
-    handler = _Capture()
-    handler.setFormatter(_JsonFormatter())
-    loggers = [
-        logging.getLogger(name)
-        for name in list(logging.Logger.manager.loggerDict)
-        if name.startswith("hotmem.")
-    ]
-    for logger in loggers:
-        logger.addHandler(handler)
-    yield handler
-    for logger in loggers:
-        logger.removeHandler(handler)
-
-
 def test_disclosure_boundary_redacts_every_vendor_in_search_list_get(tmp_path: Path, hotmem_logs):
     from hotmem.server import create_app
 
@@ -404,7 +375,7 @@ def test_disclosure_boundary_redacts_every_vendor_in_search_list_get(tmp_path: P
     assert search["disclosure"]["redacted_count"] >= 2
     assert got["metadata"]["env"] == [{"name": "NPM_TOKEN", "value": PREFIXED}]
     assert got["metadata"]["nested"] == {"value": PREFIXED}
-    logs = "\n".join(hotmem_logs.lines)
+    logs = hotmem_logs.text
     assert all(v not in logs for v in VENDORS.values())
     for body in (search, listing):
         assert all(v not in json.dumps(body["disclosure"]) for v in VENDORS.values())
@@ -506,7 +477,7 @@ def test_handoff_package_files_never_contain_vendor_secrets(tmp_path: Path, hotm
     assert note_entry["artifacts"] == [{"path": "ops/.npmrc", "note": PREFIXED}]
     assert verify_handoff(out).memory_count == 1
     assert result.package_id == manifest["package_id"]
-    logs = "\n".join(hotmem_logs.lines)
+    logs = hotmem_logs.text
     assert all(v not in logs for v in VENDORS.values())
 
 

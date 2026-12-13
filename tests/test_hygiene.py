@@ -121,35 +121,6 @@ def test_hygiene_report_to_dict(tmp_db: MemoryDB):
     assert "info_count" in d
 
 
-_DURABLE_TABLES = (
-    "memories",
-    "events",
-    "store_meta",
-    "operation_ledger",
-    "memory_tombstones",
-    "memory_replay_watermarks",
-    "bundle_index",
-    "handoff_ledger",
-    "sync_checkpoints",
-)
-
-
-def _durable_state(db_path: Path) -> dict[str, list[tuple]]:
-    """Every row of every durable table, read through an independent connection."""
-    import sqlite3
-
-    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    try:
-        present = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        state: dict[str, list[tuple]] = {}
-        for table in _DURABLE_TABLES:
-            if table in present:
-                state[table] = sorted(conn.execute(f"SELECT * FROM {table}").fetchall(), key=repr)
-        return state
-    finally:
-        conn.close()
-
-
 def _hygiene_policy():
     from hotmem.policy import CallerCredential, PolicyConfig
 
@@ -171,7 +142,7 @@ def _hygiene_policy():
 
 
 @pytest.mark.parametrize("token", [None, "tok-rw", "tok-ro", "tok-scoped", "tok-mgmt"])
-def test_hygiene_get_never_changes_durable_state(tmp_path: Path, token: str | None):
+def test_hygiene_get_never_changes_durable_state(tmp_path: Path, token: str | None, durable_state):
     """#168: repeated hygiene GETs leave rows, events and metadata byte-identical,
     including across a restart, for every caller class and with no policy."""
     from hotmem.events import EventType, append_event
@@ -224,7 +195,7 @@ def test_hygiene_get_never_changes_durable_state(tmp_path: Path, token: str | No
         rt_db._conn.commit()
     backing.unlink()  # produces an error-severity warning (missing backing file)
 
-    before = _durable_state(db_path)
+    before = durable_state(db_path)
     assert len(before["events"]) > 10_000
     with TestClient(app()) as c:
         first = c.get("/v1/hygiene", headers=headers)
@@ -232,12 +203,12 @@ def test_hygiene_get_never_changes_durable_state(tmp_path: Path, token: str | No
         bodies = [first.json()] + [c.get("/v1/hygiene", headers=headers).json() for _ in range(2)]
     assert all(body == bodies[0] for body in bodies), "repeated hygiene reads must be stable"
     assert {"warnings", "stats", "warning_count", "error_count"} <= set(bodies[0])
-    assert _durable_state(db_path) == before
+    assert durable_state(db_path) == before
 
     # Restart and read back: the durable store still matches the pre-GET capture.
     with TestClient(app()) as c:
         assert c.get("/v1/hygiene", headers=headers).json() == bodies[0]
-    assert _durable_state(db_path) == before
+    assert durable_state(db_path) == before
 
 
 def test_warnings_do_not_alter_existing_api(app_client_with_data: TestClient):
