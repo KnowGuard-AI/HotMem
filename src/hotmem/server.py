@@ -319,6 +319,8 @@ _READ_ONLY_POST_ROUTES = re.compile(
 
 
 def _resolve_caller(runtime: HotMemRuntime, request: Request) -> CallerContext:
+    if (resolved := getattr(request.state, "session_caller", None)) is not None:
+        return resolved
     return runtime.resolve_caller(
         token=_extract_token(request),
         requested_store_id=request.headers.get("x-hotmem-store-id"),
@@ -406,9 +408,13 @@ def create_app(
         with Timer() as t:
             response = await call_next(request)
         response.headers["X-HotMem-Trace-Id"] = trace_id
+        caller = getattr(request.state, "session_caller", None)
+        if caller is not None and caller.session_mode is not None:
+            return response
+        route = getattr(request.scope.get("route"), "path", "<unmatched>")
         _trace.info(
             "request",
-            f"{request.method} {request.url.path}",
+            route,
             detail={"ms": round(t.ms, 2), "status": response.status_code},
             trace_id=trace_id,
         )
@@ -416,19 +422,25 @@ def create_app(
 
     @app.middleware("http")
     async def session_mode_middleware(request: Request, call_next):
+        import asyncio
+
         # Session modes (#160) are checked before routing and body parsing,
         # so an amnesia request never reaches a handler, a read-only session
         # cannot be probed through validation errors, and a changed mode is
         # refused even for malformed requests.
-        if request.headers.get("x-hotmem-session-mode") and request.url.path.startswith("/v1/"):
+        if request.url.path.startswith("/v1/") and (
+            request.headers.get("x-hotmem-session-mode")
+            or request.headers.get("x-hotmem-session-id")
+        ):
             try:
-                ctx = _resolve_caller(owned_runtime, request)
+                ctx = await asyncio.to_thread(_resolve_caller, owned_runtime, request)
                 if (
                     ctx.session_mode == "read-only"
                     and request.method not in ("GET", "HEAD")
                     and not _READ_ONLY_POST_ROUTES.match(request.url.path)
                 ):
                     ctx.require_operation("write")
+                request.state.session_caller = ctx
             except PolicyError as exc:
                 return JSONResponse(status_code=exc.status_code, content=exc.to_dict())
         return await call_next(request)
@@ -440,6 +452,13 @@ def create_app(
         import asyncio
 
         ctx = _resolve_caller(owned_runtime, request)
+        if request.headers.get("x-hotmem-session-check") == "write":
+            if not ctx.session_id:
+                raise PolicyError(400, "session_id_required", "a session ID is required")
+            ctx.require_operation("write")
+            # Check the same default or explicit namespace that an add would use.
+            _ = ctx.effective_write_namespace
+            return Response(status_code=204)
         return await asyncio.to_thread(owned_runtime.health, ctx)
 
     @app.post("/v1/add")

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from pathlib import Path
 
 import httpx
@@ -168,6 +169,43 @@ def test_mode_is_frozen_for_the_session(store):
     ] == ("session_amnesia")
 
 
+@pytest.mark.parametrize("mode", SESSION_MODES)
+def test_mode_is_frozen_across_daemon_restart(tmp_path, durable_state, mode):
+    db = tmp_path / "restart.sqlite"
+    native_session = "raw-session-identifier-canary"
+    write = {"identifier": "ops/task", "fact": "private-task-canary"}
+    with TestClient(create_app(db, base_dir=tmp_path)) as c:
+        assert c.get("/v1/health", headers=_hdr(mode, native_session)).status_code == (
+            403 if mode == "amnesia" else 200
+        )
+    before = durable_state(db)
+    with TestClient(create_app(db, base_dir=tmp_path)) as c:
+        omitted = c.post("/v1/add", headers=_hdr(None, native_session), content=b"malformed")
+        assert omitted.status_code == 409
+        assert omitted.json()["error"] == "session_mode_changed"
+        body_only = c.post("/v1/add", json={**write, "session_id": native_session})
+        assert body_only.status_code == 409
+        assert body_only.json()["error"] == "session_mode_changed"
+        resumed = c.get("/v1/health", headers=_hdr(mode, native_session))
+        assert resumed.status_code == (403 if mode == "amnesia" else 200)
+    assert durable_state(db) == before
+    registry = tmp_path / "restart.sqlite.session-modes.sqlite3"
+    assert native_session.encode() not in registry.read_bytes()
+    assert b"private-task-canary" not in registry.read_bytes()
+
+
+def test_http_trace_never_contains_raw_path_or_query(store, hotmem_logs):
+    for mode in (None, *SESSION_MODES):
+        headers = _hdr(mode, f"trace-{mode}")
+        store.get("/v1/memory/raw-path-canary?identifier=raw-query-canary", headers=headers)
+        store.get("/v1/unmatched/raw-unknown-canary", headers=headers)
+    assert all(
+        canary not in hotmem_logs.text
+        for canary in ("raw-path-canary", "raw-query-canary", "raw-unknown-canary")
+    )
+    assert "/v1/memory/{memory_id}" in hotmem_logs.text
+
+
 def test_mode_requires_a_session_and_a_known_value(store):
     no_session = store.post(
         "/v1/search", headers={"X-HotMem-Session-Mode": "read-only"}, json={"query": QUERY}
@@ -303,6 +341,7 @@ def _mcp_call(server, name: str, arguments: dict):
 
 
 def _relay(app, mode: str, seen: list[str]):
+    pytest.importorskip("mcp", reason="requires the optional [mcp] extra")
     from hotmem.mcp_server import create_relay_server
 
     async def record(request: httpx.Request):
@@ -343,6 +382,7 @@ def test_relay_amnesia_exposes_no_tools_and_never_calls_the_daemon(store):
 
 
 def test_embedded_amnesia_never_opens_or_creates_the_store(tmp_path: Path, monkeypatch):
+    pytest.importorskip("mcp", reason="requires the optional [mcp] extra")
     import hotmem.mcp_server as mcp_mod
 
     calls: list[dict] = []
@@ -364,6 +404,7 @@ def test_embedded_amnesia_never_opens_or_creates_the_store(tmp_path: Path, monke
 
 
 def test_embedded_read_only_mode_implies_read_only_tools(tmp_path: Path, monkeypatch):
+    pytest.importorskip("mcp", reason="requires the optional [mcp] extra")
     import hotmem.mcp_server as mcp_mod
     from hotmem.db import MemoryDB
 
@@ -378,6 +419,43 @@ def test_embedded_read_only_mode_implies_read_only_tools(tmp_path: Path, monkeyp
     result = CliRunner().invoke(main, ["mcp", "--db", str(db_path), "--session-mode", "read-only"])
     assert result.exit_code == 0, result.output
     assert calls[0]["read_only"] is True and calls[0]["session_mode"] == "read-only"
+
+
+def test_embedded_private_cli_applies_namespace(store, monkeypatch, tmp_path):
+    pytest.importorskip("mcp")
+    from hotmem import mcp_server
+
+    for namespace in ("ops/a", "ops/b"):
+        store.post(
+            "/v1/add",
+            headers={"X-HotMem-Namespace": namespace},
+            json={"identifier": "case/task", "fact": f"Deploy task {namespace}"},
+        ).raise_for_status()
+    seen = []
+
+    async def serve(server):
+        for tool, arguments in (
+            ("list_memories", {"identifier": "case/task"}),
+            ("search_memories", {"query": "Deploy task"}),
+            ("search_memories", {"query": "Deploy task", "namespace": "ops/b"}),
+        ):
+            result = await asyncio.to_thread(_mcp_call, server, tool, arguments)
+            assert not result.isError
+            seen.append(json.loads(result.content[0].text)["memories"])
+
+    monkeypatch.setattr(mcp_server, "_serve_stdio", serve)
+    monkeypatch.setenv("HOTMEM_TASK_SYNC_STATE", str(tmp_path / "task-sync.sqlite3"))
+    args = ["mcp", "--db", str(store.db_path), "--namespace", "ops/a", "--session", "embedded-id"]
+    runner = CliRunner()
+    result = runner.invoke(main, [*args, "--session-mode", "read-only"])
+    assert result.exit_code == 0, result.output
+    listed, searched, denied = seen
+    assert [row["fact_text"] for row in listed] == ["Deploy task ops/a"]
+    assert "Deploy task ops/b" not in json.dumps(searched)
+    assert len(searched) == 1 and denied == []
+    dropped_mode = runner.invoke(main, args)
+    assert dropped_mode.exit_code == 1
+    assert "session_mode_changed" in dropped_mode.output
 
 
 # -- task-sync hooks, compaction and the retry queue ----------------------------------
@@ -408,13 +486,29 @@ def _post_tool_use() -> dict:
     }
 
 
-def _daemon_factory(app, seen: list[dict]):
+def _daemon_factory(app, seen: list[dict], observe=None):
     def factory(_url, **kwargs):
         seen.append(kwargs)
         real = HotMemClient("http://testserver", **kwargs)
-        headers = dict(real._client.headers)
+
+        def transmit(request):
+            if observe is not None:
+                observe(request)
+
+            async def send():
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as client:
+                    result = await client.send(request)
+                    return httpx.Response(
+                        result.status_code, headers=result.headers, content=result.content
+                    )
+
+            return asyncio.run(send())
+
+        headers = real._client.headers
         real._client.close()
-        real._client = TestClient(app, base_url="http://testserver", headers=headers)
+        real._client = httpx.Client(
+            base_url="http://testserver", headers=headers, transport=httpx.MockTransport(transmit)
+        )
         return real
 
     return factory
@@ -495,3 +589,106 @@ def test_task_sync_read_only_recalls_but_never_queues_or_writes(
     assert seen and all(kw.get("session_mode") == "read-only" for kw in seen)
     assert all(kw.get("session_id") == "claude-private" for kw in seen)
     assert "zebra-canary" not in hotmem_logs.text
+
+
+@pytest.mark.parametrize("mode", SESSION_MODES)
+def test_task_hook_refuses_omitted_mode_without_opening_outbox(tmp_path, monkeypatch, mode):
+    import hotmem.cli as cli_mod
+
+    state = tmp_path / "outbox.sqlite3"
+    monkeypatch.setenv("HOTMEM_TASK_SYNC_STATE", str(state))
+    monkeypatch.delenv("HOTMEM_SESSION_MODE", raising=False)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("private hook must not call a daemon for PostToolUse")
+
+    monkeypatch.setattr(cli_mod, "_make_daemon_client", unexpected)
+    args = _task_sync_args(mode)
+    event = json.dumps(_post_tool_use())
+    assert CliRunner().invoke(main, args, input=event).exit_code == 0
+    change = CliRunner().invoke(main, args[:-2], input=event)
+    assert change.exit_code == 1 and "session_mode_changed" in change.output
+    assert not state.exists()
+    registry = tmp_path / "outbox.sqlite3.session-modes.sqlite3"
+    assert b"claude-private" not in registry.read_bytes()
+    assert b"zebra-canary" not in registry.read_bytes()
+
+
+def test_task_hook_checks_daemon_private_mode_before_enqueue(store, tmp_path, monkeypatch):
+    import hotmem.cli as cli_mod
+
+    state = tmp_path / "task-sync.sqlite3"
+    monkeypatch.setenv("HOTMEM_TASK_SYNC_STATE", str(state))
+    assert store.get("/v1/health", headers=_hdr("read-only", "claude-private")).is_success
+    requests = []
+    monkeypatch.setattr(
+        cli_mod, "_make_daemon_client", _daemon_factory(store.app_ref, [], requests.append)
+    )
+    result = CliRunner().invoke(
+        main, _task_sync_args("read-only")[:-2], input=json.dumps(_post_tool_use())
+    )
+    assert result.exit_code == 1, result.output
+    assert "event was not queued" in result.output
+    assert [(r.method, r.url.path, r.content) for r in requests] == [("GET", "/v1/health", b"")]
+    assert requests[0].headers["X-HotMem-Session-Id"] == "claude-private"
+    assert not state.exists()
+
+
+def test_task_hook_offline_requires_prior_confirmation(store, tmp_path, monkeypatch):
+    import hotmem.cli as cli_mod
+
+    state = tmp_path / "task-sync.sqlite3"
+    monkeypatch.setenv("HOTMEM_TASK_SYNC_STATE", str(state))
+    online = False
+
+    def observe(request):
+        if not online:
+            raise httpx.ConnectError("offline", request=request)
+
+    monkeypatch.setattr(cli_mod, "_make_daemon_client", _daemon_factory(store.app_ref, [], observe))
+    runner = CliRunner()
+    args = _task_sync_args("read-only")[:-2]
+    event = _post_tool_use()
+    first = runner.invoke(main, args, input=json.dumps(event))
+    assert first.exit_code == 1 and "confirmed writable online" in first.output
+    assert not state.exists()
+
+    online = True
+    first_online = runner.invoke(main, args, input=json.dumps(event))
+    assert first_online.exit_code == 0, first_online.output
+
+    online = False
+    event["tool_use_id"] = "evt-offline"
+    queued = runner.invoke(main, args, input=json.dumps(event))
+    assert queued.exit_code == 1 and "remains queued" in queued.output
+    with sqlite3.connect(state) as conn:
+        assert conn.execute("SELECT mode_checked FROM task_sync_outbox").fetchall() == [(1,)]
+
+    # Replay starts with an empty process-local client and uses the original native ID.
+    online = True
+    replayed = runner.invoke(main, [*args, "--flush"])
+    assert replayed.exit_code == 0 and json.loads(replayed.stdout) == {"flushed": 1}
+
+
+def test_legacy_task_outbox_rows_are_not_replayed(store, tmp_path, monkeypatch):
+    import hotmem.cli as cli_mod
+
+    state = tmp_path / "task-sync.sqlite3"
+    monkeypatch.setenv("HOTMEM_TASK_SYNC_STATE", str(state))
+    with sqlite3.connect(state) as conn:
+        conn.execute(
+            "CREATE TABLE task_sync_outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "stream TEXT NOT NULL, scope TEXT NOT NULL, operation_key TEXT NOT NULL, "
+            "payload TEXT NOT NULL, UNIQUE(scope, operation_key))"
+        )
+        conn.execute(
+            "INSERT INTO task_sync_outbox(stream, scope, operation_key, payload) "
+            "VALUES ('stream', 'scope', 'id', 'legacy-private-canary')"
+        )
+    requests = []
+    monkeypatch.setattr(
+        cli_mod, "_make_daemon_client", _daemon_factory(store.app_ref, [], requests.append)
+    )
+    result = CliRunner().invoke(main, [*_task_sync_args("read-only")[:-2], "--flush"])
+    assert result.exit_code == 0 and json.loads(result.stdout) == {"flushed": 0}
+    assert not requests and b"legacy-private-canary" not in state.read_bytes()

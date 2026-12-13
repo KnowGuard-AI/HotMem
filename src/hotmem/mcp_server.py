@@ -308,13 +308,18 @@ def create_server(
             if name == "handoff_hydrate":
                 return _handle_handoff_hydrate(active_state, arguments)
         except KeyError as err:
-            _trace.error("tool", scrub(f"missing required argument: {err}"), detail={"tool": name})
+            if session_mode is None:
+                _trace.error(
+                    "tool", scrub(f"missing required argument: {err}"), detail={"tool": name}
+                )
             return _error(f"missing required argument: {err}")
         except PolicyError as err:
-            _trace.error("tool", scrub(f"{err.error}: {err.message}"), detail={"tool": name})
+            if session_mode is None:
+                _trace.error("tool", scrub(f"{err.error}: {err.message}"), detail={"tool": name})
             return _error(f"{err.error}: {err.message}")
         except (ValueError, AnnotationValidationError) as err:
-            _trace.error("tool", scrub(f"invalid argument: {err}"), detail={"tool": name})
+            if session_mode is None:
+                _trace.error("tool", scrub(f"invalid argument: {err}"), detail={"tool": name})
             return _error(f"invalid argument: {err}")
 
         return _error(f"unknown tool: {name}")
@@ -330,6 +335,7 @@ async def run(
     reranker: Reranker | None = None,
     read_only: bool = False,
     session_mode: str | None = None,
+    namespace: str | None = None,
 ) -> None:
     """Start the HotMem MCP server on stdio transport (embedded compatibility mode)."""
     db_path = str(db_path)
@@ -339,6 +345,8 @@ async def run(
         _trace.info("startup", "mcp server ready in amnesia mode; store not opened")
         await _serve_stdio(_amnesia_server())
         return
+    if namespace is not None:
+        namespace = validate_context_field("namespace", namespace, allow_empty=False)
 
     state = _ServerState()
     state.db_path = db_path
@@ -380,7 +388,11 @@ async def run(
     _trace.info(
         "startup",
         "mcp server ready",
-        detail={"db_path": db_path, "swap_path": swap_path, "read_only": read_only},
+        detail=(
+            {"db_path": db_path, "swap_path": swap_path, "read_only": read_only}
+            if session_mode is None
+            else None
+        ),
     )
 
     server = create_server(
@@ -390,13 +402,19 @@ async def run(
         reranker=reranker,
         state=state,
         read_only=read_only,
+        session_mode=session_mode,
+        namespace=namespace,
     )
 
     try:
         await _serve_stdio(server)
     finally:
         close_store()
-        _trace.info("shutdown", "mcp server closed", detail={"db_path": db_path})
+        _trace.info(
+            "shutdown",
+            "mcp server closed",
+            detail={"db_path": db_path} if session_mode is None else None,
+        )
 
 
 async def _serve_stdio(server: Server) -> None:
@@ -543,6 +561,12 @@ def create_relay_server(
     """
     from hotmem.client import AsyncHotMemClient, require_untrusted_recall
 
+    if client is not None:
+        client_mode = getattr(client, "session_mode", None)
+        if session_mode == "read-only" and client_mode != session_mode:
+            raise ValueError("a read-only relay requires a read-only daemon client")
+        if session_mode is None:
+            session_mode = client_mode
     read_only = _effective_read_only(read_only, session_mode)
     if session_mode is not None and client is None and not session_id:
         # The daemon freezes a mode per session, so a relay needs one ID.
@@ -806,18 +830,21 @@ async def run_relay(
     _trace.info(
         "startup",
         "mcp relay ready",
-        detail={
-            "url": base_url,
-            "expected_store_id": expected_store_id,
-            "read_only": read_only,
-            "session_mode": session_mode,
-        },
+        detail=(
+            {"url": base_url, "expected_store_id": expected_store_id, "read_only": read_only}
+            if session_mode is None
+            else None
+        ),
     )
     try:
         await _serve_stdio(server)
     finally:
         await client.close()
-        _trace.info("shutdown", "mcp relay closed", detail={"url": base_url})
+        _trace.info(
+            "shutdown",
+            "mcp relay closed",
+            detail={"url": base_url} if session_mode is None else None,
+        )
 
 
 def _handle_add_memory(state: _ServerState, arguments: dict[str, Any]) -> CallToolResult:

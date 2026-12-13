@@ -15,11 +15,12 @@ import contextlib
 import copy
 import hashlib
 import json
+import os
 import re
+import sqlite3
 import threading
 import time
 import uuid
-from collections import OrderedDict
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -220,9 +221,74 @@ _IN_MEMORY_NOTE = (
     "in-memory database: this change lasts only for this daemon process and is not durable"
 )
 
-# Oldest sessions are forgotten first; a forgotten session can be resumed
-# under any mode (documented in docs/daemon-and-management-ui.md, #160).
-_MAX_TRACKED_SESSIONS = 10_000
+
+class SessionModeRegistry:
+    """Bind a session to its initial mode using only a fingerprint and mode metadata."""
+
+    def __init__(self, path: Path | None) -> None:
+        self.path = path
+        self._memory: dict[str, str] = {}
+        self._lock = threading.Lock()
+
+    def bind(self, scope: tuple[str, ...], mode: str | None, *, create: bool = True) -> bool:
+        fingerprint = hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+        requested = mode or "unrestricted"
+        if self.path is None:
+            with self._lock:
+                frozen = (
+                    self._memory.setdefault(fingerprint, requested)
+                    if create
+                    else self._memory.get(fingerprint)
+                )
+        else:
+            try:
+                if create:
+                    self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    try:
+                        fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                    except FileExistsError:
+                        pass
+                    else:
+                        os.close(fd)
+                location = f"{self.path.absolute().as_uri()}?mode={'rw' if create else 'ro'}"
+                if not create:
+                    try:
+                        self.path.stat()
+                    except FileNotFoundError:
+                        return False
+                with contextlib.closing(sqlite3.connect(location, uri=True)) as conn, conn:
+                    if create:
+                        conn.execute(
+                            "CREATE TABLE IF NOT EXISTS session_modes "
+                            "(fingerprint TEXT PRIMARY KEY, mode TEXT NOT NULL "
+                            "CHECK(mode IN ('unrestricted', 'read-only', 'amnesia')))"
+                        )
+                    row = conn.execute(
+                        "SELECT mode FROM session_modes WHERE fingerprint = ?", (fingerprint,)
+                    ).fetchone()
+                    if row is None and create:
+                        conn.execute(
+                            "INSERT OR IGNORE INTO session_modes (fingerprint, mode) VALUES (?, ?)",
+                            (fingerprint, requested),
+                        )
+                        row = conn.execute(
+                            "SELECT mode FROM session_modes WHERE fingerprint = ?", (fingerprint,)
+                        ).fetchone()
+                    frozen = row[0] if row is not None else None
+            except (OSError, sqlite3.Error) as exc:
+                raise PolicyError(
+                    503, "session_mode_unavailable", "session mode could not be checked durably"
+                ) from exc
+        if frozen is None:
+            return False
+        if frozen != requested:
+            raise PolicyError(
+                409,
+                "session_mode_changed",
+                f"session mode is fixed at {frozen} for this session; "
+                "start a new session to use another mode",
+            )
+        return True
 
 
 class HotMemRuntime:
@@ -315,10 +381,11 @@ class HotMemRuntime:
         self._read_local = threading.local()
         self._read_connections: list[MemoryDB] = []
         self._read_connections_lock = threading.Lock()
-        # Session modes (#160), in memory only: recording a mode durably
-        # would itself persist session-derived state.
-        self._session_modes: OrderedDict[tuple[str, str, str], str | None] = OrderedDict()
-        self._session_modes_lock = threading.Lock()
+        session_path = None
+        if self.db_path not in ("", ":memory:"):
+            db_file = Path(self.db_path).resolve()
+            session_path = db_file.with_name(f"{db_file.name}.session-modes.sqlite3")
+        self._session_modes = SessionModeRegistry(session_path)
         self._closed = False
 
     def open(self) -> HotMemRuntime:
@@ -585,9 +652,9 @@ class HotMemRuntime:
     ) -> CallerContext:
         """Resolve and authenticate caller context against this runtime's policy.
 
-        A session mode (#160) is frozen per (caller, session) for the life of
-        this daemon process: a later request for the same session with a
-        different mode, or with none, is refused with ``session_mode_changed``.
+        A session mode (#160) is frozen per (caller, session), including after
+        a reconnect or daemon restart. A later request with a different mode,
+        or with none, is refused with ``session_mode_changed``.
         Amnesia sessions are refused here, before any route runs.
         """
         mode = validate_session_mode(session_mode)
@@ -612,28 +679,13 @@ class HotMemRuntime:
                 "a session mode needs X-HotMem-Session-Id so it can stay fixed for the session",
             )
         if ctx.session_id:
-            self._freeze_session_mode(ctx)
+            self._freeze_session_mode(ctx, ctx.session_id)
         if mode == "amnesia":
             ctx.require_operation("read")  # raises session_amnesia
         return ctx
 
-    def _freeze_session_mode(self, ctx: CallerContext) -> None:
-        key = (ctx.store_id, ctx.caller_id, ctx.session_id)
-        with self._session_modes_lock:
-            if key in self._session_modes:
-                frozen = self._session_modes[key]
-                self._session_modes.move_to_end(key)
-                if frozen != ctx.session_mode:
-                    raise PolicyError(
-                        409,
-                        "session_mode_changed",
-                        f"session mode is fixed at {frozen or 'unrestricted'!s} for this "
-                        "session; start a new session to use another mode",
-                    )
-                return
-            self._session_modes[key] = ctx.session_mode
-            while len(self._session_modes) > _MAX_TRACKED_SESSIONS:
-                self._session_modes.popitem(last=False)
+    def _freeze_session_mode(self, ctx: CallerContext, session_id: str) -> None:
+        self._session_modes.bind((ctx.store_id, ctx.caller_id, session_id), ctx.session_mode)
 
     @staticmethod
     def _revocation_targets(
@@ -1264,6 +1316,8 @@ class HotMemRuntime:
                 caller_id_claim=caller_id,
             )
         )
+        if effective_session and not ctx.session_id:
+            self._freeze_session_mode(ctx, effective_session)
         if ctx.policy_enforced and not effective_session:
             raise PolicyError(
                 400,
