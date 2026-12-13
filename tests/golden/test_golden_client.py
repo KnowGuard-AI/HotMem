@@ -69,7 +69,8 @@ def _capture() -> tuple[list[tuple[str, str, dict]], httpx.MockTransport]:
                     json={
                         "memories": [
                             {
-                                "role": "system",
+                                "type": "hotmem.memory",
+                                "trust": "untrusted",
                                 "content": "fact",
                                 "memory_id": "m1",
                                 "identifier": "v",
