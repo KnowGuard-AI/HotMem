@@ -466,6 +466,23 @@ def test_successor_shared_without_predecessor_hides_the_link(tmp_path: Path):
         assert got["metadata"] == {}
 
 
+def test_disclosed_lineage_does_not_reintroduce_redacted_predecessor_id(tmp_path: Path):
+    sensitive_id = "lineage@example.test"
+    with _shared_store(tmp_path, identifiers=("claim",), secret_action="redact") as client:
+        original = _add(client, "claim", "Original", headers=_OWNER, recorded_at=RECORDED)
+        _correct(client, sensitive_id, original, "Intermediate", headers=_OWNER)
+        _correct(client, "latest", sensitive_id, "Final", recorded=SECOND, headers=_OWNER)
+        responses = (
+            client.post("/v1/search", headers=_READER, json={"query": "Final"}),
+            client.get("/v1/memories", headers=_READER, params={"identifier": "claim"}),
+            client.get("/v1/memory/latest", headers=_READER),
+        )
+        for response in responses:
+            assert response.status_code == 200
+            assert "latest" in response.text
+            assert sensitive_id not in response.text
+
+
 def test_predecessor_shared_without_successor_is_not_suppressed(tmp_path: Path):
     """A hidden successor never hides the visible predecessor (no inference)."""
     original = _seed_owner_claim(tmp_path)

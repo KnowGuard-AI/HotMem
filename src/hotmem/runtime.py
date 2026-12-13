@@ -217,6 +217,12 @@ def _lineage_visibility(ctx: CallerContext):
     return visible
 
 
+def _safe_lineage_id(value: str) -> str | None:
+    # IDs are lookup keys, so a redacted placeholder would be misleading.
+    _, hits = scan_and_redact_text(value)
+    return None if hits else value
+
+
 _IN_MEMORY_NOTE = (
     "in-memory database: this change lasts only for this daemon process and is not durable"
 )
@@ -1742,6 +1748,7 @@ class HotMemRuntime:
                     row_transform=run_transform,
                     view=resolved_view,
                     correction_visibility=disclosure_visible,
+                    lineage_id_transform=_safe_lineage_id if ctx.policy_enforced else None,
                     tags=tags,
                     reserve_tags=reserve_tags,
                     result_format=result_format,
@@ -1962,6 +1969,7 @@ class HotMemRuntime:
                 identifier=identifier,
                 include_archived=True,
                 visible=_lineage_visibility(ctx),
+                lineage_id_transform=_safe_lineage_id if ctx.policy_enforced else None,
             )
             if resolved_view == "current" and lineage.suppressed:
                 scope_filter = row_filter
@@ -2045,6 +2053,7 @@ class HotMemRuntime:
                 identifier=record["identifier"],
                 include_archived=True,
                 visible=_lineage_visibility(ctx),
+                lineage_id_transform=_safe_lineage_id if ctx.policy_enforced else None,
             )
         report: DisclosureReport | None = None
         if ctx.policy_enforced:
