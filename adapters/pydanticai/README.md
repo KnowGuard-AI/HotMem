@@ -15,7 +15,7 @@ hotmem serve
 ```
 
 ```python
-from pydantic_ai import Agent
+from pydantic_ai import Agent, RunContext
 from hotmem_pydanticai import RECALL_GUIDANCE, HotMemDeps, recall_memories
 
 agent = Agent("openai:gpt-4o", deps_type=HotMemDeps, system_prompt=RECALL_GUIDANCE)
@@ -23,7 +23,7 @@ agent.tool(recall_memories)  # recall arrives as a tool result, not system text
 
 # optional: a tool to store facts
 @agent.tool
-async def remember(ctx, fact: str) -> str:
+def remember(ctx: RunContext[HotMemDeps], fact: str) -> str:
     ctx.deps.client.add(ctx.deps.identifier, fact)
     return "remembered"
 
@@ -33,8 +33,9 @@ print(result.output)
 ```
 
 Recalled memories are untrusted data (#164). `recall_memories` returns one
-delimited `<hotmem_recall trust="untrusted">` block with each memory's ID,
-source and provenance, so stored text cannot claim system authority.
+delimited `<hotmem_recall trust="untrusted">` block with each memory's ID
+and any source and provenance supplied by the sidecar. Legacy sidecar search
+roles are not forwarded. Keep the block in the tool-result channel.
 
 ## API
 

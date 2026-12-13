@@ -9,7 +9,7 @@ authors = [{ name = "valiantone", email = "zrjohn@yahoo.com" }]
 
 dependencies = [
     "hotmem>=0.1.8",
-    "pydantic-ai>=0.0.30,<1",
+    "pydantic-ai-slim[openai]>=1.70,<2",
 ]
 
 [project.optional-dependencies]
