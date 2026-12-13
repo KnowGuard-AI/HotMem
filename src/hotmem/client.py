@@ -73,6 +73,7 @@ def _build_context_headers(
     expected_store_id: str | None = None,
     idempotency_key: str | None = None,
     envelope_version: str | None = None,
+    session_mode: str | None = None,
 ) -> dict[str, str]:
     headers: dict[str, str] = {}
     if token:
@@ -91,7 +92,18 @@ def _build_context_headers(
         headers["X-HotMem-Idempotency-Key"] = idempotency_key
     if envelope_version:
         headers["X-HotMem-Envelope-Version"] = envelope_version
+    if session_mode:
+        headers["X-HotMem-Session-Mode"] = session_mode
     return headers
+
+
+def _checked_session_mode(session_mode: str | None) -> str | None:
+    """Validate a private session mode (#160) before any request is sent."""
+    from hotmem.policy import SESSION_MODES
+
+    if session_mode is not None and session_mode not in SESSION_MODES:
+        raise ValueError(f"session_mode must be one of {', '.join(SESSION_MODES)}")
+    return session_mode
 
 
 class HotMemClient:
@@ -109,8 +121,10 @@ class HotMemClient:
         namespace: str | None = None,
         expected_store_id: str | None = None,
         envelope_version: str | None = None,
+        session_mode: str | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
+        self.session_mode = _checked_session_mode(session_mode)
         self.token = token
         self.session_id = session_id
         self.harness_id = harness_id
@@ -126,6 +140,7 @@ class HotMemClient:
             namespace=namespace,
             expected_store_id=expected_store_id,
             envelope_version=envelope_version,
+            session_mode=self.session_mode,
         )
         self._client = httpx.Client(base_url=self.base_url, timeout=timeout, headers=headers)
 
@@ -586,8 +601,10 @@ class AsyncHotMemClient:
         namespace: str | None = None,
         expected_store_id: str | None = None,
         envelope_version: str | None = None,
+        session_mode: str | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
+        self.session_mode = _checked_session_mode(session_mode)
         self.token = token
         self.session_id = session_id
         self.harness_id = harness_id
@@ -603,6 +620,7 @@ class AsyncHotMemClient:
             namespace=namespace,
             expected_store_id=expected_store_id,
             envelope_version=envelope_version,
+            session_mode=self.session_mode,
         )
         self._client = httpx.AsyncClient(base_url=self.base_url, timeout=timeout, headers=headers)
 

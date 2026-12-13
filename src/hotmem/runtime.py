@@ -19,6 +19,7 @@ import re
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -81,6 +82,7 @@ from hotmem.policy import (
     redact_structure,
     scan_and_redact_text,
     validate_request_tags,
+    validate_session_mode,
 )
 from hotmem.profiles import HydrationProfile, hydrate_with_profile
 from hotmem.provenance import ProvenanceError
@@ -218,6 +220,10 @@ _IN_MEMORY_NOTE = (
     "in-memory database: this change lasts only for this daemon process and is not durable"
 )
 
+# Oldest sessions are forgotten first; a forgotten session can be resumed
+# under any mode (documented in docs/daemon-and-management-ui.md, #160).
+_MAX_TRACKED_SESSIONS = 10_000
+
 
 class HotMemRuntime:
     """Instance-owned HotMem runtime and common operation boundary."""
@@ -309,6 +315,10 @@ class HotMemRuntime:
         self._read_local = threading.local()
         self._read_connections: list[MemoryDB] = []
         self._read_connections_lock = threading.Lock()
+        # Session modes (#160), in memory only: recording a mode durably
+        # would itself persist session-derived state.
+        self._session_modes: OrderedDict[tuple[str, str, str], str | None] = OrderedDict()
+        self._session_modes_lock = threading.Lock()
         self._closed = False
 
     def open(self) -> HotMemRuntime:
@@ -571,9 +581,17 @@ class HotMemRuntime:
         idempotency_key: str | None = None,
         envelope_version: str | None = None,
         caller_id_claim: str | None = None,
+        session_mode: str | None = None,
     ) -> CallerContext:
-        """Resolve and authenticate caller context against this runtime's policy."""
-        return self.policy.resolve_request(
+        """Resolve and authenticate caller context against this runtime's policy.
+
+        A session mode (#160) is frozen per (caller, session) for the life of
+        this daemon process: a later request for the same session with a
+        different mode, or with none, is refused with ``session_mode_changed``.
+        Amnesia sessions are refused here, before any route runs.
+        """
+        mode = validate_session_mode(session_mode)
+        ctx = self.policy.resolve_request(
             runtime_store_id=self.store_id,
             token=token,
             requested_store_id=requested_store_id,
@@ -586,6 +604,36 @@ class HotMemRuntime:
             envelope_version=envelope_version,
             caller_id_claim=caller_id_claim,
         )
+        ctx.session_mode = mode
+        if mode is not None and not ctx.session_id:
+            raise PolicyError(
+                400,
+                "session_id_required",
+                "a session mode needs X-HotMem-Session-Id so it can stay fixed for the session",
+            )
+        if ctx.session_id:
+            self._freeze_session_mode(ctx)
+        if mode == "amnesia":
+            ctx.require_operation("read")  # raises session_amnesia
+        return ctx
+
+    def _freeze_session_mode(self, ctx: CallerContext) -> None:
+        key = (ctx.store_id, ctx.caller_id, ctx.session_id)
+        with self._session_modes_lock:
+            if key in self._session_modes:
+                frozen = self._session_modes[key]
+                self._session_modes.move_to_end(key)
+                if frozen != ctx.session_mode:
+                    raise PolicyError(
+                        409,
+                        "session_mode_changed",
+                        f"session mode is fixed at {frozen or 'unrestricted'!s} for this "
+                        "session; start a new session to use another mode",
+                    )
+                return
+            self._session_modes[key] = ctx.session_mode
+            while len(self._session_modes) > _MAX_TRACKED_SESSIONS:
+                self._session_modes.popitem(last=False)
 
     @staticmethod
     def _revocation_targets(

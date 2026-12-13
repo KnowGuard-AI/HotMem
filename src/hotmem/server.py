@@ -13,6 +13,7 @@ Interface:
 
 from __future__ import annotations
 
+import re
 from contextlib import asynccontextmanager
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as pkg_version
@@ -309,6 +310,14 @@ def _extract_token(request: Request) -> str | None:
     return None
 
 
+# POST routes that only read (#160): a read-only session may call these.
+# Every other POST/DELETE changes the store or runs a management action.
+# The runtime enforces the same rule again at each operation boundary.
+_READ_ONLY_POST_ROUTES = re.compile(
+    r"^/v1/(?:search|handoff/verify|memory/hydrate-batch|memory/[^/]+/hydrate)$"
+)
+
+
 def _resolve_caller(runtime: HotMemRuntime, request: Request) -> CallerContext:
     return runtime.resolve_caller(
         token=_extract_token(request),
@@ -321,6 +330,7 @@ def _resolve_caller(runtime: HotMemRuntime, request: Request) -> CallerContext:
         idempotency_key=request.headers.get("x-hotmem-idempotency-key"),
         envelope_version=request.headers.get("x-hotmem-envelope-version"),
         caller_id_claim=request.headers.get("x-hotmem-caller-id"),
+        session_mode=request.headers.get("x-hotmem-session-mode"),
     )
 
 
@@ -403,6 +413,25 @@ def create_app(
             trace_id=trace_id,
         )
         return response
+
+    @app.middleware("http")
+    async def session_mode_middleware(request: Request, call_next):
+        # Session modes (#160) are checked before routing and body parsing,
+        # so an amnesia request never reaches a handler, a read-only session
+        # cannot be probed through validation errors, and a changed mode is
+        # refused even for malformed requests.
+        if request.headers.get("x-hotmem-session-mode") and request.url.path.startswith("/v1/"):
+            try:
+                ctx = _resolve_caller(owned_runtime, request)
+                if (
+                    ctx.session_mode == "read-only"
+                    and request.method not in ("GET", "HEAD")
+                    and not _READ_ONLY_POST_ROUTES.match(request.url.path)
+                ):
+                    ctx.require_operation("write")
+            except PolicyError as exc:
+                return JSONResponse(status_code=exc.status_code, content=exc.to_dict())
+        return await call_next(request)
 
     # ── Endpoints ────────────────────────────────────────────────────────
 

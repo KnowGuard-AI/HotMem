@@ -40,6 +40,25 @@ PRIVATE_CLASSIFICATIONS: frozenset[str] = frozenset(
     {"private", "secret", "confidential", "restricted"}
 )
 
+# Private session modes (#160), sent as X-HotMem-Session-Mode. A mode only
+# ever restricts a caller; it never grants access the policy does not.
+SESSION_MODES: tuple[str, ...] = ("read-only", "amnesia")
+SESSION_MODE_HEADER = "X-HotMem-Session-Mode"
+
+
+def validate_session_mode(value: str | None) -> str | None:
+    """Return the mode, ``None`` for no mode, or raise ``invalid_session_mode``."""
+    if value is None or value == "":
+        return None
+    if value not in SESSION_MODES:
+        raise PolicyError(
+            400,
+            "invalid_session_mode",
+            f"session mode must be one of {', '.join(SESSION_MODES)}",
+        )
+    return value
+
+
 _PII_DISCLOSURE_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
     (
         "pii_ssn",
@@ -582,6 +601,7 @@ class CallerContext:
     envelope_version: str = SESSION_ENVELOPE_VERSION
     policy_default_secret_action: str = "redact"
     policy_default_private_classification_action: str = "omit"
+    session_mode: str | None = None
 
     @property
     def effective_write_namespace(self) -> str:
@@ -620,6 +640,20 @@ class CallerContext:
         return ""
 
     def require_operation(self, operation: str) -> None:
+        # Session modes apply with or without a policy (#160): they are the
+        # host's own restriction, enforced before any authorization check.
+        if self.session_mode == "amnesia":
+            raise PolicyError(
+                403,
+                "session_amnesia",
+                "this session runs in amnesia mode; HotMem performs no memory operations for it",
+            )
+        if self.session_mode == "read-only" and operation != "read":
+            raise PolicyError(
+                403,
+                "session_read_only",
+                f"this session is read-only; {operation!r} would change the store",
+            )
         if not self.policy_enforced or self.credential is None:
             return
         if operation == "manage":
