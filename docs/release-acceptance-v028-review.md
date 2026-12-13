@@ -2,7 +2,7 @@
 
 This page maps each acceptance bullet to the tests or observed runs that support it,
 and lists what was **not** verified. It is evidence for review readiness only.
-PR CI, including the Windows job, has not run on this branch.
+PR #171 runs GitHub CI, including Windows. Check the live PR for current status; each follow-up push starts checks for the new head.
 
 - Branch `codex/hotmem-v028-review`, base `edbafd4` (merge of PR #170, #162/#163).
 - Dates of all runs: 2026-12-12 and 2026-12-13 (UTC).
@@ -22,12 +22,14 @@ follow-up fixes and current disposition supersede earlier closure guidance:
 
 | Issue | Follow-up evidence | Status |
 |---|---|---|
-| #164 | `test_recall_rolling_upgrade.py`, TypeScript client tests, the real Pydantic AI `TestModel` tool round trip, and LangChain foreign-history tests cover the review findings. Search now has a typed OpenAPI response. | Locally verified; keep open until the rollout and merge checks pass. Upgrade the daemon first. |
+| #164 | `test_recall_rolling_upgrade.py`, TypeScript client tests, the real Pydantic AI `TestModel` tool round trip, and LangChain foreign-history tests cover the review findings. Search now has a typed OpenAPI response. **Compatibility decision for 0.2.8:** typed untrusted `memory` results are the new default as an intentional pre-1.0 breaking change; `message` is opt-in and deprecated, with removal deferred to a later minor release. Upgrade the daemon before clients. | Locally verified; keep open until rollout, review and CI pass. |
 | #165 | `test_credential_boundaries.py`, MCP validation, and handoff prepare/verify tests cover exported tombstones, denial of raw attachments under restrictive policy, credential-bearing keys, traces, consent truncation, and validation diagnostics. | Locally verified for covered credential shapes and tested boundaries; keep open pending review and CI. Direct `allow` is unchanged. |
-| #166 | Correction, delta and memory-view tests cover archive updates, restore with a matching predecessor tombstone, scoped ranking, and withheld lineage. | Partial: caller-selected global correction IDs can still collide with inaccessible rows. Other restore formats may require the matching tombstone in the receiver. |
-| #168 | Hygiene regression proves scoped callers cannot see management bundle diagnostics and hygiene does not initialize a session sidecar. | Locally verified. |
+| #166 | Correction, delta and memory-view tests cover archive updates, restore with a matching predecessor tombstone, scoped ranking, withheld lineage, and caller-selected IDs that collide with inaccessible rows. | The scoped ID fix is locally verified; keep open until review and CI. Other restore formats may require the matching tombstone in the receiver. |
+| #168 | Hygiene regression proves scoped callers cannot see management bundle diagnostics and hygiene does not initialize a session sidecar. | Locally verified; keep open pending review and CI. |
 | #160 | Session and CLI tests cover stable IDs across restart, hook preflight, retry migration, namespace filtering and route-template logs. | Live Claude/Codex hosts remain unverified. File-backed deployments must retain their mode sidecars; in-memory deployments cannot persist bindings across restart. |
 | #113–#117 | Contract suite exercises a daemon and stdio relay; it compares revocation, failure diagnostics, durable state and per-hit provenance. Handoff verifies the bytes it consumes and exposes recorded consent, not vendor approval. | Shared contract only; no new third-party platform qualified. |
+
+After the #166 scoped-ID fix, 82 tests across memory views, corrections, session modes, platform contracts and credential boundaries passed; Ruff and whitespace checks passed.
 
 Follow-up validation: Python 3.11 full suite 1,653 passed / 1 skipped;
 the skipped semantic case passed with the cached model. Clean Python 3.13
@@ -80,7 +82,7 @@ unchanged.
 |---|---|---|---|
 | 166-1 | Default view returns the successor; explicit history shows both with lineage and timestamps | `test_memory_views_166.py`: library, HTTP search, list and get, MCP embedded, Python client, CLI | Verified |
 | 166-2 | Valid-time and recorded-time, same-identifier, conflicts, snapshot/delta replay, unchanged legacy records | Same file: `known_as_of` and `valid_as_of` in both views; the same-identifier rule; competing corrections; chain plus deletion; snapshot→hydrate; event replay; package+delta, including a broken-link rejection; legacy rows | Verified |
-| 166-3 | No inference of inaccessible history through results or diagnostics | Same file: a successor shared without its predecessor (no ID, text or link in search, list, get or events, and `omitted_count` 0); a predecessor shared without its successor (not suppressed); fail-closed classification on a hidden predecessor (default view unaffected, history fails closed per #110); a `version_id` collision returns `409 version_id_unavailable` naming nothing | Verified, with the limits listed below |
+| 166-3 | No inference of inaccessible history through results or diagnostics | Same file: a successor shared without its predecessor (no ID, text or link in search, list, get or events, and `omitted_count` 0); a predecessor shared without its successor (not suppressed); fail-closed classification on a hidden predecessor (default view unaffected, history fails closed per #110); a caller key colliding with an inaccessible ID succeeds with a scoped ID, just like an unused key, while exact retries remain stable | Locally verified; CI/review pending |
 
 Performance (`bench/store_scale`, hash, top_k 5, 30 repeats):
 
@@ -172,8 +174,8 @@ cases) is in place; #116 bullet 7 is also blocked on #70–#72.
 
 | Issue | Recommendation |
 |---|---|
-| #168, #165, #164 | Keep open until fixes are reviewed and CI is green; record the #164 compatibility decision before release |
-| #166 | Keep open: global caller-selected correction ID collisions remain observable |
+| #168, #165, #164 | Keep open until fixes are reviewed and CI is green; the #164 compatibility decision is now recorded above |
+| #166 | Keep open until the scoped caller-key fix is reviewed and CI passes |
 | #160 | `Refs`: close only after the live host runs |
 | #113, #114, #115, #116, #117 | `Refs`: stay open |
 | #131 | Never closed by this branch |
