@@ -182,7 +182,8 @@ def test_async_client_emits_locked_payloads():
 
 
 def test_sync_client_return_shapes(tmp_path):
-    app = create_app(db_path=tmp_path / "c.sqlite")
+    swap_path = tmp_path / "swap.jsonl"
+    app = create_app(db_path=tmp_path / "c.sqlite", swap_path=swap_path)
     with TestClient(app) as test_transport:
         client = HotMemClient.__new__(HotMemClient)
         client.base_url = "http://testserver"
@@ -250,6 +251,10 @@ def test_sync_client_return_shapes(tmp_path):
             "client.list()[0]",
         )
 
+        snap = client.snapshot()
+        assert_keys_exact(snap, {"exported", "path"}, "client.snapshot()")
+        assert swap_path.is_file()
+
         hydrated = client.hydrate()
         assert_keys_exact(
             hydrated,
@@ -269,9 +274,6 @@ def test_sync_client_return_shapes(tmp_path):
             },
             "client.hydrate()",
         )
-
-        snap = client.snapshot()
-        assert_keys_exact(snap, {"exported", "path"}, "client.snapshot()")
 
 
 def test_sync_client_add_with_metadata_serializes_to_json_string():
