@@ -122,7 +122,6 @@ def _fetch_candidates(
     embedding_dim: int | None = None,
     *,
     row_filter: Callable[[dict[str, Any]], bool] | None = None,
-    top_k: int = 5,
     time_filters: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Return candidate rows with cosine scores for hybrid ranking.
@@ -173,14 +172,7 @@ def _fetch_candidates(
                 include_archived=include_archived,
                 embedding_model=embedding_model,
             )
-            if row_filter is not None:
-                filtered = [r for r in rows if row_filter(r)]
-                # If out-of-scope vectors crowded out the ANN oversample window,
-                # fall back to the exact SQLite scan so scoped recall is preserved.
-                if len(filtered) >= top_k or len(hits) < oversample_k:
-                    return filtered
-            else:
-                return rows
+            return rows
     all_rows = db.search_with_cosine(
         query_blob,
         include_archived=include_archived,
@@ -263,6 +255,7 @@ def search_memories(
     reserve_tags: list[str] | None = None,
     result_format: str = "memory",
     view: str | None = None,
+    lineage_id_transform: Callable[[str], str | None] | None = None,
 ) -> list[dict[str, Any]]:
     """Search memories and return ranked, typed untrusted memory items.
 
@@ -364,6 +357,7 @@ def search_memories(
             if scope_filter is not None or correction_visibility is not None
             else None
         ),
+        lineage_id_transform=lineage_id_transform,
     )
     if lineage_view == "current" and lineage.suppressed:
         # Superseded versions drop out before scoring; stores without
@@ -381,20 +375,18 @@ def search_memories(
         query_vec = active.embed(query)
         query_blob = pack_embedding(query_vec)
 
-        # One FTS pass serves both candidate unioning and BM25 scoring (#92).
-        fts_rows = db.fts_search(query, include_archived=include_archived, **time_filters)
-        if active_row_filter is not None:
-            fts_rows = [r for r in fts_rows if active_row_filter(r)]
-        # Scoped/abstaining searches need an exact eligible candidate set. A
-        # vector index only supplies an oversample window, which can hide
-        # in-scope rows or high-score hybrid matches outside that window.
+        # Filtered searches need the exact eligible set even if enough rows
+        # survive an ANN window. Their text scores must not use hidden rows'
+        # term frequencies or influence on average document length.
+        scoped_fts = active_row_filter is not None or row_transform is not None
+        fts_rows = (
+            []
+            if scoped_fts
+            else db.fts_search(query, include_archived=include_archived, **time_filters)
+        )
         candidate_index = (
             None
-            if namespace is not None
-            or min_score is not None
-            or time_filters
-            or tag_filter
-            or reserved_tags
+            if scoped_fts or min_score is not None or time_filters or tag_filter or reserved_tags
             else vector_index
         )
         candidates = _fetch_candidates(
@@ -407,25 +399,23 @@ def search_memories(
             embedding_model=active.descriptor.key,
             embedding_dim=active.descriptor.dimension,
             row_filter=active_row_filter,
-            top_k=top_k,
             time_filters=time_filters,
         )
         if row_transform is not None:
             disclosed_candidates: list[dict[str, Any]] = []
-            allowed_ids: set[str] = set()
             for row in candidates:
                 transformed = row_transform(row)
                 if transformed is None:
                     continue
                 disclosed_candidates.append(transformed)
-                allowed_ids.add(str(transformed["id"]))
             candidates = disclosed_candidates
-            fts_rows = [r for r in fts_rows if str(r["id"]) in allowed_ids]
         if tag_filter:
             # Match only the tags the caller may see (after disclosure).
             candidates = [r for r in candidates if _row_tags(r) & tag_filter]
             kept_ids = {str(r["id"]) for r in candidates}
             fts_rows = [r for r in fts_rows if str(r["id"]) in kept_ids]
+        if scoped_fts:
+            fts_rows = db.scoped_fts_search(query, candidates)
         fts_scores = _normalize_bm25(fts_rows)
 
         # Apply hybrid scoring

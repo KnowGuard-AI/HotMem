@@ -27,15 +27,15 @@ import re
 import sqlite3
 import struct
 from collections.abc import Iterable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from hotmem.corrections import (
     CORRECTION_KEY,
+    build_lineage,
     collect_correction,
-    predecessor,
     validate_restored_corrections,
 )
 from hotmem.derivation import collect_derivation, validate_derivation, validate_restored_derivations
@@ -2024,15 +2024,19 @@ class MemoryDB:
         _trace.debug("insert_many", f"stored {inserted} memories", detail={"attempted": len(rows)})
         return inserted
 
-    def replace_memory_record(self, record: MemoryRecord, *, _commit: bool = True) -> bool:
+    def replace_memory_record(
+        self, record: MemoryRecord, *, exact_temporal: bool = False, _commit: bool = True
+    ) -> bool:
         """Replace an existing memory row's portable columns in place (#98)."""
         update_cols = [c for c in _MEMORY_COLUMNS if c != "id"]
         times = normalize_temporal(record.valid_from, record.valid_until, record.recorded_at)
-        if times:
+        if times and not exact_temporal:
             self._check_imported_temporal_duplicate({**vars(record), **times})
-        # A legacy update has no temporal assertion. Keep the existing clocks.
+        # Legacy replay preserves unknown clocks; delta CAS asserts the full post-image.
         set_clause = ", ".join(
-            f"{col} = COALESCE(?, {col})" if col in TIME_FIELDS else f"{col} = ?"
+            f"{col} = COALESCE(?, {col})"
+            if col in TIME_FIELDS and not exact_temporal
+            else f"{col} = ?"
             for col in update_cols
         )
         params = [
@@ -2410,6 +2414,29 @@ class MemoryDB:
             (fts_query, *temporal_params),
         ).fetchall()
         return [dict(r) for r in rows]
+
+    @staticmethod
+    def scoped_fts_search(query: str, candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Score only disclosed candidates; FTS5 BM25 uses corpus-wide statistics."""
+        fts_query = _fts_query(query)
+        if not fts_query or not candidates:
+            return []
+        with closing(sqlite3.connect(":memory:")) as scope:
+            scope.execute(
+                "CREATE VIRTUAL TABLE scoped_fts USING fts5("
+                "id UNINDEXED, fact_text, tokenize='porter unicode61')"
+            )
+            scope.executemany(
+                "INSERT INTO scoped_fts (id, fact_text) VALUES (?, ?)",
+                ((row["id"], row.get("fact_text")) for row in candidates),
+            )
+            return [
+                {"id": record_id, "bm25_score": score}
+                for record_id, score in scope.execute(
+                    "SELECT id, bm25(scoped_fts) FROM scoped_fts WHERE scoped_fts MATCH ?",
+                    (fts_query,),
+                )
+            ]
 
     def count(self) -> int:
         """Return total number of stored memories."""
@@ -2868,14 +2895,16 @@ class MemoryDB:
         known_as_of: str | None = None,
         identifier: str | None = None,
         include_archived: bool = True,
+        include_expired: bool = False,
     ) -> list[dict[str, Any]]:
-        """Return live rows that carry a correction link (#166).
+        """Return rows that carry a correction link (#166), normally only live rows.
 
         Rows without correction metadata are excluded by SQLite, so stores
         without corrections never materialize rows in Python.
         """
         temporal_sql, temporal_params = self._temporal_where(None, known_as_of)
         archived_sql = "" if include_archived else " AND promotion_state != 'ARCHIVED'"
+        live_sql = "" if include_expired else f" AND {_ttl_live()}"
         identifier_sql = ""
         params: tuple[str, ...] = (f'%"{CORRECTION_KEY}"%', *temporal_params)
         if identifier is not None:
@@ -2883,10 +2912,9 @@ class MemoryDB:
             params += (identifier,)
         rows = self._conn.execute(
             f"""SELECT id, identifier, fact_text, fact_summary, namespace, metadata_json,
-                       provenance_json, source, tags, promotion_state
+                       provenance_json, source, tags, promotion_state{self._temporal_select()}
                 FROM memories
-                WHERE metadata_json LIKE ?
-                  AND {_ttl_live()}{archived_sql}{temporal_sql}{identifier_sql}""",
+                WHERE metadata_json LIKE ?{live_sql}{archived_sql}{temporal_sql}{identifier_sql}""",
             params,
         )
         return [dict(row) for row in rows]
@@ -2901,28 +2929,23 @@ class MemoryDB:
         if identifier is not None:
             identifier_sql = " AND identifier = ?"
             params += (identifier,)
-        rows = self._conn.execute(
-            f"""SELECT id, identifier, fact_text, fact_summary, namespace, metadata_json,
-                       provenance_json, source, tags, promotion_state
-                FROM memories
-                WHERE {_ttl_live()}{archived_sql}{temporal_sql}{identifier_sql}""",
-            params,
-        )
-        eligible = set()
-        suppressed = set()
-        for row in rows:
-            record = dict(row)
-            if visible is not None and not visible(record):
-                continue
-            eligible.add(record["id"])
-            try:
-                metadata = json.loads(record["metadata_json"] or "{}")
-                prior = predecessor(metadata) if isinstance(metadata, dict) else None
-            except ValueError:
-                continue
-            if prior is not None:
-                suppressed.add(prior)
-        return eligible - suppressed
+        with self.read_snapshot():
+            rows = self._conn.execute(
+                f"""SELECT id, identifier, fact_text, fact_summary, namespace, metadata_json,
+                           provenance_json, source, tags, promotion_state{self._temporal_select()}
+                    FROM memories
+                    WHERE {_ttl_live()}{archived_sql}{temporal_sql}{identifier_sql}""",
+                params,
+            )
+            eligible = {row["id"] for row in rows if visible is None or visible(dict(row))}
+            lineage = build_lineage(
+                self,
+                known_as_of=known_as_of,
+                identifier=identifier,
+                include_archived=include_archived,
+                visible=visible,
+            )
+            return eligible - lineage.suppressed
 
     def list_by_identifier(
         self,
@@ -3021,7 +3044,8 @@ class MemoryDB:
                     continue
                 d = transformed
             self._omit_unknown_times(d)
-            d.pop("namespace", None)
+            if row_transform is not None:
+                d.pop("namespace", None)
             raw_tags = d.pop("tags", None)
             raw_prov = d.pop("provenance_json", None)
             parsed_tags = []

@@ -298,16 +298,11 @@ def test_interruption_rolls_back_records_checkpoint_and_receipt(
     source, receiver, base_pkg, delta_dir = synced
     before = _fingerprint_state(receiver)
 
-    real_insert = MemoryDB.insert
-    calls = {"n": 0}
+    def failing_insert(self, records, **kwargs):
+        assert self.get_memory("m0")["promotion_state"] == "WARM"  # first write is staged
+        raise RuntimeError("simulated crash mid-apply")
 
-    def failing_insert(self, **kwargs):
-        calls["n"] += 1
-        if calls["n"] == 2:  # fail on the second record write
-            raise RuntimeError("simulated crash mid-apply")
-        return real_insert(self, **kwargs)
-
-    monkeypatch.setattr(MemoryDB, "insert", failing_insert)
+    monkeypatch.setattr(MemoryDB, "insert_many_ignore", failing_insert)
     with pytest.raises(RuntimeError, match="simulated crash"):
         apply_delta(receiver, delta_dir)
 
