@@ -13,13 +13,16 @@ Interface:
 
 from __future__ import annotations
 
+import re
 from contextlib import asynccontextmanager
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as pkg_version
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
@@ -138,7 +141,12 @@ class AddRequest(BaseModel):
 
 
 class CorrectionRequest(BaseModel):
-    version_id: str
+    version_id: str = Field(
+        description=(
+            "Caller-selected idempotency key. Under caller policy, unseen or "
+            "inaccessible IDs are stored under a stable caller- and namespace-scoped ID."
+        )
+    )
     supersedes: str
     identifier: str
     fact: str
@@ -157,7 +165,17 @@ class SearchRequest(BaseModel):
     namespace: str | None = None
     valid_as_of: str | None = None
     known_as_of: str | None = None
-    correction_view: bool = False
+    correction_view: bool | None = Field(
+        default=None,
+        description="Deprecated alias for view (true = current, false = history).",
+    )
+    view: Literal["current", "history"] | None = Field(
+        default=None,
+        description=(
+            "Claim view (#166). 'current' (default) hides versions superseded by a "
+            "visible correction; 'history' returns every version with its lineage."
+        ),
+    )
     min_score: float | None = Field(default=None, ge=0.0, le=1.0)
     tags: list[SearchTag] | None = Field(
         default=None, max_length=32, description="Keep memories carrying any of these tags."
@@ -167,6 +185,50 @@ class SearchRequest(BaseModel):
         max_length=32,
         description="Memories carrying any of these tags take the first result slots.",
     )
+    result_format: Literal["memory", "message"] = Field(
+        default="memory",
+        description=(
+            "Result item shape (#164). 'memory' (default) returns typed untrusted "
+            "data with no chat role. 'message' is deprecated: it adds the historical "
+            "role 'system' for older consumers and sets a Deprecation header."
+        ),
+    )
+
+
+class RecallItem(BaseModel):
+    type: Literal["hotmem.memory"]
+    trust: Literal["untrusted"]
+    content: str
+    memory_id: str
+    memory_type: str
+    identifier: str
+    score: float
+    created_at: str | None
+    source: str
+    namespace: str
+    provenance: Any
+    tags: list[str]
+    current: bool
+    valid_from: str | None = None
+    valid_until: str | None = None
+    recorded_at: str | None = None
+    reserved: bool | None = None
+    supersedes: str | None = None
+    superseded_by: list[str] | None = None
+
+
+class LegacyRecallItem(RecallItem):
+    role: Literal["system"]
+
+
+class SearchResponse(BaseModel):
+    result_format: Literal["memory", "message"]
+    view: Literal["current", "history"]
+    memories: list[LegacyRecallItem | RecallItem]
+    count: int
+    trace_ms: float
+    disclosure: dict[str, Any] | None = None
+    policy_revision: int | None = None
 
 
 class HydrateRequest(BaseModel):
@@ -291,7 +353,17 @@ def _extract_token(request: Request) -> str | None:
     return None
 
 
+# POST routes that only read (#160): a read-only session may call these.
+# Every other POST/DELETE changes the store or runs a management action.
+# The runtime enforces the same rule again at each operation boundary.
+_READ_ONLY_POST_ROUTES = re.compile(
+    r"^/v1/(?:search|handoff/verify|memory/hydrate-batch|memory/[^/]+/hydrate)$"
+)
+
+
 def _resolve_caller(runtime: HotMemRuntime, request: Request) -> CallerContext:
+    if (resolved := getattr(request.state, "session_caller", None)) is not None:
+        return resolved
     return runtime.resolve_caller(
         token=_extract_token(request),
         requested_store_id=request.headers.get("x-hotmem-store-id"),
@@ -303,6 +375,8 @@ def _resolve_caller(runtime: HotMemRuntime, request: Request) -> CallerContext:
         idempotency_key=request.headers.get("x-hotmem-idempotency-key"),
         envelope_version=request.headers.get("x-hotmem-envelope-version"),
         caller_id_claim=request.headers.get("x-hotmem-caller-id"),
+        session_mode=request.headers.get("x-hotmem-session-mode"),
+        bind_session=request.url.path.rstrip("/") != "/v1/hygiene",
     )
 
 
@@ -362,6 +436,26 @@ def create_app(
     )
     app.state.runtime = owned_runtime
 
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request: Request, exc: RequestValidationError):
+        # Pydantic's error input/context can carry rejected credential values.
+        from hotmem.handoff.redact import DEFAULT_ENGINE
+
+        errors, hits = DEFAULT_ENGINE.redact_structure(
+            [{**error, "loc": list(error["loc"])} for error in exc.errors()]
+        )
+        if not hits:
+            return await request_validation_exception_handler(request, exc)
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": [
+                    {"type": error["type"], "loc": error["loc"], "msg": error["msg"]}
+                    for error in errors
+                ]
+            },
+        )
+
     @app.exception_handler(PolicyError)
     async def policy_error_handler(request: Request, exc: PolicyError):
         return JSONResponse(status_code=exc.status_code, content=exc.to_dict())
@@ -378,13 +472,42 @@ def create_app(
         with Timer() as t:
             response = await call_next(request)
         response.headers["X-HotMem-Trace-Id"] = trace_id
+        caller = getattr(request.state, "session_caller", None)
+        if caller is not None and caller.session_mode is not None:
+            return response
+        route = getattr(request.scope.get("route"), "path", "<unmatched>")
         _trace.info(
             "request",
-            f"{request.method} {request.url.path}",
+            route,
             detail={"ms": round(t.ms, 2), "status": response.status_code},
             trace_id=trace_id,
         )
         return response
+
+    @app.middleware("http")
+    async def session_mode_middleware(request: Request, call_next):
+        import asyncio
+
+        # Session modes (#160) are checked before routing and body parsing,
+        # so an amnesia request never reaches a handler, a read-only session
+        # cannot be probed through validation errors, and a changed mode is
+        # refused even for malformed requests.
+        if request.url.path.startswith("/v1/") and (
+            request.headers.get("x-hotmem-session-mode")
+            or request.headers.get("x-hotmem-session-id")
+        ):
+            try:
+                ctx = await asyncio.to_thread(_resolve_caller, owned_runtime, request)
+                if (
+                    ctx.session_mode == "read-only"
+                    and request.method not in ("GET", "HEAD")
+                    and not _READ_ONLY_POST_ROUTES.match(request.url.path)
+                ):
+                    ctx.require_operation("write")
+                request.state.session_caller = ctx
+            except PolicyError as exc:
+                return JSONResponse(status_code=exc.status_code, content=exc.to_dict())
+        return await call_next(request)
 
     # ── Endpoints ────────────────────────────────────────────────────────
 
@@ -393,6 +516,13 @@ def create_app(
         import asyncio
 
         ctx = _resolve_caller(owned_runtime, request)
+        if request.headers.get("x-hotmem-session-check") == "write":
+            if not ctx.session_id:
+                raise PolicyError(400, "session_id_required", "a session ID is required")
+            ctx.require_operation("write")
+            # Check the same default or explicit namespace that an add would use.
+            _ = ctx.effective_write_namespace
+            return Response(status_code=204)
         return await asyncio.to_thread(owned_runtime.health, ctx)
 
     @app.post("/v1/add")
@@ -460,9 +590,15 @@ def create_app(
         ctx = _resolve_caller(owned_runtime, request)
         return await asyncio.to_thread(owned_runtime.correct, ctx, **req.model_dump())
 
-    @app.post("/v1/search")
-    async def search(req: SearchRequest, request: Request):
+    @app.post("/v1/search", response_model=SearchResponse, response_model_exclude_unset=True)
+    async def search(req: SearchRequest, request: Request, response: Response):
         ctx = _resolve_caller(owned_runtime, request)
+        if req.result_format == "message":
+            response.headers["Deprecation"] = "true"
+            _trace.warn(
+                "search",
+                "result_format=message is deprecated; recalled memories are untrusted data",
+            )
         return owned_runtime.search(
             ctx,
             query=req.query,
@@ -473,8 +609,10 @@ def create_app(
             valid_as_of=req.valid_as_of,
             known_as_of=req.known_as_of,
             correction_view=req.correction_view,
+            view=req.view,
             tags=req.tags,
             reserve_tags=req.reserve_tags,
+            result_format=req.result_format,
         )
 
     @app.get("/v1/memories")
@@ -489,7 +627,8 @@ def create_app(
         limit: int = 100,
         valid_as_of: str | None = None,
         known_as_of: str | None = None,
-        correction_view: bool = False,
+        correction_view: bool | None = None,
+        view: Literal["current", "history"] | None = None,
     ):
         ctx = _resolve_caller(owned_runtime, request)
         if order not in ("asc", "desc"):
@@ -508,6 +647,7 @@ def create_app(
             valid_as_of=valid_as_of,
             known_as_of=known_as_of,
             correction_view=correction_view,
+            view=view,
         )
 
     @app.delete("/v1/memory/{memory_id}")

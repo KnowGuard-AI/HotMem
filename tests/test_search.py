@@ -26,12 +26,14 @@ def _add_fact(
     )
 
 
-def test_search_returns_message_objects(tmp_db: MemoryDB):
+def test_search_returns_typed_untrusted_items(tmp_db: MemoryDB):
     _add_fact(tmp_db, "1", "invoices should be validated")
     results = search_memories(tmp_db, "invoice validation", top_k=5)
     assert len(results) == 1
     msg = results[0]
-    assert msg["role"] == "system"
+    assert "role" not in msg  # #164: recalled memories are data, not chat turns
+    assert msg["type"] == "hotmem.memory"
+    assert msg["trust"] == "untrusted"
     assert "content" in msg
     assert "memory_id" in msg
     assert "identifier" in msg

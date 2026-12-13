@@ -15,7 +15,9 @@ import contextlib
 import copy
 import hashlib
 import json
+import os
 import re
+import sqlite3
 import threading
 import time
 import uuid
@@ -27,8 +29,13 @@ from typing import Any
 from hotmem.annotations import validate_metadata
 from hotmem.bundle_index import index_bundles
 from hotmem.corrections import (
+    CORRECTION_KEY,
     CorrectionConflictError,
     assert_correction_metadata_is_managed,
+    build_lineage,
+    predecessor,
+    resolve_view,
+    scoped_correction_version_id,
     write_correction,
 )
 from hotmem.db import MemoryDB
@@ -77,6 +84,7 @@ from hotmem.policy import (
     redact_structure,
     scan_and_redact_text,
     validate_request_tags,
+    validate_session_mode,
 )
 from hotmem.profiles import HydrationProfile, hydrate_with_profile
 from hotmem.provenance import ProvenanceError
@@ -90,7 +98,7 @@ from hotmem.revocations import (
     apply_persisted_revocations,
     apply_revocations,
 )
-from hotmem.search import search_memories
+from hotmem.search import RESULT_FORMATS, search_memories
 from hotmem.snapshot import hydrate as snapshot_hydrate
 from hotmem.snapshot import snapshot as snapshot_write
 from hotmem.storage import get_adapter
@@ -176,9 +184,118 @@ def _validated_time_filters(valid_as_of: str | None, known_as_of: str | None) ->
     return {name: value for name, value in filters.items() if value is not None}
 
 
+def _resolved_view(view: str | None, correction_view: bool | None) -> str:
+    try:
+        return resolve_view(view, correction_view)
+    except ValueError as err:
+        raise PolicyError(400, "invalid_view", str(err)) from err
+
+
+def _lineage_visibility(ctx: CallerContext):
+    """Which versions count for correction lineage, for this caller (#166).
+
+    A version is visible when the caller may read it and disclosure would
+    return it. A disclosure policy that would fail closed on a version makes
+    it invisible here, so lineage never raises an error that names a version
+    the request did not return.
+    """
+    if not ctx.policy_enforced and ctx.namespace is None:
+        return None
+
+    def visible(row: dict[str, Any]) -> bool:
+        if not ctx.can_access_row(row, operation="read"):
+            return False
+        if not ctx.policy_enforced:
+            return True
+        try:
+            return (
+                ctx.apply_disclosure_to_row(row, report=DisclosureReport(), operation="read")
+                is not None
+            )
+        except PolicyError:
+            return False
+
+    return visible
+
+
+def _safe_lineage_id(value: str) -> str | None:
+    # IDs are lookup keys, so a redacted placeholder would be misleading.
+    _, hits = scan_and_redact_text(value)
+    return None if hits else value
+
+
 _IN_MEMORY_NOTE = (
     "in-memory database: this change lasts only for this daemon process and is not durable"
 )
+
+
+class SessionModeRegistry:
+    """Bind a session to its initial mode using only a fingerprint and mode metadata."""
+
+    def __init__(self, path: Path | None) -> None:
+        self.path = path
+        self._memory: dict[str, str] = {}
+        self._lock = threading.Lock()
+
+    def bind(self, scope: tuple[str, ...], mode: str | None, *, create: bool = True) -> bool:
+        fingerprint = hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+        requested = mode or "unrestricted"
+        if self.path is None:
+            with self._lock:
+                frozen = (
+                    self._memory.setdefault(fingerprint, requested)
+                    if create
+                    else self._memory.get(fingerprint)
+                )
+        else:
+            try:
+                if create:
+                    self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    try:
+                        fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                    except FileExistsError:
+                        pass
+                    else:
+                        os.close(fd)
+                location = f"{self.path.absolute().as_uri()}?mode={'rw' if create else 'ro'}"
+                if not create:
+                    try:
+                        self.path.stat()
+                    except FileNotFoundError:
+                        return False
+                with contextlib.closing(sqlite3.connect(location, uri=True)) as conn, conn:
+                    if create:
+                        conn.execute(
+                            "CREATE TABLE IF NOT EXISTS session_modes "
+                            "(fingerprint TEXT PRIMARY KEY, mode TEXT NOT NULL "
+                            "CHECK(mode IN ('unrestricted', 'read-only', 'amnesia')))"
+                        )
+                    row = conn.execute(
+                        "SELECT mode FROM session_modes WHERE fingerprint = ?", (fingerprint,)
+                    ).fetchone()
+                    if row is None and create:
+                        conn.execute(
+                            "INSERT OR IGNORE INTO session_modes (fingerprint, mode) VALUES (?, ?)",
+                            (fingerprint, requested),
+                        )
+                        row = conn.execute(
+                            "SELECT mode FROM session_modes WHERE fingerprint = ?", (fingerprint,)
+                        ).fetchone()
+                    frozen = row[0] if row is not None else None
+            except (OSError, sqlite3.Error) as exc:
+                raise PolicyError(
+                    503, "session_mode_unavailable", "session mode could not be checked durably"
+                ) from exc
+        if frozen is None:
+            return False
+        if frozen != requested:
+            raise PolicyError(
+                409,
+                "session_mode_changed",
+                f"session mode is fixed at {frozen} for this session; "
+                "start a new session to use another mode",
+            )
+        return True
 
 
 class HotMemRuntime:
@@ -271,6 +388,11 @@ class HotMemRuntime:
         self._read_local = threading.local()
         self._read_connections: list[MemoryDB] = []
         self._read_connections_lock = threading.Lock()
+        session_path = None
+        if self.db_path not in ("", ":memory:"):
+            db_file = Path(self.db_path).resolve()
+            session_path = db_file.with_name(f"{db_file.name}.session-modes.sqlite3")
+        self._session_modes = SessionModeRegistry(session_path)
         self._closed = False
 
     def open(self) -> HotMemRuntime:
@@ -533,9 +655,18 @@ class HotMemRuntime:
         idempotency_key: str | None = None,
         envelope_version: str | None = None,
         caller_id_claim: str | None = None,
+        session_mode: str | None = None,
+        bind_session: bool = True,
     ) -> CallerContext:
-        """Resolve and authenticate caller context against this runtime's policy."""
-        return self.policy.resolve_request(
+        """Resolve and authenticate caller context against this runtime's policy.
+
+        A session mode (#160) is frozen per (caller, session), including after
+        a reconnect or daemon restart. A later request with a different mode,
+        or with none, is refused with ``session_mode_changed``.
+        Amnesia sessions are refused here, before any route runs.
+        """
+        mode = validate_session_mode(session_mode)
+        ctx = self.policy.resolve_request(
             runtime_store_id=self.store_id,
             token=token,
             requested_store_id=requested_store_id,
@@ -548,6 +679,27 @@ class HotMemRuntime:
             envelope_version=envelope_version,
             caller_id_claim=caller_id_claim,
         )
+        ctx.session_mode = mode
+        if mode is not None and not ctx.session_id:
+            raise PolicyError(
+                400,
+                "session_id_required",
+                "a session mode needs X-HotMem-Session-Id so it can stay fixed for the session",
+            )
+        if ctx.session_id:
+            bound = self._session_modes.bind(
+                (ctx.store_id, ctx.caller_id, ctx.session_id), mode, create=bind_session
+            )
+            if not bound and mode == "read-only":
+                raise PolicyError(
+                    409, "session_mode_unbound", "initialize the session before reading hygiene"
+                )
+        if mode == "amnesia":
+            ctx.require_operation("read")  # raises session_amnesia
+        return ctx
+
+    def _freeze_session_mode(self, ctx: CallerContext, session_id: str) -> None:
+        self._session_modes.bind((ctx.store_id, ctx.caller_id, session_id), ctx.session_mode)
 
     @staticmethod
     def _revocation_targets(
@@ -1178,6 +1330,8 @@ class HotMemRuntime:
                 caller_id_claim=caller_id,
             )
         )
+        if effective_session and not ctx.session_id:
+            self._freeze_session_mode(ctx, effective_session)
         if ctx.policy_enforced and not effective_session:
             raise PolicyError(
                 400,
@@ -1498,12 +1652,28 @@ class HotMemRuntime:
                 or ctx.apply_disclosure_to_row(prior, operation="read") is None
             ):
                 raise PolicyError(404, "predecessor_not_found", "correction predecessor not found")
-            existing = db.get_memory(version_id)
+
+            # Preserve retries for a legacy/global ID only when that row is
+            # visible to this caller. Missing and inaccessible proposed IDs take
+            # the same path and become a stable caller-scoped storage ID.
+            proposed = db.get_memory(version_id)
+            proposed_is_visible = (
+                proposed is not None
+                and ctx.can_access_row(proposed, operation="read")
+                and ctx.apply_disclosure_to_row(proposed, operation="read") is not None
+            )
+            storage_version_id = version_id
+            if ctx.policy_enforced and not proposed_is_visible:
+                storage_version_id = scoped_correction_version_id(
+                    version_id, namespace, ctx.caller_id
+                )
+
+            existing = db.get_memory(storage_version_id)
             active = self.embedder
             try:
                 version = write_correction(
                     db,
-                    version_id=version_id,
+                    version_id=storage_version_id,
                     supersedes=supersedes,
                     namespace=namespace,
                     identifier=identifier,
@@ -1518,21 +1688,27 @@ class HotMemRuntime:
                     embedding_model=active.descriptor.key,
                 )
             except CorrectionConflictError as err:
-                raise PolicyError(409, "correction_conflict", str(err)) from err
+                # Version IDs are global; never say where the ID is bound or
+                # what it holds, only that this caller cannot use it (#166).
+                raise PolicyError(
+                    409,
+                    "version_id_unavailable",
+                    "version_id is already bound to different content; choose a new version_id",
+                ) from err
             except ValueError as err:
                 raise PolicyError(400, "invalid_correction", str(err)) from err
             if existing is None:
                 append_event(
                     db,
                     event_type=EventType.MEMORY_CREATED,
-                    memory_id=version_id,
+                    memory_id=storage_version_id,
                     namespace=namespace,
                     payload=_build_memory_created_payload(version),
                     _commit=False,
                 )
             db.commit()
         return {
-            "memory_id": version_id,
+            "memory_id": storage_version_id,
             "supersedes": supersedes,
             "deduplicated": existing is not None,
         }
@@ -1548,28 +1724,27 @@ class HotMemRuntime:
         min_score: float | None = None,
         valid_as_of: str | None = None,
         known_as_of: str | None = None,
-        correction_view: bool = False,
+        correction_view: bool | None = None,
         tags: list[str] | None = None,
         reserve_tags: list[str] | None = None,
+        result_format: str = "memory",
+        view: str | None = None,
     ) -> dict[str, Any]:
         ctx.require_operation("read")
+        if result_format not in RESULT_FORMATS:
+            raise PolicyError(
+                400,
+                "invalid_result_format",
+                f"result_format must be one of {', '.join(RESULT_FORMATS)}",
+            )
+        resolved_view = _resolved_view(view, correction_view)
         time_filters = _validated_time_filters(valid_as_of, known_as_of)
         row_filter = (
             (lambda row: ctx.can_access_row(row, operation="read"))
             if (ctx.policy_enforced or ctx.namespace is not None)
             else None
         )
-
-        if correction_view and ctx.namespace is not None and not ctx.policy_enforced:
-
-            def row_filter(row):
-                return row["namespace"] == ctx.namespace
-
-        def disclosure_visible(row):
-            return (
-                ctx.apply_disclosure_to_row(row, report=DisclosureReport(), operation="read")
-                is not None
-            )
+        disclosure_visible = _lineage_visibility(ctx)
 
         def _run_search(vector_index):
             run_report = DisclosureReport() if ctx.policy_enforced else None
@@ -1580,7 +1755,7 @@ class HotMemRuntime:
             )
             with (
                 self._read_db() as db,
-                db.read_snapshot() if correction_view else contextlib.nullcontext(),
+                db.read_snapshot(),
                 Timer() as run_timer,
             ):
                 run_messages = search_memories(
@@ -1595,10 +1770,12 @@ class HotMemRuntime:
                     reranker=self.reranker,
                     row_filter=row_filter,
                     row_transform=run_transform,
-                    correction_view=correction_view,
-                    correction_visibility=disclosure_visible if ctx.policy_enforced else None,
+                    view=resolved_view,
+                    correction_visibility=disclosure_visible,
+                    lineage_id_transform=_safe_lineage_id if ctx.policy_enforced else None,
                     tags=tags,
                     reserve_tags=reserve_tags,
+                    result_format=result_format,
                     **time_filters,
                 )
             return run_messages, run_report, run_timer
@@ -1609,7 +1786,6 @@ class HotMemRuntime:
             and namespace is None
             and min_score is None
             and not time_filters
-            and not correction_view
             and not tags
             and not reserve_tags
             and len(messages) < top_k
@@ -1621,6 +1797,8 @@ class HotMemRuntime:
             # that window are never starved.
             messages, report, t = _run_search(None)
         result: dict[str, Any] = {
+            "result_format": result_format,
+            "view": resolved_view,
             "memories": messages,
             "count": len(messages),
             "trace_ms": round(t.ms, 2),
@@ -1740,27 +1918,33 @@ class HotMemRuntime:
         limit: int = 100,
         valid_as_of: str | None = None,
         known_as_of: str | None = None,
-        correction_view: bool = False,
+        correction_view: bool | None = None,
+        view: str | None = None,
     ) -> dict[str, Any]:
         ctx.require_operation("read")
         if not identifier and not namespace:
             raise PolicyError(422, "selector_required", "identifier or namespace is required")
-        scope = hashlib.sha256(
-            json.dumps(
-                [
-                    identifier,
-                    namespace,
-                    source,
-                    memory_type,
-                    order,
-                    valid_as_of,
-                    known_as_of,
-                    correction_view,
-                    ctx.caller_id,
-                    ctx.namespace,
-                ]
-            ).encode()
-        ).hexdigest()
+        resolved_view = _resolved_view(view, correction_view)
+
+        def cursor_scope(claim_view: str | bool) -> str:
+            return hashlib.sha256(
+                json.dumps(
+                    [
+                        identifier,
+                        namespace,
+                        source,
+                        memory_type,
+                        order,
+                        valid_as_of,
+                        known_as_of,
+                        claim_view,
+                        ctx.caller_id,
+                        ctx.namespace,
+                    ]
+                ).encode()
+            ).hexdigest()
+
+        scope = cursor_scope(resolved_view)
         after = None
         if cursor is not None:
             try:
@@ -1768,7 +1952,7 @@ class HotMemRuntime:
                     base64.b64decode(cursor, altchars=b"-_", validate=True)
                 )
                 if (
-                    digest != scope
+                    digest not in (scope, cursor_scope(resolved_view == "current"))
                     or not isinstance(timestamp, str)
                     or not isinstance(memory_id, str)
                 ):
@@ -1801,33 +1985,36 @@ class HotMemRuntime:
         )
         with (
             self._read_db() as db,
-            db.read_snapshot() if correction_view else contextlib.nullcontext(),
+            db.read_snapshot(),
             Timer() as t,
         ):
-            if correction_view:
+            # Lineage and rows come from one snapshot. Lists include archived
+            # rows, so archived successors count as well (#166).
+            lineage_visible = _lineage_visibility(ctx)
+            lineage = build_lineage(
+                db,
+                view=resolved_view,
+                known_as_of=known_as_of,
+                identifier=identifier,
+                include_archived=True,
+                visible=lineage_visible,
+                lineage_id_transform=_safe_lineage_id if ctx.policy_enforced else None,
+            )
+            if resolved_view == "current" and lineage.suppressed:
                 scope_filter = row_filter
 
-                def visible(row):
-                    if not ctx.policy_enforced and ctx.namespace is not None:
-                        return row["namespace"] == ctx.namespace and (
-                            scope_filter is None or scope_filter(row)
-                        )
+                def row_filter(row):
+                    return row["id"] not in lineage.suppressed and (
+                        scope_filter is None or scope_filter(row)
+                    )
+            elif resolved_view == "history" and lineage.suppressed and lineage_visible is not None:
+                scope_filter = row_filter
+
+                def row_filter(row):
                     return (scope_filter is None or scope_filter(row)) and (
-                        not ctx.policy_enforced
-                        or ctx.apply_disclosure_to_row(
-                            row, report=DisclosureReport(), operation="read"
-                        )
-                        is not None
+                        row["id"] not in lineage.suppressed or lineage_visible(row)
                     )
 
-                heads = db.current_claim_ids(
-                    identifier=identifier, known_as_of=known_as_of, visible=visible
-                )
-
-                def is_head(row):
-                    return row["id"] in heads
-
-                row_filter = is_head
             rows = db.list_by_identifier(
                 identifier,
                 order=order,
@@ -1843,7 +2030,14 @@ class HotMemRuntime:
             )
         has_more = paged and len(rows) > limit
         rows = rows[:limit]
+        for row in rows:
+            lineage.annotate(row, row["id"])
+            if "metadata_json" in row:
+                row["metadata_json"] = lineage.disclosed_metadata_json(
+                    row["id"], row["metadata_json"]
+                )
         result: dict[str, Any] = {
+            "view": resolved_view,
             "memories": rows,
             "count": len(rows),
             "trace_ms": round(t.ms, 2),
@@ -1882,13 +2076,21 @@ class HotMemRuntime:
 
     def get_memory(self, ctx: CallerContext, memory_id: str) -> dict[str, Any] | None:
         ctx.require_operation("read")
-        with self._read_db() as db:
+        with self._read_db() as db, db.read_snapshot():
             record = get_memory_metadata(db, memory_id)
-        if record is None:
-            return None
-        if not ctx.can_access_row(record, operation="read"):
-            # Out-of-scope rows are reported as missing (no existence oracle).
-            return None
+            if record is None:
+                return None
+            if not ctx.can_access_row(record, operation="read"):
+                # Out-of-scope rows are reported as missing (no existence oracle).
+                return None
+            lineage = build_lineage(
+                db,
+                view="history",
+                identifier=record["identifier"],
+                include_archived=True,
+                visible=_lineage_visibility(ctx),
+                lineage_id_transform=_safe_lineage_id if ctx.policy_enforced else None,
+            )
         report: DisclosureReport | None = None
         if ctx.policy_enforced:
             report = DisclosureReport()
@@ -1912,7 +2114,9 @@ class HotMemRuntime:
             "embedding_model": record["embedding_model"],
             "source": record["source"],
             "importance": record["importance"],
-            "metadata": _safe_json(record["metadata_json"], {}),
+            "metadata": lineage.disclosed_metadata(
+                record["id"], _safe_json(record["metadata_json"], {})
+            ),
             "tags": parsed_tags,
             "content_hash": record["content_hash"],
             "source_uri": ctx.sanitize_source_uri(record.get("source_uri"), base_dir=self.base_dir),
@@ -1924,6 +2128,7 @@ class HotMemRuntime:
             "created_at": record["created_at"],
         }
         out.update(temporal_values(record))
+        lineage.annotate(out, record["id"])
         if report is not None:
             out["disclosure"] = report.to_dict()
             out["policy_revision"] = self.policy.revision
@@ -2315,7 +2520,11 @@ class HotMemRuntime:
                     {**row, "fact_text": row["reason"]}, operation="export"
                 )
                 if disclosed is not None:
-                    yield {**row, "reason": disclosed["fact_text"]}
+                    yield {
+                        **row,
+                        "identifier": disclosed["identifier"],
+                        "reason": disclosed["fact_text"],
+                    }
 
         export_scope: dict[str, Any] | None = None
         report: DisclosureReport | None = None
@@ -2331,10 +2540,19 @@ class HotMemRuntime:
                     if row_filter is not None and not row_filter(row):
                         scope_omitted += 1
                         continue
-                    if copy_attachments and row.get("source_uri"):
-                        self._confine_path(ctx, str(row["source_uri"]), kind="backing file")
                     disclosed_probe = _prepare_export_row(row, report)
                     if disclosed_probe is not None:
+                        if copy_attachments and row.get("source_uri"):
+                            secret_action, _ = ctx.effective_disclosure_actions(
+                                row, operation="export"
+                            )
+                            if secret_action != "allow":
+                                raise PolicyError(
+                                    403,
+                                    "attachment_disclosure_required",
+                                    "raw attachments require allow; retry without attachments",
+                                )
+                            self._confine_path(ctx, str(row["source_uri"]), kind="backing file")
                         exported_after_disclosure += 1
                 cred = ctx.credential
                 export_scope = {
@@ -2497,6 +2715,7 @@ class HotMemRuntime:
         return {
             "handoff_id": result.handoff_id,
             "package_id": result.package_id,
+            "mode": result.mode,
             "loaded": result.loaded,
             "skipped": result.skipped_dupes,
             "invalid": result.invalid,
@@ -2618,62 +2837,28 @@ class HotMemRuntime:
             return True
 
         row_filter = _hygiene_filter if (ctx.policy_enforced or ctx.namespace is not None) else None
-        with self._read_db() as db:
-            report = check_hygiene(db, base_dir=self.base_dir, row_filter=row_filter)
-        counts = {
-            "warning_count": len(report.warnings),
-            "error_count": sum(1 for w in report.warnings if w.severity == "error"),
-            "warn_count": sum(1 for w in report.warnings if w.severity == "warn"),
-            "info_count": sum(1 for w in report.warnings if w.severity == "info"),
-        }
-        # A GET must not mutate on behalf of a read-only caller. Only callers
-        # with write authority record the audit events (and may trim).
-        can_write = not ctx.policy_enforced or (
-            ctx.credential is not None and "write" in ctx.credential.operations
+        include_bundles = not ctx.policy_enforced or bool(
+            ctx.credential and ctx.credential.is_management and ctx.session_mode is None
         )
-        if can_write:
-            with self._write_slot() as db:
-                append_event(
-                    db,
-                    event_type=EventType.HYGIENE_CHECKED,
-                    payload=counts,
-                )
-                for w in report.warnings:
-                    if w.severity != "error":
-                        continue
-                    raw_uri = w.detail.get("source_uri")
-                    sanitized_uri = (
-                        ctx.sanitize_source_uri(raw_uri, base_dir=self.base_dir)
-                        if raw_uri is not None
-                        else None
-                    )
-                    msg = w.message
-                    if raw_uri and sanitized_uri is not None and raw_uri != sanitized_uri:
-                        msg = msg.replace(str(raw_uri), sanitized_uri or "<redacted>")
-                    append_event(
-                        db,
-                        event_type=EventType.HYGIENE_WARNING,
-                        memory_id=w.detail.get("memory_id"),
-                        payload={
-                            "category": w.category,
-                            "severity": w.severity,
-                            "message": msg,
-                            "source_uri": sanitized_uri,
-                            "identifier": w.detail.get("identifier"),
-                        },
-                    )
-                with contextlib.suppress(Exception):
-                    db.trim_events_by_count(10_000)
+        with self._read_db() as db:
+            report = check_hygiene(
+                db, base_dir=self.base_dir, row_filter=row_filter, include_bundles=include_bundles
+            )
+        # GET /v1/hygiene is a pure read for every caller (#168): it never
+        # appends events, trims the event log, or touches any persisted state.
+        # Event retention is an explicit authorized maintenance contract (#167).
         out = report.to_dict()
         if ctx.redact_host_paths_enabled and isinstance(out.get("warnings"), list):
             sanitized_warnings = []
             for w_dict in out["warnings"]:
                 w_copy = dict(w_dict)
                 detail = dict(w_copy.get("detail") or {})
-                raw_uri = detail.get("source_uri")
-                if raw_uri:
+                for key in ("source_uri", "path", "primary_file"):
+                    raw_uri = detail.get(key)
+                    if not raw_uri:
+                        continue
                     san_uri = ctx.sanitize_source_uri(raw_uri, base_dir=self.base_dir)
-                    detail["source_uri"] = san_uri
+                    detail[key] = san_uri
                     w_copy["detail"] = detail
                     if isinstance(w_copy.get("message"), str) and raw_uri != san_uri:
                         w_copy["message"] = w_copy["message"].replace(
@@ -2682,6 +2867,27 @@ class HotMemRuntime:
                 sanitized_warnings.append(w_copy)
             out["warnings"] = sanitized_warnings
         return out
+
+    def _hide_unseen_correction_link(
+        self, ctx: CallerContext, db: MemoryDB, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Drop an event's correction link when the caller cannot see the predecessor (#166)."""
+        raw = payload.get("metadata_json")
+        if not isinstance(raw, str) or CORRECTION_KEY not in raw:
+            return payload
+        metadata = _safe_json(raw, None)
+        if not isinstance(metadata, dict) or CORRECTION_KEY not in metadata:
+            return payload
+        try:
+            prior_id = predecessor(metadata)
+        except ValueError:
+            prior_id = None
+        prior = db.get_memory(prior_id) if prior_id else None
+        visible = _lineage_visibility(ctx)
+        if prior is not None and (visible is None or visible(prior)):
+            return payload
+        stripped = {k: v for k, v in metadata.items() if k != CORRECTION_KEY}
+        return {**payload, "metadata_json": json.dumps(stripped)}
 
     def _collect_permitted_events(
         self,
@@ -2834,6 +3040,7 @@ class HotMemRuntime:
                         sanitized_payload[path_key] = ctx.sanitize_source_uri(
                             sanitized_payload.get(path_key), base_dir=self.base_dir
                         )
+                sanitized_payload = self._hide_unseen_correction_link(ctx, db, sanitized_payload)
                 filtered_events.append({**ev, "payload": sanitized_payload})
             if len(filtered_events) >= limit or len(page) < limit:
                 break

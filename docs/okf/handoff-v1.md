@@ -154,6 +154,19 @@ The manifest `coverage` block is the operator-facing honesty layer:
   text, replaced with `[REDACTED:<kind>]`; (3) an output gate that
   re-scans rendered briefs and error strings. Redacted values must never
   appear in the package, resume brief, logs, or error text.
+- Transferred text includes entry `text`/`summary`, `artifacts[].note` and
+  `artifacts[].path` (record field `artifacts.note` / `artifacts.path`),
+  memory `identifier`, `fact_text` and `tags`, the session label (`where:
+  "session"`, `field: "label"`) and the consent statement (`where:
+  "manifest"`, `field: "consent.statement"`). Verification gates every one of
+  them and fails with `secret_content`. A memory whose identifier or fact was
+  redacted carries the content hash of the redacted values. Truncation at an
+  entry bound never splits a credential match.
+- Kinds are stable contract values: `api_key`, `bearer_token`,
+  `private_key`, `prefixed_credential`, `dsn_inline_password`. New vendor
+  shapes join `prefixed_credential`. The pattern set is a best-effort
+  detector of documented shapes and secret-named fields, not a guarantee
+  that arbitrary secrets are found.
 
 ## 8. Modes
 

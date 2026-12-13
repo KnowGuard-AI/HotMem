@@ -98,6 +98,28 @@ def test_detects_stale_bundle_index(tmp_path: Path):
     assert len(stale) >= 1
 
 
+def test_hygiene_respects_bundle_authority_and_does_not_bind_sessions(tmp_path):
+    from hotmem.bundle_index import BundleIndexEntry
+    from hotmem.server import create_app
+
+    path = tmp_path / "store.sqlite"
+    db = MemoryDB(path)
+    db.upsert_bundle_index(BundleIndexEntry(str(tmp_path / "hidden"), "private.md", "ghost"))
+    db.close()
+    with TestClient(create_app(db_path=path, policy=_hygiene_policy())) as client:
+        for token, can_manage in (("tok-ro", False), ("tok-mgmt", True)):
+            headers = {
+                "Authorization": f"Bearer {token}",
+                "X-HotMem-Store-Id": "store-hyg",
+                "X-HotMem-Session-Id": "hygiene-only",
+            }
+            report = client.get("/v1/hygiene", headers=headers).raise_for_status().json()
+            assert any(w["category"] == "stale_bundle" for w in report["warnings"]) == can_manage
+            if not can_manage:
+                assert "private.md" not in str(report)
+    assert not path.with_name(path.name + ".session-modes.sqlite3").exists()
+
+
 def test_no_warning_for_normal_small_store(tmp_db: MemoryDB):
     """A normal small store with no issues produces no warnings."""
     blob = pack_embedding(embed_text("small inline fact"))
@@ -119,6 +141,96 @@ def test_hygiene_report_to_dict(tmp_db: MemoryDB):
     assert "error_count" in d
     assert "warn_count" in d
     assert "info_count" in d
+
+
+def _hygiene_policy():
+    from hotmem.policy import CallerCredential, PolicyConfig
+
+    def cred(token: str, caller: str, ops: tuple[str, ...], **kw):
+        return CallerCredential.from_token(
+            token=token, caller_id=caller, store_id="store-hyg", operations=ops, **kw
+        )
+
+    return PolicyConfig(
+        store_id="store-hyg",
+        require_auth=True,
+        credentials=[
+            cred("tok-rw", "rw", ("read", "write"), namespaces=("ops/a", "ops/b")),
+            cred("tok-ro", "ro", ("read",), namespaces=("ops/a",)),
+            cred("tok-scoped", "scoped", ("read", "write"), namespaces=("ops/b",)),
+            cred("tok-mgmt", "mgmt", ("read",), namespaces=("*",), is_management=True),
+        ],
+    )
+
+
+@pytest.mark.parametrize("token", [None, "tok-rw", "tok-ro", "tok-scoped", "tok-mgmt"])
+def test_hygiene_get_never_changes_durable_state(tmp_path: Path, token: str | None, durable_state):
+    """#168: repeated hygiene GETs leave rows, events and metadata byte-identical,
+    including across a restart, for every caller class and with no policy."""
+    from hotmem.events import EventType, append_event
+    from hotmem.server import create_app
+
+    mount = tmp_path / "mount"
+    mount.mkdir()
+    db_path = mount / "hotmem.sqlite"
+    backing = mount / "backing.bin"
+    backing.write_bytes(b"0123456789abcdefghij")
+    policy = _hygiene_policy() if token else None
+    headers = (
+        {"Authorization": f"Bearer {token}", "X-HotMem-Store-Id": "store-hyg"} if token else {}
+    )
+    writer = (
+        {
+            "Authorization": "Bearer tok-rw",
+            "X-HotMem-Store-Id": "store-hyg",
+            "X-HotMem-Namespace": "ops/a",
+            "X-HotMem-Session-Id": "sess-hyg",
+        }
+        if token
+        else {}
+    )
+
+    def app():
+        return create_app(db_path=db_path, base_dir=mount, policy=policy)
+
+    with TestClient(app()) as c:
+        assert c.post(
+            "/v1/add", headers=writer, json={"identifier": "a", "fact": "alpha"}
+        ).is_success
+        assert c.post(
+            "/v1/add",
+            headers=writer,
+            json={
+                "identifier": "f",
+                "file_uri": backing.name,
+                "byte_offset": 0,
+                "byte_length": 20,
+                "summary": "backing slice",
+            },
+        ).is_success
+        # More than the old 10,000-event trim threshold, in one transaction.
+        rt_db = c.app.state.runtime.db
+        for i in range(10_050):
+            append_event(
+                rt_db, event_type=EventType.MEMORY_CREATED, payload={"i": i}, _commit=False
+            )
+        rt_db._conn.commit()
+    backing.unlink()  # produces an error-severity warning (missing backing file)
+
+    before = durable_state(db_path)
+    assert len(before["events"]) > 10_000
+    with TestClient(app()) as c:
+        first = c.get("/v1/hygiene", headers=headers)
+        assert first.status_code == 200, first.text
+        bodies = [first.json()] + [c.get("/v1/hygiene", headers=headers).json() for _ in range(2)]
+    assert all(body == bodies[0] for body in bodies), "repeated hygiene reads must be stable"
+    assert {"warnings", "stats", "warning_count", "error_count"} <= set(bodies[0])
+    assert durable_state(db_path) == before
+
+    # Restart and read back: the durable store still matches the pre-GET capture.
+    with TestClient(app()) as c:
+        assert c.get("/v1/hygiene", headers=headers).json() == bodies[0]
+    assert durable_state(db_path) == before
 
 
 def test_warnings_do_not_alter_existing_api(app_client_with_data: TestClient):

@@ -10,6 +10,10 @@ Provides `HotMemChatMessageHistory` and `HotMemRetriever` backed by HotMem's hyb
 pip install hotmem-langchain
 ```
 
+Chat history requires HotMem 0.2.7 or newer for exact-identifier listing.
+Foreign rows, including handoff rows, are returned as delimited untrusted data
+in human messages; only matching LangChain human/AI turns retain their role.
+
 ## Quickstart
 
 ```sh

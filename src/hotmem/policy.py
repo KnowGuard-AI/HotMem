@@ -40,21 +40,26 @@ PRIVATE_CLASSIFICATIONS: frozenset[str] = frozenset(
     {"private", "secret", "confidential", "restricted"}
 )
 
-_EXTRA_DISCLOSURE_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
-    (
-        "prefixed_credential",
-        re.compile(
-            r"\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
-            r"sk-[A-Za-z0-9_-]{16,}|hotmem_sk_[A-Za-z0-9]{8,}|"
-            r"xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b"
-        ),
-        "credential pattern: vendor-prefixed credential",
-    ),
-    (
-        "dsn_inline_password",
-        re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^/\s:@]+:)([^@\s\"\'\[\]]+)(?=@[^\s\"\']+)"),
-        "credential pattern: inline DSN password",
-    ),
+# Private session modes (#160), sent as X-HotMem-Session-Mode. A mode only
+# ever restricts a caller; it never grants access the policy does not.
+SESSION_MODES: tuple[str, ...] = ("read-only", "amnesia")
+SESSION_MODE_HEADER = "X-HotMem-Session-Mode"
+
+
+def validate_session_mode(value: str | None) -> str | None:
+    """Return the mode, ``None`` for no mode, or raise ``invalid_session_mode``."""
+    if value is None or value == "":
+        return None
+    if value not in SESSION_MODES:
+        raise PolicyError(
+            400,
+            "invalid_session_mode",
+            f"session mode must be one of {', '.join(SESSION_MODES)}",
+        )
+    return value
+
+
+_PII_DISCLOSURE_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
     (
         "pii_ssn",
         re.compile(r"\b\d{3}-\d{2}-\d{4}\b"),
@@ -62,20 +67,25 @@ _EXTRA_DISCLOSURE_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
     ),
     (
         "pii_email",
-        re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
+        # Starts only at a local-part run boundary and bounds both parts, so
+        # long ``a.a.a`` runs and many ``@`` signs stay near-linear (#165).
+        re.compile(
+            r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@"
+            r"[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}(?![A-Za-z0-9-])"
+        ),
         "pii pattern: email address",
     ),
 )
-DISCLOSURE_ENGINE = RedactionEngine(
-    patterns=(
-        *[
-            p
-            for p in HANDOFF_ENGINE.patterns
-            if p[0] not in {"prefixed_credential", "dsn_inline_password"}
-        ],
-        *_EXTRA_DISCLOSURE_PATTERNS,
-    )
-)
+# One shared engine (#165): every credential shape comes from the handoff
+# pattern set; the daemon disclosure boundary only adds PII patterns.
+DISCLOSURE_ENGINE = RedactionEngine(patterns=(*HANDOFF_ENGINE.patterns, *_PII_DISCLOSURE_PATTERNS))
+
+
+def _count_kinds(hits: list[dict[str, str]]) -> list[tuple[str, int]]:
+    counts: dict[str, int] = {}
+    for h in hits:
+        counts[h["kind"]] = counts.get(h["kind"], 0) + 1
+    return list(counts.items())
 
 
 def scan_and_redact_text(text: str) -> tuple[str, list[tuple[str, int]]]:
@@ -89,11 +99,7 @@ def scan_and_redact_text(text: str) -> tuple[str, list[tuple[str, int]]]:
     redacted, raw_hits = DISCLOSURE_ENGINE.redact_text(text)
     if not raw_hits:
         return text, []
-    counts: dict[str, int] = {}
-    for h in raw_hits:
-        kind = h["kind"]
-        counts[kind] = counts.get(kind, 0) + 1
-    return redacted, list(counts.items())
+    return redacted, _count_kinds(raw_hits)
 
 
 def detect_disclosure_patterns(text: str) -> list[str]:
@@ -198,26 +204,15 @@ def _validate_classification_action(action: str) -> str:
 
 
 def _redact_metadata_obj(value: Any) -> tuple[Any, list[tuple[str, int]]]:
-    """Recursively scan and redact string values inside a metadata object."""
-    if isinstance(value, str):
-        return scan_and_redact_text(value)
-    if isinstance(value, list):
-        out_list: list[Any] = []
-        hits: list[tuple[str, int]] = []
-        for item in value:
-            red_item, item_hits = _redact_metadata_obj(item)
-            out_list.append(red_item)
-            hits.extend(item_hits)
-        return out_list, hits
-    if isinstance(value, dict):
-        out_dict: dict[str, Any] = {}
-        hits = []
-        for k, v in value.items():
-            red_v, v_hits = _redact_metadata_obj(v)
-            out_dict[k] = red_v
-            hits.extend(v_hits)
-        return out_dict, hits
-    return value, []
+    """Recursively redact a metadata object with the shared engine (#165).
+
+    Strings are scanned; secret-named keys and ``name``/``value`` pairs
+    naming a secret redact their values.
+    """
+    redacted, hits = DISCLOSURE_ENGINE.redact_structure(value)
+    if not hits:
+        return value, []
+    return redacted, _count_kinds(hits)
 
 
 def redact_structure(value: Any) -> tuple[Any, list[tuple[str, int]]]:
@@ -606,6 +601,7 @@ class CallerContext:
     envelope_version: str = SESSION_ENVELOPE_VERSION
     policy_default_secret_action: str = "redact"
     policy_default_private_classification_action: str = "omit"
+    session_mode: str | None = None
 
     @property
     def effective_write_namespace(self) -> str:
@@ -644,6 +640,20 @@ class CallerContext:
         return ""
 
     def require_operation(self, operation: str) -> None:
+        # Session modes apply with or without a policy (#160): they are the
+        # host's own restriction, enforced before any authorization check.
+        if self.session_mode == "amnesia":
+            raise PolicyError(
+                403,
+                "session_amnesia",
+                "this session runs in amnesia mode; HotMem performs no memory operations for it",
+            )
+        if self.session_mode == "read-only" and operation != "read":
+            raise PolicyError(
+                403,
+                "session_read_only",
+                f"this session is read-only; {operation!r} would change the store",
+            )
         if not self.policy_enforced or self.credential is None:
             return
         if operation == "manage":
@@ -876,6 +886,7 @@ class CallerContext:
             "fact_summary",
             "content",
             "identifier",
+            "source",
             "source_uri",
         ):
             val = out.get(text_field)

@@ -375,8 +375,8 @@ def test_file_backed_with_summary_is_searchable(app_client: TestClient):
     body = s.json()
     assert body["count"] >= 1
     msg = body["memories"][0]
-    assert set(msg.keys()) >= {"role", "content", "memory_id", "identifier", "score"}
-    assert msg["role"] == "system"
+    assert set(msg.keys()) >= {"type", "trust", "content", "memory_id", "identifier", "score"}
+    assert msg["trust"] == "untrusted" and "role" not in msg
     assert "invoice" in msg["content"]
 
 

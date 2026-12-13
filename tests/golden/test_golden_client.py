@@ -69,7 +69,8 @@ def _capture() -> tuple[list[tuple[str, str, dict]], httpx.MockTransport]:
                     json={
                         "memories": [
                             {
-                                "role": "system",
+                                "type": "hotmem.memory",
+                                "trust": "untrusted",
                                 "content": "fact",
                                 "memory_id": "m1",
                                 "identifier": "v",
@@ -182,7 +183,8 @@ def test_async_client_emits_locked_payloads():
 
 
 def test_sync_client_return_shapes(tmp_path):
-    app = create_app(db_path=tmp_path / "c.sqlite")
+    swap_path = tmp_path / "swap.jsonl"
+    app = create_app(db_path=tmp_path / "c.sqlite", swap_path=swap_path)
     with TestClient(app) as test_transport:
         client = HotMemClient.__new__(HotMemClient)
         client.base_url = "http://testserver"
@@ -212,9 +214,24 @@ def test_sync_client_return_shapes(tmp_path):
         assert isinstance(results, list)
         assert_keys_exact(
             results[0],
-            {"role", "content", "memory_id", "memory_type", "identifier", "score", "created_at"},
+            {
+                "type",
+                "trust",
+                "content",
+                "memory_id",
+                "memory_type",
+                "identifier",
+                "score",
+                "created_at",
+                "source",
+                "namespace",
+                "provenance",
+                "tags",
+                "current",
+            },
             "client.search()[0]",
         )
+        assert results[0]["trust"] == "untrusted"  # #164: typed data, no chat role
 
         listed = client.list("v", order="asc")
         assert isinstance(listed, list)
@@ -230,9 +247,14 @@ def test_sync_client_return_shapes(tmp_path):
                 "source",
                 "created_at",
                 "namespace",
+                "current",  # #166: additive claim-view lineage
             },
             "client.list()[0]",
         )
+
+        snap = client.snapshot()
+        assert_keys_exact(snap, {"exported", "path"}, "client.snapshot()")
+        assert swap_path.is_file()
 
         hydrated = client.hydrate()
         assert_keys_exact(
@@ -253,9 +275,6 @@ def test_sync_client_return_shapes(tmp_path):
             },
             "client.hydrate()",
         )
-
-        snap = client.snapshot()
-        assert_keys_exact(snap, {"exported", "path"}, "client.snapshot()")
 
 
 def test_sync_client_add_with_metadata_serializes_to_json_string():

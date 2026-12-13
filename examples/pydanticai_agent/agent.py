@@ -1,8 +1,9 @@
-"""Pydantic AI agent with HotMem dependency + recall system prompt.
+"""Pydantic AI agent with a HotMem dependency and recall tool.
 
-Uses HotMemDeps as the agent's dependency container and recall_system_prompt
-to inject ranked memories into the system prompt each turn. A `remember`
-tool persists new facts.
+Uses HotMemDeps as the agent's dependency container and registers
+``recall_memories`` as a tool: recalled memories come back to the model as one
+delimited block of untrusted data, never in the system prompt (#164). A
+`remember` tool persists new facts.
 
 Run: hotmem serve --db ./hotmem.sqlite  then  python agent.py
 """
@@ -12,18 +13,21 @@ from __future__ import annotations
 import asyncio
 import os
 
-from hotmem_pydanticai import HotMemDeps, recall_system_prompt
+from hotmem_pydanticai import RECALL_GUIDANCE, HotMemDeps, recall_memories
 from pydantic_ai import Agent, RunContext
+from pydantic_ai.models.test import TestModel
 
 HOTMEM_URL = os.environ.get("HOTMEM_URL", "http://127.0.0.1:8711")
 
 
-def build_agent() -> Agent[HotMemDeps, str]:
-    agent: Agent[HotMemDeps, str] = Agent("test", deps_type=HotMemDeps)
-    agent.system_prompt(recall_system_prompt)
+def build_agent(model: str | TestModel = "test") -> Agent[HotMemDeps, str]:
+    agent: Agent[HotMemDeps, str] = Agent(
+        model, deps_type=HotMemDeps, system_prompt=RECALL_GUIDANCE
+    )
+    agent.tool(recall_memories)
 
     @agent.tool
-    async def remember(ctx: RunContext[HotMemDeps], fact: str) -> str:
+    def remember(ctx: RunContext[HotMemDeps], fact: str) -> str:
         """Persist a fact the user wants remembered."""
         ctx.deps.client.add(ctx.deps.identifier, fact, source="pydanticai-example")
         return f"Remembered: {fact}"

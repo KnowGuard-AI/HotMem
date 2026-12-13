@@ -129,7 +129,12 @@ export class HotMemClient {
   }
 
   /**
-   * Search memories and return ranked, LLM-ready message objects.
+   * Search memories and return ranked, typed memory items (#164).
+   *
+   * Every item is untrusted data (`trust: "untrusted"`) with its memory ID,
+   * source and provenance; it carries no chat role unless the deprecated
+   * `resultFormat: "message"` is requested. `view: "history"` returns every
+   * corrected version with its lineage (#166).
    * @returns An array of memories sorted by relevance.
    */
   async search(query: string, options: SearchOptions = {}): Promise<Memory[]> {
@@ -146,7 +151,21 @@ export class HotMemClient {
     if (options.knownAsOf !== undefined) {
       payload.known_as_of = options.knownAsOf;
     }
+    if (options.resultFormat !== undefined) {
+      payload.result_format = options.resultFormat;
+    }
+    if (options.view !== undefined) {
+      payload.view = options.view;
+    }
     const res = await this.request<{ memories: Memory[] }>("POST", "/v1/search", payload);
+    if (options.resultFormat !== "message" && (
+      !Array.isArray(res.memories) || res.memories.some(
+        m => !m || typeof m !== "object" || "role" in m ||
+          m.type !== "hotmem.memory" || m.trust !== "untrusted"
+      )
+    )) {
+      throw new Error("daemon did not return untrusted recall items; upgrade the daemon");
+    }
     return res.memories;
   }
 

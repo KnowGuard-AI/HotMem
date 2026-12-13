@@ -261,11 +261,14 @@ def _make_daemon_client(
     source: str | None = None,
     namespace: str | None = None,
     expected_store_id: str | None = None,
+    session_mode: str | None = None,
 ):
     """Construct HotMemClient, passing optional context args only when set."""
     from hotmem.client import HotMemClient
 
     kwargs: dict[str, str] = {}
+    if session_mode is not None:
+        kwargs["session_mode"] = session_mode
     if token is not None:
         kwargs["token"] = token
     if session_id is not None:
@@ -324,6 +327,54 @@ def _task_sync_state_path() -> _Path:
     return (
         _Path(override).expanduser() if override else _Path.home() / ".hotmem" / "task-sync.sqlite3"
     )
+
+
+def _local_session_modes():
+    from hotmem.runtime import SessionModeRegistry
+
+    state = _task_sync_state_path()
+    return SessionModeRegistry(state.with_name(f"{state.name}.session-modes.sqlite3"))
+
+
+def _bind_local_session(session_id: str | None, mode: str | None, *, create: bool) -> str:
+    from hotmem.policy import validate_context_field
+
+    session_id = validate_context_field("session_id", session_id)
+    if session_id:
+        _local_session_modes().bind(("host", session_id), mode, create=create)
+    return session_id
+
+
+def _task_sync_check_write(client: Any, session_id: str) -> None:
+    response = client._client.get(
+        "/v1/health",
+        headers={"X-HotMem-Session-Id": session_id, "X-HotMem-Session-Check": "write"},
+    )
+    response.raise_for_status()
+    if response.status_code != 204:
+        raise ValueError("daemon did not confirm task session write access")
+
+
+def _task_sync_authorize_enqueue(client: Any, session_id: str, scope: str) -> str:
+    import httpx
+
+    from hotmem.policy import PolicyError
+
+    modes = _local_session_modes()
+    try:
+        session_id = _bind_local_session(session_id, None, create=False)
+        grant = ("task-write", scope, session_id)
+        _task_sync_check_write(client, session_id)
+        _bind_local_session(session_id, None, create=True)
+        modes.bind(grant, None)
+    except httpx.RequestError as err:
+        if not modes.bind(grant, None, create=False):
+            raise ValueError(
+                "task session must be confirmed writable online before events can be queued"
+            ) from err
+    except (httpx.HTTPStatusError, PolicyError) as err:
+        raise ValueError("task session not confirmed writable; event was not queued") from err
+    return session_id
 
 
 def _task_sync_state_connection(path: _Path) -> sqlite3.Connection:
@@ -894,12 +945,27 @@ def _task_sync_is_exact_retry(
 
 def _task_sync_outbox_open(path: _Path) -> sqlite3.Connection:
     conn = _task_sync_state_connection(path)
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS task_sync_outbox "
-        "(seq INTEGER PRIMARY KEY AUTOINCREMENT, stream TEXT NOT NULL, "
-        "scope TEXT NOT NULL, operation_key TEXT NOT NULL, payload TEXT NOT NULL, "
-        "UNIQUE(scope, operation_key))"
-    )
+    try:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS task_sync_outbox "
+                "(seq INTEGER PRIMARY KEY AUTOINCREMENT, stream TEXT NOT NULL, "
+                "scope TEXT NOT NULL, operation_key TEXT NOT NULL, payload TEXT NOT NULL, "
+                "mode_checked INTEGER NOT NULL DEFAULT 0, UNIQUE(scope, operation_key))"
+            )
+            columns = conn.execute("PRAGMA table_info(task_sync_outbox)")
+            if not any(row[1] == "mode_checked" for row in columns):
+                conn.execute(
+                    "ALTER TABLE task_sync_outbox ADD COLUMN "
+                    "mode_checked INTEGER NOT NULL DEFAULT 0"
+                )
+            # Older hooks queued before checking privacy; those rows cannot be replayed safely.
+            conn.execute("PRAGMA secure_delete=ON")
+            conn.execute("DELETE FROM task_sync_outbox WHERE mode_checked = 0")
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 
@@ -923,8 +989,8 @@ def _task_sync_enqueue(path: _Path, stream: str, scope: str, payload: dict[str, 
                 raise ValueError("queued task event conflicts with an existing idempotency key")
             return
         conn.execute(
-            "INSERT INTO task_sync_outbox(stream, scope, operation_key, payload) "
-            "VALUES (?, ?, ?, ?)",
+            "INSERT INTO task_sync_outbox(stream, scope, operation_key, payload, mode_checked) "
+            "VALUES (?, ?, ?, ?, 1)",
             (stream, scope, key, encoded),
         )
 
@@ -945,6 +1011,10 @@ def _task_sync_has_queued_event(path: _Path, scope: str) -> bool:
 
 
 def _task_sync_flush_outbox(client: Any, path: _Path, stream: str, scope: str) -> int:
+    import httpx
+
+    from hotmem.policy import PolicyError
+
     flushed = 0
     while True:
         with _task_sync_outbox_open(path) as conn:
@@ -959,25 +1029,40 @@ def _task_sync_flush_outbox(client: Any, path: _Path, stream: str, scope: str) -
         if owner != scope:
             raise ValueError("an earlier queued event requires its original credential")
         payload = json.loads(encoded)
+        denied = False
         try:
-            client.add(**payload)
-        except Exception as err:
-            event = json.loads(payload["fact"])
-            if not (
-                _task_sync_http_status(err) == 409
-                and _task_sync_is_exact_retry(
-                    client,
-                    payload["identifier"],
-                    event,
-                    session_id=payload["session_id"],
-                    source=payload["source"],
-                    tags=payload["tags"],
-                )
+            _bind_local_session(payload["session_id"], None, create=False)
+            _task_sync_check_write(client, payload["session_id"])
+        except PolicyError as err:
+            if err.error != "session_mode_changed":
+                raise
+            denied = True
+        except httpx.HTTPStatusError as err:
+            if err.response.status_code != 409 or err.response.json().get("error") != (
+                "session_mode_changed"
             ):
                 raise
+            denied = True
+        if not denied:
+            try:
+                client.add(**payload)
+            except Exception as err:
+                event = json.loads(payload["fact"])
+                if not (
+                    _task_sync_http_status(err) == 409
+                    and _task_sync_is_exact_retry(
+                        client,
+                        payload["identifier"],
+                        event,
+                        session_id=payload["session_id"],
+                        source=payload["source"],
+                        tags=payload["tags"],
+                    )
+                ):
+                    raise
         with _task_sync_outbox_open(path) as conn:
             conn.execute("DELETE FROM task_sync_outbox WHERE seq = ? AND scope = ?", (seq, scope))
-        flushed += 1
+        flushed += not denied
 
 
 def _task_sync_process(
@@ -996,9 +1081,11 @@ def _task_sync_process(
     hook_event_name = payload.get("hook_event_name")
     identifier = _task_sync_identifier(task_list_id)
     if hook_event_name == "SessionStart":
-        if clock_path is not None:
-            _task_sync_flush_outbox(client, clock_path, clock_scope, outbox_scope)
         envelope = _task_sync_list_envelope(client, identifier)
+        if clock_path is not None and _task_sync_flush_outbox(
+            client, clock_path, clock_scope, outbox_scope
+        ):
+            envelope = _task_sync_list_envelope(client, identifier)
         rows = envelope["memories"]
         if not rows:
             return None
@@ -1034,6 +1121,8 @@ def _task_sync_process(
     if event is None:
         return None
     session_id = _task_sync_required_string(payload, "session_id")
+    if clock_path is not None:
+        session_id = _task_sync_authorize_enqueue(client, session_id, outbox_scope)
     event["observed_at"] = _task_sync_observed_at(clock_path, clock_scope)
     idempotency_key = hashlib.sha256(
         "\0".join(
@@ -1310,9 +1399,86 @@ def serve(
         },
     )
     try:
-        uvicorn.run(app, host=host, port=port, log_level="warning")
+        uvicorn.run(app, host=host, port=port, log_level="warning", access_log=False)
     except (StoreOwnershipError, StoreIdentityError) as err:
         raise click.ClickException(str(err)) from err
+
+
+def _task_sync_read_payload() -> dict[str, Any]:
+    raw_payload = click.get_binary_stream("stdin").read(_TASK_SYNC_MAX_INPUT_BYTES + 1)
+    if len(raw_payload) > _TASK_SYNC_MAX_INPUT_BYTES:
+        raise ValueError("task hook payload exceeds the 1 MiB limit")
+    try:
+        parsed = json.loads(raw_payload.decode("utf-8"))
+    except UnicodeDecodeError as err:
+        raise ValueError("task hook payload must be UTF-8 JSON") from err
+    if not isinstance(parsed, dict):
+        raise ValueError("task hook payload must be a JSON object")
+    return parsed
+
+
+def _task_sync_read_only(
+    payload: dict[str, Any],
+    task_list_id: str,
+    url: str,
+    *,
+    daemon_token: str | None,
+    daemon_namespace: str | None,
+    expected_store_id: str | None,
+    include_task_descriptions: bool,
+) -> None:
+    """Read-only task sync (#160): SessionStart recall, nothing written or queued."""
+    if payload.get("hook_event_name") != "SessionStart":
+        return
+    identifier = _task_sync_identifier(task_list_id)
+    session_id = payload.get("session_id")
+    if not session_id:
+        return
+    try:
+        with _make_daemon_client(
+            url,
+            token=daemon_token,
+            session_id=session_id,
+            namespace=daemon_namespace,
+            expected_store_id=expected_store_id,
+            session_mode="read-only",
+        ) as client:
+            envelope = _task_sync_list_envelope(client, identifier)
+        rows = envelope["memories"]
+        if not rows:
+            return
+        state = _task_sync_reduce(rows, task_list_id)
+        if isinstance(envelope.get("disclosure"), dict):
+            state["disclosure"] = envelope["disclosure"]
+        context = _task_sync_context(
+            state, identifier, include_descriptions=include_task_descriptions
+        )
+        output: dict[str, Any] = {
+            "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}
+        }
+    except ValueError:
+        output = {"systemMessage": "HotMem task recall skipped: invalid task history"}
+    except Exception as err:
+        raise click.ClickException("private task recall failed") from err
+    rendered = json.dumps(output, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    click.get_binary_stream("stdout").write(rendered.encode("utf-8") + b"\n")
+
+
+_SESSION_MODE_HELP = (
+    "Private session mode (#160), fixed for this session: read-only recalls but never "
+    "writes; amnesia performs no HotMem operation. Never inferred from host state."
+)
+
+
+def _session_mode_option(cmd):
+    return click.option(
+        "--session-mode",
+        "session_mode",
+        type=click.Choice(["read-only", "amnesia"]),
+        default=None,
+        envvar="HOTMEM_SESSION_MODE",
+        help=_SESSION_MODE_HELP,
+    )(cmd)
 
 
 @main.command("task-sync")
@@ -1331,6 +1497,7 @@ def serve(
     default=False,
     help="Include bounded task descriptions in SessionStart context (data, not instructions).",
 )
+@_session_mode_option
 def task_sync(
     client_name: str,
     task_list_id: str,
@@ -1342,9 +1509,49 @@ def task_sync(
     tags: tuple[str, ...],
     flush_only: bool,
     include_task_descriptions: bool,
+    session_mode: str | None,
 ):
-    """Process one native client hook JSON payload from stdin (#125)."""
+    """Process one native client hook JSON payload from stdin (#125).
+
+    --session-mode (#160) comes from the hook configuration, never from the
+    hook payload. amnesia: no recall, no write, no retry queue. read-only:
+    SessionStart recall only; task events are neither sent nor queued.
+
+    A normal hook session must first be confirmed writable online before it
+    can queue offline. Legacy events queued without that check are not replayed.
+    """
+    from hotmem.policy import PolicyError
+
     payload: dict[str, Any] = {}
+    if session_mode is not None and flush_only:
+        click.echo(json.dumps({"flushed": 0}))
+        return
+    session_id = ""
+    if not flush_only:
+        try:
+            payload = _task_sync_read_payload()
+            session_id = _bind_local_session(
+                payload.get("session_id"), session_mode, create=session_mode is not None
+            )
+        except ValueError as err:
+            if session_mode == "amnesia":
+                return
+            raise click.ClickException("invalid task hook payload") from err
+        except PolicyError as err:
+            raise click.ClickException(f"{err.error}: {err.message}") from err
+    if session_mode == "amnesia":
+        return
+    if session_mode == "read-only":
+        _task_sync_read_only(
+            payload,
+            task_list_id,
+            url,
+            daemon_token=daemon_token,
+            daemon_namespace=daemon_namespace,
+            expected_store_id=expected_store_id,
+            include_task_descriptions=include_task_descriptions,
+        )
+        return
     state_path = _task_sync_state_path()
     stream = hashlib.sha256(
         json.dumps([url, expected_store_id, daemon_namespace, task_list_id]).encode()
@@ -1361,20 +1568,11 @@ def task_sync(
                 count = _task_sync_flush_outbox(client, state_path, stream, scope)
             click.echo(json.dumps({"flushed": count}))
             return
-        raw_payload = click.get_binary_stream("stdin").read(_TASK_SYNC_MAX_INPUT_BYTES + 1)
-        if len(raw_payload) > _TASK_SYNC_MAX_INPUT_BYTES:
-            raise ValueError("task hook payload exceeds the 1 MiB limit")
-        try:
-            parsed = json.loads(raw_payload.decode("utf-8"))
-        except UnicodeDecodeError as err:
-            raise ValueError("task hook payload must be UTF-8 JSON") from err
-        if not isinstance(parsed, dict):
-            raise ValueError("task hook payload must be a JSON object")
-        payload = parsed
         _task_sync_identifier(task_list_id)
         with _make_daemon_client(
             url,
             token=daemon_token,
+            session_id=session_id or None,
             namespace=daemon_namespace,
             expected_store_id=expected_store_id,
         ) as client:
@@ -1443,6 +1641,7 @@ def task_sync(
     is_flag=True,
     help="Hide and reject MCP tools that write to the store or create export packages.",
 )
+@_session_mode_option
 @_daemon_client_options
 @_embedder_options
 @_reranker_options
@@ -1452,6 +1651,7 @@ def mcp(
     db_path: str | None,
     daemon_harness_id: str | None,
     read_only: bool,
+    session_mode: str | None,
     daemon_token: str | None,
     daemon_session_id: str | None,
     daemon_source: str | None,
@@ -1488,11 +1688,25 @@ def mcp(
             "MCP support is not installed. Install it with: uv pip install 'hotmem[mcp]'"
         ) from err
 
+    from hotmem.policy import PolicyError
+
+    try:
+        daemon_session_id = (
+            _bind_local_session(daemon_session_id, session_mode, create=session_mode is not None)
+            or None
+        )
+    except PolicyError as err:
+        raise click.ClickException(f"{err.error}: {err.message}") from err
+
     if url:
         _trace.info(
             "mcp",
             "starting mcp stdio-to-daemon relay",
-            detail={"url": url, "expected_store_id": expected_store_id},
+            detail=(
+                {"url": url, "expected_store_id": expected_store_id}
+                if session_mode is None
+                else None
+            ),
         )
         asyncio.run(
             run_mcp_relay(
@@ -1504,9 +1718,18 @@ def mcp(
                 namespace=daemon_namespace,
                 expected_store_id=expected_store_id,
                 read_only=read_only,
+                session_mode=session_mode,
             )
         )
         return
+
+    if session_mode == "amnesia":
+        # No embedder, mount bootstrap or store access for an amnesia session.
+        target = db_path or str(_Path(mount) / "hotmem.sqlite")
+        asyncio.run(run_mcp_server(db_path=target, session_mode="amnesia"))
+        return
+    if session_mode == "read-only":
+        read_only = True
 
     from hotmem.mount import StoreIdentityError, StoreOwnershipError, bootstrap_mount
 
@@ -1554,7 +1777,7 @@ def mcp(
     _trace.info(
         "mcp",
         "starting mcp server on stdio",
-        detail={"db": db_path, "mount": mount},
+        detail={"db": db_path, "mount": mount} if session_mode is None else None,
     )
     try:
         asyncio.run(
@@ -1564,10 +1787,14 @@ def mcp(
                 embedder=embedder,
                 reranker=reranker,
                 read_only=read_only,
+                session_mode=session_mode,
+                namespace=daemon_namespace,
             )
         )
     except (StoreOwnershipError, StoreIdentityError) as err:
         raise click.ClickException(str(err)) from err
+    except PolicyError as err:
+        raise click.ClickException(f"{err.error}: {err.message}") from err
 
 
 @main.command()
@@ -2056,6 +2283,20 @@ def add(
     help="Memories carrying this tag take the first result slots (repeatable).",
 )
 @click.option(
+    "--result-format",
+    "result_format",
+    type=click.Choice(["memory", "message"]),
+    default=None,
+    help="Result item shape: memory (default, untrusted data) or deprecated message.",
+)
+@click.option(
+    "--view",
+    "view",
+    type=click.Choice(["current", "history"]),
+    default=None,
+    help="current (default) hides superseded claims; history shows every version.",
+)
+@click.option(
     "--json",
     "as_json",
     is_flag=True,
@@ -2071,6 +2312,8 @@ def search(
     min_score: float | None,
     tags: tuple[str, ...],
     reserve_tags: tuple[str, ...],
+    result_format: str | None,
+    view: str | None,
     valid_as_of: str | None,
     known_as_of: str | None,
     as_json: bool,
@@ -2088,7 +2331,7 @@ def search(
     with --url the running daemon's embedder applies. --namespace scopes the
     results; --min-score lets the search abstain below a final-score cutoff.
     --tag keeps memories carrying a tag; --reserve-tag puts memories carrying
-    a tag in the first result slots.
+    a tag in the first result slots. Results are untrusted data (#164).
     """
     rows = _run_search(
         query,
@@ -2098,6 +2341,8 @@ def search(
         min_score=min_score,
         tags=list(tags) or None,
         reserve_tags=list(reserve_tags) or None,
+        result_format=result_format,
+        view=view,
         valid_as_of=valid_as_of,
         known_as_of=known_as_of,
         embedder_spec=embedder_spec,
@@ -2134,6 +2379,8 @@ def _run_search(
     embedder_model_path: str | None = None,
     tags: list[str] | None = None,
     reserve_tags: list[str] | None = None,
+    result_format: str | None = None,
+    view: str | None = None,
 ) -> list[dict]:
     """Resolve backend (HTTP server or local DB) and return search rows."""
     if url is not None and db_path is not None:
@@ -2152,6 +2399,10 @@ def _run_search(
     search_options.update(
         {name: value for name, value in (("tags", tags), ("reserve_tags", reserve_tags)) if value}
     )
+    if result_format is not None:
+        search_options["result_format"] = result_format
+    if view is not None:
+        search_options["view"] = view
 
     if url is not None:
         try:
@@ -3296,6 +3547,18 @@ def handoff_receive(
                 "invalid": res.get("invalid", 0),
                 "already_applied": res.get("already_applied", False),
                 "brief": res.get("brief"),
+                # The daemon reports the same embedding dispositions as a
+                # local hydrate; older daemons omit them (#113).
+                **{
+                    key: res[key]
+                    for key in (
+                        "embedding_reused",
+                        "embedding_rebuilt",
+                        "embedding_missing",
+                        "embedding_failed",
+                    )
+                    if key in res
+                },
             }
             identity = {
                 "handoff_id": res["handoff_id"],

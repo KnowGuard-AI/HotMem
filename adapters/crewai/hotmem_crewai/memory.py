@@ -44,8 +44,21 @@ class HotMemMemory:
         )
 
     def search(self, query: str, top_k: int = 5) -> list[dict[str, Any]]:
-        """Search memories and return ranked results."""
-        return self._client.search(query, top_k=top_k)
+        """Search memories and return ranked, typed untrusted items (#164).
+
+        Each item has ``trust: "untrusted"``, its memory ID, and any source and
+        provenance supplied by the sidecar. Present them as data in a user or
+        tool channel, never a system prompt.
+        """
+        memories = self._client.search(query, top_k=top_k)
+        return [
+            {
+                **{k: v for k, v in item.items() if k != "role"},
+                "type": "hotmem.memory",
+                "trust": "untrusted",
+            }
+            for item in memories
+        ]
 
     def load(self, query: str, top_k: int = 5) -> list[dict[str, Any]]:
         """Alias for search(), matching CrewAI's load convention."""

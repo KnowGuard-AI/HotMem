@@ -40,8 +40,11 @@ unauthenticated embedded server and are intentional for multi-caller use:
   responses include `policy_enforced: true` and `policy_revision`;
   `total_memory_count` is non-zero only for management callers.
 - `GET /v1/bundles` and `POST /v1/discover` require management authority.
-- `GET /v1/hygiene` reports only the caller's visible rows and does not write
-  audit events for read-only callers.
+- `GET /v1/hygiene` reports only the caller's visible rows and is read-only
+  for every caller (#168): it never appends events, trims the event log, or
+  changes any persisted state, so repeated reads return the same diagnostics.
+  Event retention is a separate, explicitly authorized maintenance action
+  tracked in [#167](https://github.com/KnowGuard-AI/HotMem/issues/167).
 - `POST /v1/snapshot` records `scope` (`exported_count`,
   `scope_omitted_count`, `disclosure_omitted_count`, `omitted_count`,
   `redacted_count`) in the manifest/metadata and redacts host/database paths.
@@ -116,10 +119,58 @@ Content-Type: application/json
 }
 ```
 
-Returns ranked `memories` (LLM-ready message objects) with `count` and `trace_ms`.
+Returns `result_format`, ranked `memories`, `count` and `trace_ms`. Each memory
+is a typed item of untrusted data (#164):
+
+```json
+{
+  "type": "hotmem.memory",
+  "trust": "untrusted",
+  "content": "...",
+  "memory_id": "...",
+  "memory_type": "fact",
+  "identifier": "...",
+  "score": 0.87,
+  "created_at": "2026-12-01T09:00:00Z",
+  "source": "agent://writer",
+  "namespace": "ops/shared",
+  "provenance": {"envelope_version": "hotmem-session-v1", "session_id": "..."},
+  "tags": []
+}
+```
+
+`provenance` is `null` when the writer supplied no session envelope. The
+temporal fields (`valid_from`, `valid_until`, `recorded_at`) appear when set,
+and `reserved` appears when `reserve_tags` is used. Under a policy, `content`,
+`identifier`, `source`, `provenance` and `tags` are disclosed through the same
+redaction rules as `GET /v1/memory/{id}`.
+
+### Migrating from `role: "system"` results (#164)
+
+Before v0.2.8 every result carried `"role": "system"`, and the documented
+pattern appended results to a chat message list. That gave any stored text
+(an imported page, a teammate's note, a hostile tool output) system authority
+in the model call. The default item now has no `role`.
+
+- Render results with `hotmem.client.format_untrusted_context(memories)` and
+  put the block in a user turn or tool result. It writes one JSON line per
+  memory with its ID, source and provenance, escapes `<`, `>` and `&` so
+  recalled text cannot close the block, and states that the records are data,
+  not instructions.
+- If a consumer cannot change yet, send `"result_format": "message"` (Python
+  `result_format="message"`, TypeScript `resultFormat: "message"`, MCP
+  `result_format`, CLI `--result-format message`). Items then also carry
+  `"role": "system"`, still with `trust: "untrusted"`, and HTTP responses add
+  `Deprecation: true`. This compatibility shape is planned for removal in a
+  later minor release; any other value returns `422`.
+- Upgrade the daemon before its Python or TypeScript client or MCP relay.
+  Without explicit legacy format, these consumers reject role-bearing or
+  untyped results from an older daemon instead of returning chat messages.
+- A label is not a guarantee. The consuming application decides which channel
+  recalled data enters and must not treat it as instructions.
 
 Optional fields: `namespace`, `min_score`, `valid_as_of`, `known_as_of`,
-`correction_view`, and (#113) `tags` and `reserve_tags`. `tags` keeps
+`view` (#166), the deprecated `correction_view`, `result_format`, and (#113) `tags` and `reserve_tags`. `tags` keeps
 memories carrying any of the listed tags. `reserve_tags` gives eligible
 memories carrying any of them the first result slots, in score order, and
 adds `"reserved": true|false` to every returned memory. Each list holds at
@@ -219,34 +270,78 @@ Content-Type: application/json
 ```
 
 Generate a fresh `version_id` for each correction and reuse that ID on retries.
-A retry with equivalent normalized inputs returns the same ID with
-`deduplicated: true`. Different inputs using the same ID return
-`409 correction_conflict`. The predecessor must be readable and writable
+For an unscoped local call, it remains the stored memory ID. Under an enforced
+caller policy, it is an idempotency key: HotMem derives a stable storage ID
+scoped to the caller and write namespace, and returns that storage ID as
+`memory_id`. Use the returned `memory_id` as `supersedes` for a later
+correction. This keeps a caller-chosen key from probing globally unique IDs in
+other scopes while preserving exact retries. Existing visible correction IDs
+remain retry-compatible. Different inputs using the same key return
+`409 version_id_unavailable`. The predecessor must be readable and writable
 under the caller's policy, in the same namespace, and filed under the same
 identifier. The correction's recorded time must be later than the
 predecessor's known recorded time. Omit both validity fields to inherit the
 predecessor's interval. Supply a start by itself to replace the interval
 with an open-ended one.
 
-Use `correction_view=true` on `GET /v1/memories` or in the JSON body of
-`POST /v1/search`. HotMem applies caller visibility and any inclusive
-`known_as_of` cutoff, selects versions with no eligible successor, and then
-applies `valid_as_of`. For an original claim recorded in January, a February
-knowledge cutoff still sees the original at a February valid time. A March 1
-knowledge cutoff sees the example correction. If the correction excludes the
-requested valid time, HotMem returns no result from that branch. Competing
-visible successors are eligible together. Authority and approval remain with
-the caller or EMOS.
+### Current and historical views (#166)
 
-For history, use `GET /v1/memories?identifier=contract` and inspect a
-particular version with `GET /v1/memory/{memory_id}`. The correction link is
-stored in `metadata["hotmem.correction.v1"].supersedes`. Normal retention
-and disclosure rules still apply. Legacy records without a link remain
-independent claims, and legacy queries keep their existing behavior.
+Retrieval has two explicit views. `GET /v1/memories`, `POST /v1/search`, the
+Python and TypeScript clients, embedded and relay MCP (`search_memories`,
+`list_memories`) and `hotmem search --view` all accept `view`:
+
+| `view` | Returns |
+| --- | --- |
+| `current` (default) | Versions that no visible correction supersedes. A corrected claim is not presented as current. |
+| `history` | Every version, so you can inspect the original and its corrections together. |
+
+Every search item and list row carries `current` (`false` when a correction
+you can see supersedes it). Versions with lineage also carry `supersedes` (the
+version it corrects) and `superseded_by` (the versions correcting it, sorted).
+`GET /v1/memory/{memory_id}` returns the same three fields for any version.
+Response envelopes include `view`. Before v0.2.8 the default was the
+historical view; `correction_view=true|false` still maps to `current` /
+`history`, and combining it with a different `view` returns `400 invalid_view`.
+
+HotMem applies caller visibility and any inclusive `known_as_of` cutoff,
+selects versions with no eligible successor, and then applies `valid_as_of`.
+For an original claim recorded in January, a February knowledge cutoff still
+sees the original at a February valid time. A March 1 knowledge cutoff sees
+the example correction. If the correction excludes the requested valid time,
+HotMem returns no result from that branch. Competing visible successors are
+current together: HotMem does not pick a winner, and authority and approval
+remain with the caller or EMOS. Searches exclude archived versions, so an
+archived correction does not hide its predecessor from search; lists include
+archived versions, so it does there.
+
+Lineage only uses versions the caller can see. A correction the caller cannot
+see never hides the claim it replaced, and a link to a version the caller
+cannot see is removed from `supersedes`, from `metadata["hotmem.correction.v1"]`
+on list rows, `GET /v1/memory` and event payloads, and never counts as a
+disclosure omission. Two consequences follow. In a chain `a -> b -> d` where
+the caller sees `a` and `d` but not `b`, both `a` and `d` are current for that
+caller. A blocked predecessor of a visible correction is not returned or
+counted in either view, including under `fail_closed`. Other rows retain
+the ordinary disclosure behavior. Scoped search ranks the disclosed corpus
+rather than using shared-corpus scores.
+
+Pre-upgrade list cursors remain valid only for their original filters and
+equivalent view. For old default (all-version) cursors, select `view=history`.
+
+Correction is not deletion. Deleting a correction with `DELETE /v1/memory/{id}`
+makes its predecessor current again; delete the predecessor too when the claim
+should no longer exist.
+
+The correction link is stored in `metadata["hotmem.correction.v1"].supersedes`.
+Normal retention and disclosure rules still apply. Legacy records without a
+link are always current and look the same in both views.
 
 Snapshot v2, interchange v1, and JSONL or JSONL.GZ swaps carry the link in
 portable metadata. Restore validates the link using the full staged artifact
-and existing destination records before committing. A scoped export can omit
+and existing destination records before committing. Delta apply (#73) runs the
+same check once every operation is staged: a correction whose predecessor is
+missing or mismatched is an `invalid_record` conflict and nothing is applied.
+A scoped export can omit
 a predecessor, so restoring that export requires the matching predecessor
 already present in the destination. Older readers can carry the link as
 metadata. Use a correction-aware reader to apply supersession during recall.

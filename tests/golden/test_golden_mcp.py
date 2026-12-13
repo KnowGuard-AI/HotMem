@@ -138,6 +138,8 @@ def test_mcp_search_memory_argument_shape_locked(tmp_path):
         "known_as_of",
         "tags",
         "reserve_tags",
+        "result_format",
+        "view",
     }
     assert props["query"] == {"type": "string"}
     assert props["top_k"] == {"type": "integer", "minimum": 1, "maximum": 100}
@@ -151,13 +153,18 @@ def test_mcp_search_memory_argument_shape_locked(tmp_path):
         assert props[key]["type"] == "array"
         assert props[key]["items"] == {"type": "string", "minLength": 1}
         assert props[key]["maxItems"] == 32
+    # Additive in #164: optional explicit result shape.
+    assert props["result_format"] == {"type": "string", "enum": ["memory", "message"]}
+    # Additive in #166: optional explicit claim view.
+    assert props["view"] == {"type": "string", "enum": ["current", "history"]}
     assert tools["search_memories"]["inputSchema"]["required"] == ["query"]
 
 
 def test_mcp_list_memory_argument_shape_locked(tmp_path):
     tools = _tools(tmp_path / "m.sqlite")
     props = tools["list_memories"]["inputSchema"]["properties"]
-    assert set(props) == {"identifier", "order", "limit", "valid_as_of", "known_as_of"}
+    assert set(props) == {"identifier", "order", "limit", "valid_as_of", "known_as_of", "view"}
+    assert props["view"] == {"type": "string", "enum": ["current", "history"]}
     for key in ("valid_as_of", "known_as_of"):
         assert props[key]["type"] == "string"
     assert props["identifier"] == {"type": "string"}
@@ -223,19 +230,26 @@ def test_mcp_search_result_shape_locked(tmp_path):
     try:
         _handle_add_memory(st, {"identifier": "a", "fact": "invoice risk"})
         payload = _text(_handle_search_memories(st, {"query": "invoice", "top_k": 1}))
-        assert set(payload) == {"memories", "count", "trace_ms"}
+        assert set(payload) == {"result_format", "view", "memories", "count", "trace_ms"}
         assert payload["count"] == len(payload["memories"])
         msg = payload["memories"][0]
         assert set(msg) == {
-            "role",
+            "type",
+            "trust",
             "content",
             "memory_id",
             "memory_type",
             "identifier",
             "score",
             "created_at",
+            "source",
+            "namespace",
+            "provenance",
+            "tags",
+            "current",
         }
-        assert msg["role"] == "system"
+        assert "role" not in msg  # #164: recalled memories carry no chat role
+        assert (msg["type"], msg["trust"]) == ("hotmem.memory", "untrusted")
     finally:
         st.db.close()
 
@@ -247,7 +261,7 @@ def test_mcp_list_result_shape_locked(tmp_path):
     try:
         _handle_add_memory(st, {"identifier": "tasks/current", "fact": "pending"})
         payload = _text(_handle_list_memories(st, {"identifier": "tasks/current"}))
-        assert set(payload) == {"memories", "count", "trace_ms"}
+        assert set(payload) == {"view", "memories", "count", "trace_ms"}
         assert payload["count"] == 1
         row = payload["memories"][0]
         assert row["identifier"] == "tasks/current"
@@ -262,6 +276,7 @@ def test_mcp_list_result_shape_locked(tmp_path):
             "source",
             "created_at",
             "namespace",
+            "current",
         }
     finally:
         st.db.close()

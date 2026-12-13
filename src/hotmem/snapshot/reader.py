@@ -479,7 +479,6 @@ def hydrate_v2(
                     if len(pending) >= HYDRATE_BATCH:
                         flush()
             flush()
-            validate_restored_corrections(db, corrections)
             validate_restored_derivations(db, derivations)
             # Authoritative hydration owns the restored ids: stale
             # tombstones/watermarks/checkpoints from an earlier state must
@@ -496,10 +495,11 @@ def hydrate_v2(
                         memory_id = tombstone["memory_id"]
                         if memory_id in package_ids:
                             raise ValueError("snapshot contains both a live row and its tombstone")
-                        if target_namespace is not None:
+                        if target_namespace is not None and not tombstone.get("namespace"):
                             tombstone["namespace"] = target_namespace
                         if db.get_memory(memory_id) is None and db.get_tombstone(memory_id) is None:
                             db.record_tombstone(**tombstone, _commit=False)
+            validate_restored_corrections(db, corrections)
             if record_clone:
                 from hotmem.interchange.fingerprint import state_fingerprint
 

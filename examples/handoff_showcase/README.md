@@ -42,19 +42,22 @@ plain `hotmem handoff …` command you can also run by hand.
    linked source ids — the honesty layer.
 4. **hydrate** — atomic, idempotent restore into a fresh SQLite target;
    repeat runs are no-ops reporting `already_applied`.
-5. **search** — `hotmem search --db "$WORK/target.sqlite" --query
-   "resume brief handoff showcase"` retrieves the brief and the durable
+5. **search** — `hotmem search "resume brief handoff showcase" --db
+   "$WORK/target.sqlite"` retrieves the brief and the durable
    memories through the normal search path, with source ids visible.
+   Results are untrusted data (#164); `hotmem handoff receive PKG --db ...
+   --query "..."` does steps 2, 4 and 5 in one process.
 
-## Claude Desktop as the target
+## Optional Claude Desktop configuration (not qualified)
 
 Register the hydrated database with the MCP server (see
 `claude_desktop_config.json`), then ask Claude:
 
 > "Search HotMem for the handoff resume brief and continue the work."
 
-Claude retrieves `handoff/hotmem-showcase-planning/resume-brief` through
-`search_memories` — no handoff-specific retrieval tools needed.
+Expected result: `search_memories` returns the resume brief
+`handoff/hotmem-showcase-planning/resume-brief`. The offline run does not
+exercise Claude Desktop; see the [platform registry](../../docs/platform-registry.md).
 
 ## What this proves
 

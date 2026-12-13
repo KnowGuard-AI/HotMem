@@ -46,6 +46,12 @@ claims. Moving the validity time to April 1 excludes the original terms,
 whose interval ends at that instant. Use `--url` in place of `--db` to run
 the same commands against a daemon. See the [API temporal contract](api.md#temporal-retrieval-142).
 
+These two `add` calls are independent claims. A correction recorded with
+`POST /v1/corrections` supersedes its predecessor, and `hotmem search` then
+returns only the current version; pass `--view history` to see every version
+with its `current`, `supersedes` and `superseded_by` lineage. See
+[current and historical views](api.md#current-and-historical-views-166).
+
 ## 3. Compatibility Rules
 
 - `hydrate` and `snapshot` keep JSONL support.
@@ -272,3 +278,45 @@ mode, and skips startup hydration. A mounted store must already have its
 manifest and database. The flag applies to tools served by this MCP process;
 it does not change the access policy of the daemon's HTTP API. Without the
 flag, the existing writable MCP tool set is unchanged.
+
+`--session-mode read-only|amnesia` (or `HOTMEM_SESSION_MODE`) starts a private
+session (#160). With `--url`, every request carries the mode and the daemon
+enforces it too, so a read-only relay cannot write even through the HTTP API.
+`read-only` implies `--read-only`. `amnesia` lists no tools, rejects every
+call, and never contacts the daemon or opens, creates or bootstraps a store.
+Use `--session ID` (or `HOTMEM_SESSION_ID`) with a stable host session ID to keep
+the same mode across MCP process restarts. Do not share that ID across unrelated
+conversations. Without it, a relay-generated ID lasts only for one launch. The
+CLI and file-backed daemons keep mode bindings in local SQLite sidecars. These
+contain fingerprints and mode labels, not raw IDs or session content, and are
+not evicted automatically. Preserve them across restarts. See
+[private session modes](daemon-and-management-ui.md#private-session-modes-160).
+
+```bash
+hotmem mcp --url http://127.0.0.1:8711 --session "$HOST_SESSION_ID" --session-mode read-only
+```
+
+### 4.10 `task-sync`
+
+Process one Claude Code or Codex CLI hook payload from stdin. The native
+session ID in the payload identifies the conversation; the task-list ID
+identifies a workstream and can be shared by intentional continuation
+sessions. `--session-mode read-only` allows SessionStart recall but no task
+writes. `--session-mode amnesia` does not contact the daemon or access the
+outbox, but may record a local mode fingerprint.
+
+Normal task events require a metadata-only write check before the hook stores
+task text. Offline queueing is available only after online write confirmation
+for the same native session, target, task list, and credential. `--flush`
+retries the queue when connectivity returns; use the original configuration
+and credential. Legacy queue entries without a write check are discarded on
+first opening the outbox after upgrade, not replayed. Recall fails closed at
+1000 events or if the rendered context exceeds 8000 characters. See
+[task sync](daemon-and-management-ui.md#native-client-task-synchronization-125)
+for setup and recovery details.
+
+```bash
+hotmem task-sync --client codex --task-list-id demo --url http://127.0.0.1:8711 \
+  --session-mode amnesia
+hotmem task-sync --client codex --task-list-id demo --url http://127.0.0.1:8711 --flush
+```

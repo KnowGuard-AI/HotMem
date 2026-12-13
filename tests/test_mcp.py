@@ -527,7 +527,7 @@ def test_search_memories(state: _ServerState):
     payload = _text(result)
     assert payload["count"] <= 2
     assert len(payload["memories"]) <= 2
-    assert all(m["role"] == "system" for m in payload["memories"])
+    assert all(m["trust"] == "untrusted" and "role" not in m for m in payload["memories"])
     assert "trace_ms" in payload
 
 

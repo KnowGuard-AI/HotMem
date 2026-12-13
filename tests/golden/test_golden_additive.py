@@ -58,16 +58,26 @@ def test_minimal_and_extended_add_produce_identical_search_masks(tmp_path):
         "minimal and extended add payloads produce different search masks — "
         "the file-native evolution is not purely additive"
     )
+    # #164 is the one deliberate non-additive break: the default item lost
+    # the chat role and gained type/trust/source/namespace/provenance/tags.
     assert mask(minimal) == {
+        "result_format": "<str>",
+        "view": "<str>",
         "memories": [
             {
-                "role": "<str>",
+                "type": "<str>",
+                "trust": "<str>",
                 "content": "<str>",
                 "memory_id": "<uuid>",
                 "memory_type": "<str>",
                 "identifier": "<str>",
                 "score": "<float>",
                 "created_at": "<ts>",
+                "source": "<str>",
+                "namespace": "<str>",
+                "provenance": "<null>",
+                "tags": [],
+                "current": "<bool>",
             },
         ],
         "count": "<int>",

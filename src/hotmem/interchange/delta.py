@@ -46,7 +46,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from hotmem.db import _MEMORY_COLUMNS, MemoryDB
+from hotmem.db import MemoryDB
 from hotmem.embed import Embedder
 from hotmem.fsutil import atomic_publish, fsync_dir
 from hotmem.interchange.canonical import canonical_line, sha256_bytes, sha256_file
@@ -570,6 +570,12 @@ def apply_delta(
     records without usable text are reported as invalid_record conflicts
     and never stored.
     """
+    from hotmem.corrections import (
+        collect_correction,
+        stored_predecessor,
+        validate_edge,
+        validate_restored_corrections,
+    )
     from hotmem.events import EventType, append_event
     from hotmem.interchange.compat import resolve_embedding
     from hotmem.interchange.record import normalize_record, validate_record
@@ -582,6 +588,8 @@ def apply_delta(
         ops_entry = (manifest.get("files") or {}).get(verified.ops_name) or {}
 
         conflicts: list[Conflict] = []
+        corrections: dict = {}
+        changed_predecessor_ids: set[str] = set()
         applied = 0
         skipped = 0
         receiver_was_empty = db.count() == 0
@@ -647,6 +655,13 @@ def apply_delta(
 
                 rec = normalize_record(op["record"], default_source="delta")
                 issues = validate_record(rec)
+                if rec["id"] != record_id:
+                    issues.append("record ID does not match operation")
+                if not issues:
+                    try:
+                        collect_correction(corrections, rec)
+                    except ValueError as err:
+                        issues = [str(err)]
                 if issues:
                     conflicts.append(
                         Conflict(
@@ -677,9 +692,60 @@ def apply_delta(
                         )
                     )
                     continue
-                db.insert(**{c: getattr(memory, c) for c in _MEMORY_COLUMNS}, _commit=False)
+                if current is None:
+                    db.insert_many_ignore([memory], _commit=False)
+                else:
+                    db.replace_memory_record(memory, exact_temporal=True, _commit=False)
+                stored = db.get_memory(record_id)
+                stored_fp = record_fingerprint(stored) if stored is not None else None
+                if stored_fp != resulting_fp:
+                    conflicts.append(
+                        Conflict(
+                            reason="invalid_record",
+                            record_id=record_id,
+                            op_id=op.get("op_id"),
+                            expected=resulting_fp,
+                            actual=stored_fp,
+                        )
+                    )
+                    continue
+                if current is None or any(
+                    current[name] != getattr(memory, name)
+                    for name in ("namespace", "identifier", "recorded_at")
+                ):
+                    changed_predecessor_ids.add(record_id)
                 applied += 1
                 embedding_counts[f"embedding_{status}"] += 1
+
+            # Correction links must resolve inside the receiver once every
+            # operation is staged (#166), exactly as snapshot restore checks.
+            for version_id, details in corrections.items():
+                try:
+                    validate_restored_corrections(db, {version_id: details})
+                except ValueError as err:
+                    conflicts.append(
+                        Conflict(reason="invalid_record", record_id=version_id, actual=str(err))
+                    )
+
+            if changed_predecessor_ids:
+                # The receiver may have corrections not carried by the delta.
+                # Validate affected edges in the final staged state, even if
+                # their successors are not currently eligible for recall.
+                for version in db.correction_successors(include_expired=True):
+                    if version["id"] in corrections:
+                        continue
+                    try:
+                        prior_id = stored_predecessor(version)
+                    except ValueError:
+                        continue
+                    if prior_id not in changed_predecessor_ids:
+                        continue
+                    try:
+                        validate_edge(db.get_memory(prior_id), version)
+                    except ValueError as err:
+                        conflicts.append(
+                            Conflict(reason="invalid_record", record_id=prior_id, actual=str(err))
+                        )
 
             if conflicts:
                 raise DeltaConflictError(conflicts)

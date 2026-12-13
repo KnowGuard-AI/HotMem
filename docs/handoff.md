@@ -58,6 +58,15 @@ Modes differ in content and coverage — never inferred at the target.
   `[REDACTED:<kind>]`; and an output gate re-scans rendered briefs and
   error strings. Redaction records carry the secret *kind* and location —
   never the value.
+- Vendor-prefixed credentials (`prefixed_credential`) cover GitHub (`ghp_`,
+  `github_pat_`), OpenAI (`sk-`), HotMem (`hotmem_sk_`), Slack (`xox?-`), AWS
+  (`AKIA`), Google API keys (`AIza`), Hugging Face (`hf_`) and npm (`npm_`)
+  shapes in prose, JSON values and nested fields (#165). Redaction covers entry
+  text and summaries, file-reference notes and paths, memory identifiers, facts
+  and tags, the session label and the consent statement; `verify` gates every
+  one of those fields. A cut at an entry bound never splits a credential.
+  Patterns cannot recognise every arbitrary secret: a value with no known
+  shape and no secret-named field is transferred as written.
 - Every unsupported field, dropped item, or bound exceedance becomes a
   machine-readable omission record with a reason and a recoverability
   flag. The manifest's `coverage` block is the honesty layer.
@@ -67,7 +76,7 @@ Modes differ in content and coverage — never inferred at the target.
 | Dimension | Supported and tested |
 |---|---|
 | Source capture path | `codex-export-v1` documented local export format (fixture adapter). **Not** a claim of a native Codex export API |
-| Target | HotMem SQLite ≥ 0.2.4 on Python 3.11–3.14; Claude Desktop via the existing MCP example |
+| Target | HotMem SQLite ≥ 0.2.4 on Python 3.11–3.14. The Claude Desktop MCP configuration is illustrative, not a qualified live showcase. |
 | Transport | Local files only |
 | Surfaces | CLI (`hotmem handoff …`), MCP (`handoff_*` tools), HTTP (`/v1/handoff/*`) — same core functions |
 

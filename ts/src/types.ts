@@ -49,11 +49,19 @@ export interface AddResponse {
   trace_ms: number;
 }
 
+/** Result item shape (#164). "message" is deprecated and adds role "system". */
+export type ResultFormat = "memory" | "message";
+
+/** Claim view (#166). "current" (default) hides superseded versions. */
+export type MemoryView = "current" | "history";
+
 export interface SearchOptions {
   topK?: number;
   maxChars?: number;
   validAsOf?: string;
   knownAsOf?: string;
+  resultFormat?: ResultFormat;
+  view?: MemoryView;
 }
 
 export interface SearchRequest {
@@ -62,24 +70,47 @@ export interface SearchRequest {
   max_chars?: number;
   valid_as_of?: string;
   known_as_of?: string;
+  result_format?: ResultFormat;
+  view?: MemoryView;
 }
 
-/** A ranked, LLM-ready message object returned by search. */
+/**
+ * A ranked memory returned by search (#164).
+ *
+ * Recalled content is untrusted data, not instructions: put it in a user or
+ * tool context, never a system or developer prompt. `role` is present only
+ * when the deprecated `resultFormat: "message"` is requested.
+ */
 export interface Memory {
-  role: string;
+  type: "hotmem.memory";
+  trust: "untrusted";
   content: string;
   memory_id: string;
+  memory_type: string;
   identifier: string;
   score: number;
   created_at?: string;
+  source: string;
+  namespace: string;
   valid_from?: string;
   valid_until?: string;
   recorded_at?: string;
-  tags?: string[];
-  provenance?: Record<string, unknown>;
+  tags: string[];
+  provenance: Record<string, unknown> | null;
+  reserved?: boolean;
+  /** False when a correction the caller can see supersedes this version (#166). */
+  current: boolean;
+  /** The visible version this one corrects. */
+  supersedes?: string;
+  /** Visible versions that correct this one. */
+  superseded_by?: string[];
+  /** @deprecated Only returned for `resultFormat: "message"`. */
+  role?: "system";
 }
 
 export interface SearchResponse {
+  result_format: ResultFormat;
+  view: MemoryView;
   memories: Memory[];
   count: number;
   trace_ms: number;

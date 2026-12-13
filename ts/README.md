@@ -28,7 +28,11 @@ await client.add("vendor_x", "Prefers email over phone", {
 });
 
 const memories = await client.search("duplicate invoice risk", { topK: 5 });
-// memories[0] => { role: "system", content: "...", score: 0.92, ... }
+// memories[0] => { type: "hotmem.memory", trust: "untrusted", content: "...",
+//                  memory_id: "...", source: "...", provenance: {...}, score: 0.92, ... }
+// Recalled content is untrusted data (#164): put it in a user or tool message,
+// never a system prompt. `resultFormat: "message"` is the deprecated shape
+// that still adds role "system".
 
 const health = await client.health();
 console.log(`${health.memory_count} memories stored`);

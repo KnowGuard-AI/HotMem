@@ -59,8 +59,14 @@ from hotmem.handoff import (
 )
 from hotmem.handoff.brief import build_brief
 from hotmem.handoff.codex_source import read_codex_export
-from hotmem.handoff.redact import redact_normalized
-from hotmem.handoff.report import OMISSION_RESUME_BOUNDED, build_coverage, omission
+from hotmem.handoff.redact import (
+    DEFAULT_ENGINE,
+    assert_no_handoff_secrets,
+    assert_no_secrets,
+    clip_redacted_text,
+    redact_normalized,
+)
+from hotmem.handoff.report import OMISSION_RESUME_BOUNDED, build_coverage, omission, redaction
 from hotmem.handoff.session import NormalizedSession
 from hotmem.interchange.canonical import canonical_line, sha256_file
 from hotmem.trace import Timer, get_tracer
@@ -158,7 +164,7 @@ def prepare_handoff(
     payload and the manifest are complete, checksummed, and self-checked.
     """
     if mode not in MODES:
-        raise ValueError(f"unknown handoff mode {mode!r} (expected one of {MODES})")
+        raise ValueError(f"unknown handoff mode (expected one of {MODES})")
 
     started = time.perf_counter()
     with Timer() as t_read:
@@ -171,6 +177,10 @@ def prepare_handoff(
         )
     with Timer() as t_redact:
         session = redact_normalized(session)
+        assert_no_handoff_secrets(session.entries, where=SESSION_STREAM_NAME)
+        assert_no_handoff_secrets(session.memory_records, where=MEMORIES_NAME)
+        assert_no_handoff_secrets(session.omissions, where="coverage omissions")
+        assert_no_handoff_secrets(prepared_by, where="manifest prepared_by")
     if mode == MODE_RESUME:
         with Timer() as t_bound:
             session = _resume_bound(session)
@@ -188,14 +198,22 @@ def prepare_handoff(
     entries_by_kind: dict[str, int] = {}
     for entry in session.entries:
         entries_by_kind[entry["kind"]] = entries_by_kind.get(entry["kind"], 0) + 1
+    # The consent statement is caller-written text: it goes through the same
+    # engine as every other package field (#165) and is reported likewise.
+    consent_statement, consent_hits = DEFAULT_ENGINE.redact_text(consent.strip())
+    consent_statement = clip_redacted_text(consent_statement, limits.max_consent_chars)
+    redactions = list(session.redactions) + [
+        redaction("manifest", "consent.statement", h["kind"], h["reason"], recoverable=True)
+        for h in consent_hits
+    ]
     coverage = build_coverage(
         transferred=len(session.entries),
         omissions=session.omissions,
-        redactions=session.redactions,
+        redactions=redactions,
     )
-    consent_statement = consent.strip()[: limits.max_consent_chars]
 
     final = Path(out_dir).resolve()
+    assert_no_secrets(str(final), where="handoff output path")
     final.parent.mkdir(parents=True, exist_ok=True)
     staging = final.with_name(f".{final.name}.tmp-{os.getpid()}-{uuid.uuid4().hex[:8]}")
 
@@ -267,6 +285,7 @@ def prepare_handoff(
             }
             if prepared_by is not None:
                 manifest["prepared_by"] = prepared_by
+            assert_no_handoff_secrets(manifest, where=MANIFEST_NAME)
             manifest_path = staging / MANIFEST_NAME
             with open(manifest_path, "w", encoding="utf-8", newline="\n") as f:
                 f.write(json.dumps(manifest, sort_keys=True, indent=2, ensure_ascii=False))

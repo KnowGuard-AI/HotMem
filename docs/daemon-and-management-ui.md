@@ -219,8 +219,10 @@ Closing or restarting the MCP host closes only the `stdio` relay; the daemon and
     (IDs, result, policy revision, exception class name). Only management
     callers see these events in `/v1/events` and health activity. Audit append
     failure does not change the outcome and is reported as
-    `audit_recorded: false`. The event log is bounded (hygiene trims it), so
-    these events are not a permanent audit trail.
+    `audit_recorded: false`. These events are not a permanent audit trail:
+    `GET /v1/hygiene` no longer trims the log (#168), so the event log grows
+    until the explicit, authorized retention maintenance tracked in
+    [#167](https://github.com/KnowGuard-AI/HotMem/issues/167) exists.
 - **Exports are self-describing.** Scoped snapshot/package exports record their
   `scope`, `exported_count`, `omitted_count`, `redacted_count`, and
   `disclosure` summary in the manifest/metadata and redact host/database paths.
@@ -282,6 +284,15 @@ rules** across retrieval (`search`, `list`, `get_memory`, `hydrate`,
   (support aliases, bot accounts) and `pii_ssn` matches 3-2-4 digit strings, so
   shared rows can be redacted or fail closed on benign data. Set
   `secret_action: "allow"` for a share when those patterns are unacceptable.
+- **One redaction engine (#165).** Disclosure uses the handoff credential
+  patterns plus the two PII patterns; there is no per-transport filter.
+  `prefixed_credential` includes Google (`AIza`), Hugging Face (`hf_`) and npm
+  (`npm_`) shapes. Metadata, provenance and tags are walked recursively: a
+  secret-named key (`client_secret`, `accessToken`, `*_API_KEY`) or a
+  `{"name": "<secret name>", "value": ...}` pair redacts the value as
+  `api_key`; counters and names such as `max_tokens`, `token_count` and
+  `secret_name` are left alone. Direct self-owned access and stores with no
+  policy keep `secret_action: "allow"` and return stored text as written.
 - **Artifact validation is point-in-time.** `hydrate` scans namespaces before
   the loader re-reads the artifact; a caller with write access to `base_dir`
   could race a replacement between the two reads. Treat the daemon base
@@ -433,18 +444,29 @@ with `HOTMEM_TASK_SYNC_STATE`). A duplicate timestamp fails recall closed.
 Independent hosts must not write the same task list without coordinated clocks.
 Preserve the state file across restarts; task events remain in the HotMem store.
 
-Hook events are stored in the private local state file before delivery. If the
-daemon is unavailable, the hook reports the failure and retains the event; the
-next hook or `hotmem task-sync --client <client> --task-list-id <id> --url
-<url> --flush` retries queued events in order. Use the same URL, store ID,
-namespace and credential to replay; bearer tokens are never stored. The state
-file contains task text and is subject to local filesystem protection and
-retention. Preserve it until queued events have been delivered. Replaying an
-acknowledged event is safe via idempotency. Independent adapters must not
-concurrently mutate one task-list ID;
-use separate task-list IDs for unrelated workstreams. Long task histories are
-not compacted by this adapter, so the 1000-event completeness bound is an
-operational limit.
+Before persisting a task event, the hook checks write access with a
+metadata-only request using the native session ID. If the daemon cannot be
+reached, an event can be queued only if that session was previously confirmed
+writable online for the same URL, configured store ID, namespace, task-list ID,
+and credential. An unconfirmed offline event fails without being queued;
+SessionStart recall alone does not establish write access. Pin `--store-id`
+when the URL could be reused for another store.
+
+After confirmation, the hook stores the event locally before delivery and
+retains it on a connection failure. The next eligible task hook, normal
+SessionStart, or `hotmem task-sync --client <client> --task-list-id <id> --url
+<url> --flush` retries queued events in order, rechecking access for each event
+before sending it. Use the original configuration and credential. The queue
+contains task text; bearer tokens are not stored. Protect the local state files
+and preserve them across restarts.
+Replaying an acknowledged event is safe via idempotency. On upgrade, opening
+the outbox discards legacy entries that were queued before write-access checks
+were introduced; they are not replayed. If needed, resend the task update from
+the host after establishing a writable session online.
+
+Independent adapters must not concurrently mutate one task-list ID; use separate
+task-list IDs for unrelated workstreams. Long task histories are not compacted
+by this adapter, so the 1000-event completeness bound is an operational limit.
 
 **Recall is not native task-store restoration.** A fresh Claude session can
 read current and remaining work from injected HotMem context and through
@@ -531,6 +553,78 @@ normal installations should review and trust their hook sources rather than
 skipping trust enforcement. Project-file hook discovery was not qualified by
 the headless test; session flags above are the verified configuration.
 
+## Private session modes (#160)
+
+A session can start in one of two explicit HotMem modes. HotMem never infers
+a mode from chat titles, session IDs or undocumented host state, and the mode
+only ever restricts the caller: it grants nothing the policy does not.
+
+| Mode | Recall | Writes | Session content persisted by HotMem |
+| --- | --- | --- | --- |
+| `read-only` | Allowed, within the caller's namespace and disclosure policy | Every mutation is rejected with `403 session_read_only` | None: no rows, events, ledger entries, retry-queue entries or query text in logs |
+| `amnesia` | None | None | None: every operation is rejected with `403 session_amnesia` |
+
+Select the mode once, in host configuration, before the first HotMem
+operation:
+
+| Surface | Setting |
+| --- | --- |
+| HTTP / SDK | `X-HotMem-Session-Mode: read-only` or `amnesia`, with `X-HotMem-Session-Id`; Python `HotMemClient(session_mode=...)` |
+| MCP relay | `hotmem mcp --url ... --session-mode read-only` (write tools hidden; every request carries the mode) or `--session-mode amnesia` (no tools; the daemon is never contacted) |
+| Embedded MCP | `hotmem mcp --db/--mount ... --session-mode read-only` (implies `--read-only`) or `amnesia` (no tools; the store is not opened, created or bootstrapped) |
+| Task-sync hooks | `hotmem task-sync ... --session-mode read-only` (SessionStart recall only; task events are neither sent nor queued) or `amnesia` (no daemon call and no task outbox access); `HOTMEM_SESSION_MODE` sets the same value |
+
+The mode is read from the hook command line or environment, never from the
+hook payload, so SessionStart after compaction or resume keeps it.
+
+**Frozen for the session.** The daemon binds the first mode, including an
+omitted mode (unrestricted), per store, authenticated caller identity (or the
+anonymous caller), and session ID. Later requests with a different mode get
+`409 session_mode_changed`; a request omitting a previously restricted mode
+also gets `409`. Start a new session to change mode. An explicit mode without a
+session ID gets `400 session_id_required`, and an unknown value gets `400
+invalid_session_mode`.
+
+Use the same stable ID when reconnecting to the same session. For MCP, supply
+`--session` or `HOTMEM_SESSION_ID` per conversation if the binding must survive a
+process restart. An ID generated for a relay launch is not reused on the next
+launch. Hooks use the native session ID and do not use `HOTMEM_SESSION_ID`.
+
+File-backed daemons persist bindings in `<db>.session-modes.sqlite3`. The CLI
+uses a separate host-local `<task-sync-state>.session-modes.sqlite3` beside the
+configured task-sync state path for mode bindings and confirmations of normal
+hook write access. These sidecars contain only hashes of the binding scopes
+and mode labels, not raw session IDs, bearer tokens, or session content. Even
+an amnesia hook or MCP launch can record this control metadata when it has a
+session ID. Preserve the sidecars with the corresponding store or host state
+when moving or backing them up; HotMem snapshots do not include them. Bindings
+do not expire or get evicted, so the sidecars can grow with use. An in-memory
+daemon has only process-local bindings.
+
+Daemon enforcement runs before routing (so an amnesia request never
+reaches a handler and a read-only session cannot probe write routes through
+validation errors) and again at each runtime operation. Read-only sessions may
+call the read routes plus `POST /v1/search`, `/v1/handoff/verify`,
+`/v1/memory/hydrate-batch` and `/v1/memory/{id}/hydrate`. Use a relay when
+daemon authentication and disclosure policy must apply. Embedded MCP does not
+apply the daemon policy; `--namespace` scopes its local list and search.
+
+**Host signals.** These modes describe HotMem's data handling only; they do
+not change what the host application retains. Recorded on 2026-12-13 for the
+versions installed on the qualification machine (macOS arm64):
+
+| Host | Version | Temporary/private signal found in `--help` | Reaches HotMem? | HotMem handling |
+| --- | --- | --- | --- | --- |
+| Codex CLI | `codex-cli 0.171.0` | `codex exec --ephemeral` ("Run without persisting session files to disk") | No documented hook or MCP field; not verified in a live session | Explicit `--session-mode` required; not automatic |
+| Claude Code CLI | `2.1.292` | `--no-session-persistence` (`--print` only) | No documented hook or MCP field; not verified in a live session | Explicit `--session-mode` required; not automatic |
+| Claude Desktop | `19.9903.1` | Not qualified | Not qualified | Explicit relay `--session-mode`; automatic handling unsupported |
+| ChatGPT desktop (Codex app surface) | `26.1209.22210` | Not qualified | Not qualified | Explicit relay `--session-mode`; automatic handling unsupported |
+
+Until a live run shows a host passing a private-session signal to MCP servers
+or hooks, HotMem supports no automatic private-mode mapping. Configure a
+restricted relay or hook command for private sessions. The live per-host runs
+that #160 requires are tracked in `docs/release-acceptance-v028-review.md`.
+
 ## Store schema migration (v5 -> v6)
 
 The persistent SQLite schema moved from `user_version = 5` to `6`. The
@@ -581,7 +675,7 @@ Every route on the daemon is registered in `DAEMON_ROUTE_INVENTORY` (`src/hotmem
 | `GET` | `/v1/files` | `read` | List file-backed references visible to caller |
 | `GET` | `/v1/bundles` | `manage` | List indexed bundles |
 | `POST` | `/v1/discover` | `manage` | Scan directory root for bundles |
-| `GET` | `/v1/hygiene` | `read` | Run store hygiene check |
+| `GET` | `/v1/hygiene` | `read` | Run store hygiene check (read-only; never writes events or trims the log) |
 | `GET` | `/v1/events` | `read` | Scoped activity stream with `store_id`, `runtime_generation`, `policy_revision` (strips raw `fact_text` & `embedding_b64`) |
 | `POST` | `/v1/memory/{memory_id}/promote` | `promote` | Lifecycle state transition (`HOT` -> `READY` -> `PROMOTED` -> `ARCHIVED`) |
 | `POST` | `/v1/memory/{memory_id}/candidate` | `promote` | Flag/unflag promotion candidate |
@@ -999,7 +1093,7 @@ Verified across both automated MCP stdio relay subprocess tests (`tests/test_dae
   1. Recalled `0dbe324c798a469383631b0f684adb78` via `mcp__hotmem__list_memories` and `mcp__hotmem__search_memories`, visibly preserving Writer A's `provenance` (`caller_id: "caller-a"`, `harness_id: "codex-cli"`, `session_id: "sess-codex-inc112-a"`, `source: "mcp://codex-a"`, `namespace: "ops/shared"`, `store_id: "store-incident-112"`) and `tags` (`["model:gpt-6.1-sol", "project:hotmem-ops", "org:knowguard"]`) distinct from Reader B's context.
   2. Verified `0` hits and zero disclosure of `67c40aefbb5c417892e5001df67b51d5` / `PRIVATE-CANARY-INC112` across MCP `search_memories`, `list_memories`, and all 28 HTTP routes (`GET /v1/memory/{id}` -> `404`, `POST /v1/memory/{id}/hydrate` -> `404`, `POST /v1/memory/hydrate-batch` -> `not_found`, `POST /v1/snapshot` -> `403`, `POST /v1/hydrate` -> `403`, `GET /v1/events`, `GET /v1/health`, `GET /v1/hygiene`, `GET /v1/vector-index/status`, `GET /v1/promotion/by-state`, `GET /v1/bundles` -> `403`, `POST /v1/discover` -> `403`, `POST /v1/policy/revoke` -> `403`).
 - **Native vs. adapter session identity boundary:**
-  - Lifecycle hooks (`hotmem task-sync --adapter claude-code` and `--adapter codex` in #125) receive the host's native `session_id` directly in the hook stdin JSON payload.
+  - Lifecycle hooks (`hotmem task-sync --client claude` and `--client codex` in #125) receive the host's native `session_id` directly in the hook stdin JSON payload.
   - Standard MCP stdio tool calls do not automatically include the host's internal conversation UUID unless passed in tool arguments (`session_id`) or configured per session on the relay (`hotmem mcp --session <id>`). Setting `--session` per client relay keeps conversation identities distinct and auditable while `allowed_sessions` / `allowed_harnesses` / `allowed_sources` reject spoofing (`403 session_impersonation_denied`).
   - `model:*`, `project:*`, and `org:*` use canonical `tags` only; no dedicated schema columns were added, and empty optional `tags: []` remain valid.
 

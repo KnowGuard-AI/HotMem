@@ -8,12 +8,30 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
+- **Private session modes (#160):** `X-HotMem-Session-Mode: read-only|amnesia`
+  (Python `session_mode=`, `hotmem mcp --session-mode`, `hotmem task-sync
+  --session-mode`, `HOTMEM_SESSION_MODE`). Read-only sessions recall within
+  their existing policy and every mutation returns `403 session_read_only`;
+  amnesia sessions perform no HotMem operation (`403 session_amnesia`), and
+  amnesia MCP servers list no tools and never open a store or contact the
+  daemon. Neither mode writes rows, events, ledger entries, task-sync retry
+  entries or query text to logs. The daemon freezes the mode per session in
+  memory and refuses a change with `409 session_mode_changed`. Recorded hosts
+  (Codex CLI 0.171.0, Claude Code 2.1.292) document no private-session field
+  for MCP or hooks, so private mode is explicit configuration, not automatic.
+  Live host runs remain open; see `docs/release-acceptance-v028-review.md`.
 - **Derivation lineage (#144):** Persist exact source references and opaque review
   data with derived memories. Inspect bounded current source state through the
   lineage endpoint, including unresolved inputs after a scoped restore.
 - **Correction history (#143):** Record explicit supersession links, inspect
   both claim versions, and opt into correction-aware current and historical
   retrieval. Snapshot and interchange restore validate correction links.
+- **Safe exposure defaults (#162):** `hotmem serve` binds loopback by default,
+  the documented Docker run publishes on host loopback (`127.0.0.1:8711`), and
+  any explicit remote or non-loopback bind refuses to start without an
+  auth-enabled policy with usable credentials. Reloading a remote daemon cannot
+  drop authentication. The container's internal wildcard bind is exempt only
+  under `--container-listener`. See `docs/release-acceptance-162-163.md`.
 - **Durable revocations (#163):** Caller and share approval revocations persist
   in a per-database `<db file>.revocations.json` beside the database and survive
   policy reload, daemon restart and restoring an older policy file. A legacy
@@ -51,6 +69,47 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
+- **BREAKING: the current claim view is the default (#166):** search and list
+  (HTTP, Python and TypeScript clients, embedded and relay MCP, `hotmem
+  search`, `handoff receive --query`, task-sync recall) no longer return a
+  version that a visible correction supersedes. `view="history"` returns every
+  version. Items and rows carry `current`, plus `supersedes` /
+  `superseded_by` when there is visible lineage; `GET /v1/memory/{id}` returns
+  the same fields and envelopes add `view`. `correction_view` remains as a
+  deprecated alias. Lineage only uses versions the caller can see: a hidden
+  correction never hides its predecessor, links to hidden versions are removed
+  from list rows, get and event payloads, superseded rows are not disclosure
+  omissions, and fail-closed policy on a superseded version no longer fails a
+  default read. Under caller policy, `version_id` is an idempotency key and
+  HotMem derives a caller- and namespace-scoped storage ID for unseen or
+  inaccessible proposed IDs, so a hidden global collision follows the same
+  success path as an unused key. Existing visible correction IDs remain
+  retry-compatible; changed content for the same key returns
+  `409 version_id_unavailable`. Delta apply validates correction links like
+  snapshot restore. The current view
+  keeps the vector index and only reads correction-bearing rows, so stores
+  without corrections take the existing search path. Deleting a correction
+  still makes its predecessor current. **Migration:** pass `view="history"`
+  (or `correction_view=false`) where the old all-versions list was intended.
+- **BREAKING: recalled memories are untrusted data (#164):** search results
+  from HTTP, the Python and TypeScript clients, embedded and relay MCP, the
+  CLI and `handoff receive --query` no longer carry `"role": "system"`. Each
+  item is `{"type": "hotmem.memory", "trust": "untrusted", ...}` with its
+  `memory_id`, writer `source`, `namespace`, `provenance` (or `null`) and
+  `tags`; the envelope adds `result_format`. Stored text can no longer claim
+  system authority just because it was retrieved. **Migration:** render
+  results with `hotmem.client.format_untrusted_context()` into a user turn or
+  tool result. `result_format="message"` (`--result-format message`,
+  `resultFormat: "message"`) temporarily restores the old role, still marked
+  untrusted, with a `Deprecation: true` header; it is planned for removal in a
+  later minor release. Adapters: Pydantic AI `recall_system_prompt` is
+  deprecated and no longer injects recall (use the `recall_memories` tool);
+  AutoGen `add_context` and Hermes `prefetch` return the delimited block;
+  LangChain retriever metadata carries `trust`/`provenance`, and the message
+  history keeps stored human/AI roles in insertion order and never builds a
+  `SystemMessage`. Disclosure redaction now covers `source` on search and get.
+  This is an incompatible change in a pre-1.0 release; see
+  [docs/api.md](docs/api.md#migrating-from-role-system-results-164).
 - **Default embedder is `potion-base-8M` (#158):** New HotMem runtime use
   (CLI, `HotMemRuntime`, the HTTP app, MCP and the playground) embeds with the
   pinned local `potion-base-8M` model through `model2vec` (`local-semantic`).
@@ -84,6 +143,30 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **Credential redaction beyond named assignments (#165):** one shared engine
+  now serves handoff, daemon disclosure (search, list, get, hydrate, events,
+  export) and MCP error text. It adds Google (`AIza`), Hugging Face (`hf_`) and
+  npm (`npm_`) shapes to `prefixed_credential` in prose, JSON `value` fields
+  and nested metadata. Secret-named structured fields (`client_secret`,
+  `accessToken`, `{"name": "NPM_TOKEN", "value": ...}`) redact their values as
+  `api_key`. `token: Bearer <jwt>` no longer leaks the JWT. Every pattern is
+  bounded, so long adversarial input stays near-linear. Handoff packages also
+  redact file-reference notes and paths, memory identifiers and tags, the
+  session label and the consent statement; `verify` gates all of them, and
+  entry truncation never splits a credential. Reports and logs carry kinds,
+  never values. **Compatibility:** `package_id` changes for inputs that newly
+  match; an older package holding a newly detected shape now fails `verify`
+  with `secret_content`; `max_tokens`-style fields are no longer redacted.
+  Patterns cannot recognise every arbitrary secret.
+- **`GET /v1/hygiene` is read-only (#168):** the endpoint no longer appends
+  `hygiene.checked`/`hygiene.warning` events or trims the event log to the
+  newest 10,000 entries for write-capable or unauthenticated callers. The
+  diagnostic response is unchanged and repeated reads are stable. Because the
+  trim was the only production retention path, the event log now grows until
+  the explicit, authorized maintenance action in
+  [#167](https://github.com/KnowGuard-AI/HotMem/issues/167) (v0.2.9) exists. A
+  GET no longer advances `trimmed_through_seq`, so it cannot invalidate replay
+  cursors (`stale_base`) or mark the vector index stale.
 - **`--mount` with `--db` (#113):** v0.2.7 `serve` refused the pair outright,
   even when `--db` (often a global `HOTMEM_DB`) named the mount's own
   `hotmem.sqlite`. That redundant pair is now accepted and the mount is

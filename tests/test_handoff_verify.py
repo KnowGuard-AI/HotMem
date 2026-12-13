@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from hotmem.handoff import verify as verify_module
 from hotmem.handoff.package import prepare_handoff
 from hotmem.handoff.verify import HandoffError, inspect_handoff, verify_handoff
 
@@ -40,19 +41,20 @@ def _edit_manifest(pkg: Path, mutate) -> None:
     (pkg / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=2))
 
 
-def _rewrite_payload(pkg: Path, name: str, text: str) -> None:
+def _rewrite_payload(pkg: Path, name: str, text: str | bytes) -> None:
     """Tamper with a payload AND refresh its manifest checksum entry.
 
     Structural checks only run after checksums pass, so tampering tests
     must keep the files block honest to reach the check under test.
     """
-    (pkg / name).write_bytes(text.encode("utf-8"))
+    payload = text.encode("utf-8") if isinstance(text, str) else text
+    (pkg / name).write_bytes(payload)
     import hashlib
 
-    digest = hashlib.sha256(text.encode()).hexdigest()
+    digest = hashlib.sha256(payload).hexdigest()
     _edit_manifest(
         pkg,
-        lambda m: m["files"][name].update(size=len(text.encode()), sha256=digest),
+        lambda m: m["files"][name].update(size=len(payload), sha256=digest),
     )
 
 
@@ -91,6 +93,7 @@ def test_inspect_reports_full_field_list(pkg):
         "entries_by_kind",
         "files",
         "coverage",
+        "consent",
         "limits",
         "created_at",
         "hotmem_version",
@@ -98,12 +101,92 @@ def test_inspect_reports_full_field_list(pkg):
         assert key in report, f"inspect missing {key}"
     assert report["coverage"]["omitted_count"] == 7
     assert report["coverage"]["redacted_count"] == 1
+    assert report["consent"] == {"given": True, "statement": CONSENT, "at": report["created_at"]}
+
+
+def test_inspect_reports_only_sanitized_recorded_consent(tmp_path):
+    pkg = tmp_path / "pkg"
+    secret = "hotmem_sk_9f3d2c8b7a6e5f4d"
+    prepare_handoff(FIXTURE, pkg, mode="resume", consent=f"{CONSENT} {secret}")
+    _edit_manifest(pkg, lambda m: m["consent"].update(vendor_approval=True, other="not reported"))
+
+    report = inspect_handoff(pkg)
+    assert report["valid"]
+    assert report["consent"] == {
+        "given": True,
+        "statement": f"{CONSENT} [REDACTED:prefixed_credential]",
+        "at": report["created_at"],
+    }
+    assert secret not in json.dumps(report)
+
+    _edit_manifest(pkg, lambda m: m["consent"].update(statement=secret))
+    rejected = inspect_handoff(pkg)
+    assert rejected["failure"]["reason"] == "secret_content"
+    assert "consent" not in rejected
+    assert secret not in json.dumps(rejected)
 
 
 def test_archive_package_verifies(tmp_path):
     prepare_handoff(FIXTURE, tmp_path / "pkg", mode="archive", consent=CONSENT)
     verified = verify_handoff(tmp_path / "pkg")
     assert verified.entry_count == 12
+
+
+def test_archive_reads_only_manifest_listed_brief_and_uses_verified_bytes(tmp_path):
+    pkg = tmp_path / "pkg"
+    prepare_handoff(FIXTURE, pkg, mode="archive", consent=CONSENT)
+    path = pkg / "resume-brief.json"
+    verified = verify_handoff(pkg)
+    original = verified.brief()
+    assert original is not None
+
+    path.write_text("{" + " " * (path.stat().st_size - 1))
+    assert verified.brief() == original
+    _expect_error(pkg, "digest_mismatch")
+
+    _edit_manifest(pkg, lambda m: m["files"].pop(path.name))
+    assert verify_handoff(pkg).brief() is None  # even a malformed stray file is ignored
+
+
+@pytest.mark.parametrize(
+    ("filename", "accessor"),
+    [("session.jsonl", "stream_lines"), ("memories.jsonl", "memory_lines")],
+)
+def test_streams_are_parsed_and_returned_from_checked_bytes(pkg, monkeypatch, filename, accessor):
+    path = pkg / filename
+    original = path.read_text().splitlines(keepends=True)
+    snapshot_payload = verify_module._snapshot_payload
+
+    def replace_after_hash(source, size, snapshot):
+        digest = snapshot_payload(source, size, snapshot)
+        if source == path:
+            path.write_text("not the checked bytes")
+        return digest
+
+    monkeypatch.setattr(verify_module, "_READ_CHUNK_BYTES", 64)  # exercise spooling to disk
+    monkeypatch.setattr(verify_module, "_snapshot_payload", replace_after_hash)
+    verified = verify_handoff(pkg)
+    assert path.read_text() == "not the checked bytes"
+    path.unlink()
+    get_lines = getattr(verified, accessor)
+    assert get_lines() == original
+    get_lines().clear()
+    assert get_lines() == original
+
+
+@pytest.mark.parametrize(
+    ("filename", "reason"),
+    [("session.jsonl", "malformed_entry"), ("memories.jsonl", "malformed_memory_record")],
+)
+def test_stream_invalid_utf8_has_structured_failure(pkg, filename, reason):
+    _rewrite_payload(pkg, filename, b"\xff\n")
+    failure = inspect_handoff(pkg)["failure"]
+    assert failure == {
+        "reason": reason,
+        "file": filename,
+        "expected": None,
+        "actual": "invalid UTF-8",
+    }
 
 
 # ── Manifest failures ───────────────────────────────────────────────────────
@@ -273,6 +356,70 @@ def test_secret_in_payload_fails_closed(pkg):
     report = inspect_handoff(pkg)
     assert report["valid"] is False
     assert report["failure"]["reason"] == "secret_content"
+
+
+SECRET_ID = "hotmem_sk_9f3d2c8b7a6e5f4d"
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda m: m.update(handoff_id=SECRET_ID),
+        lambda m: m.update(package_id=SECRET_ID),
+        lambda m: m.update(format={"not a string": SECRET_ID}),
+        lambda m: m["source"].update(session_id=SECRET_ID),
+        lambda m: m["source"].update(harness_id=SECRET_ID),
+        lambda m: m["source"]["selection_scope"].update(requested_session=SECRET_ID),
+        lambda m: m["coverage"]["omitted"][0].update(where=SECRET_ID),
+        lambda m: m["coverage"]["redacted"][0].update(field=SECRET_ID),
+        lambda m: m["files"].update({f"../{SECRET_ID}": {}}),
+    ],
+)
+def test_manifest_secrets_are_not_echoed_in_verifier_or_inspect(pkg, mutate):
+    _edit_manifest(pkg, mutate)
+    _expect_secret_without_disclosure(pkg, "manifest.json")
+
+
+def _expect_secret_without_disclosure(pkg, filename):
+    with pytest.raises(HandoffError) as exc:
+        verify_handoff(pkg)
+    assert exc.value.reason == "secret_content"
+    assert exc.value.file == filename
+    assert SECRET_ID[:16] not in str(exc.value)
+
+    report = inspect_handoff(pkg)
+    assert not report["valid"]
+    assert SECRET_ID[:16] not in json.dumps(report)
+
+
+@pytest.mark.parametrize(
+    ("filename", "mutate"),
+    [
+        ("session.jsonl", lambda entry: entry.update(id=SECRET_ID)),
+        ("session.jsonl", lambda entry: entry["source"].update(source_entry_id=SECRET_ID)),
+        ("memories.jsonl", lambda memory: memory.update(id=SECRET_ID, identifier="")),
+        (
+            "memories.jsonl",
+            lambda memory: memory["provenance"]["handoff"].update(harness_id=SECRET_ID),
+        ),
+        ("resume-brief.json", lambda brief: brief["links"]["source_entry_ids"].append(SECRET_ID)),
+        (
+            "resume-brief.json",
+            lambda brief: brief["sections"]["decisions"][0].update(text=SECRET_ID),
+        ),
+    ],
+)
+def test_payload_secrets_are_rejected_before_id_checks_and_parse_consumption(pkg, filename, mutate):
+    if filename.endswith(".jsonl"):
+        rows = [json.loads(line) for line in (pkg / filename).read_text().splitlines()]
+        mutate(rows[0])
+        text = "".join(json.dumps(row) + "\n" for row in rows)
+    else:
+        brief = json.loads((pkg / filename).read_text())
+        mutate(brief)
+        text = json.dumps(brief)
+    _rewrite_payload(pkg, filename, text)
+    _expect_secret_without_disclosure(pkg, filename)
 
 
 def test_inspect_on_invalid_package_reports_failure_not_exception(tmp_path):

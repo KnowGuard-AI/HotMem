@@ -8,16 +8,14 @@ RECORDED = "2026-02-01T00:00:00Z"
 CORRECTED = "2026-03-01T00:00:00Z"
 
 
-def seed(db):
+def seed(db, **kwargs):
     db.insert(
         "a",
         "claim",
         "Original",
-        b"",
         namespace="team",
         content_hash=compute_content_hash("claim", "Original"),
-        valid_from=START,
-        recorded_at=RECORDED,
+        **{"embedding": b"", "valid_from": START, "recorded_at": RECORDED, **kwargs},
     )
 
 
@@ -97,6 +95,111 @@ def test_competing_corrections_and_hidden_successors(tmp_db):
     assert tmp_db.current_claim_ids(visible=lambda row: row["id"] == "a") == {"a"}
 
 
+@pytest.mark.parametrize("ineligible", ["archive", "expiry", "unknown_recorded", "invalid_edge"])
+def test_history_does_not_disclose_an_ineligible_predecessor(tmp_db, ineligible):
+    from hotmem.corrections import CORRECTION_KEY, build_lineage
+    from hotmem.search import search_memories
+
+    seed(tmp_db, recorded_at=None if ineligible == "unknown_recorded" else RECORDED)
+    version = correct(tmp_db)
+    filters = {}
+    if ineligible == "archive":
+        tmp_db.update_promotion_state("a", "ARCHIVED")
+        history = search_memories(tmp_db, "claim", view="history", include_archived=True)
+        assert next(row for row in history if row["memory_id"] == "b")["supersedes"] == "a"
+    elif ineligible == "expiry":
+        tmp_db._conn.execute("UPDATE memories SET ttl_seconds = 0 WHERE id = 'a'")
+    elif ineligible == "unknown_recorded":
+        filters["known_as_of"] = CORRECTED
+    else:
+        tmp_db._conn.execute("UPDATE memories SET identifier = 'unrelated' WHERE id = 'a'")
+        assert tmp_db.current_claim_ids() == {"a", "b"}
+
+    history = search_memories(tmp_db, "claim", view="history", **filters)
+    assert "supersedes" not in next(row for row in history if row["memory_id"] == "b")
+    lineage = build_lineage(tmp_db, view="history", include_archived=False, **filters)
+    assert CORRECTION_KEY not in lineage.disclosed_metadata_json("b", version["metadata_json"])
+
+
+def test_lineage_id_transform_changes_rendering_not_current_selection(tmp_db):
+    from hotmem.search import search_memories
+
+    seed(tmp_db)
+    correct(tmp_db)
+    transform = {"a": "[redacted]", "b": None}.__getitem__
+    history = search_memories(tmp_db, "claim", view="history", lineage_id_transform=transform)
+    rows = {row["memory_id"]: row for row in history}
+    assert rows["a"]["current"] is False
+    assert "superseded_by" not in rows["a"]
+    assert rows["b"]["supersedes"] == "[redacted]"
+
+
+def test_current_namespace_listing_preserves_row_shape(app_client):
+    original = (
+        app_client.post("/v1/add", json={"identifier": "claim", "fact": "Original"})
+        .raise_for_status()
+        .json()["memory_id"]
+    )
+    app_client.post(
+        "/v1/corrections",
+        json={
+            "version_id": "b",
+            "supersedes": original,
+            "identifier": "claim",
+            "fact": "Corrected",
+            "recorded_at": CORRECTED,
+        },
+    ).raise_for_status()
+    current = app_client.get("/v1/memories", params={"identifier": "claim"})
+    (row,) = current.raise_for_status().json()["memories"]
+    assert row["id"] == "b" and row["namespace"] == ""
+
+
+def test_filtered_ann_window_cannot_hide_best_current_result(tmp_db):
+    from hotmem.embed import EMBEDDING_DIM, embed_text, pack_embedding
+    from hotmem.search import search_memories
+
+    class TwoHitIndex:
+        def is_stale(self, *args, **kwargs):
+            return False
+
+        def oversample(self):
+            return 2
+
+        def search(self, query_vec, top_k):
+            return [{"id": "a"}, {"id": "b"}]
+
+    embedding = pack_embedding(embed_text("query"))
+    seed(tmp_db, embedding=embedding)
+    correct(tmp_db, embedding=embedding, embedding_dim=EMBEDDING_DIM)
+    tmp_db.insert("z", "winner", "Runner", embedding, importance=1.0)
+
+    expected = search_memories(tmp_db, "query", top_k=1)
+    assert expected[0]["memory_id"] == "z"
+    assert search_memories(tmp_db, "query", top_k=1, vector_index=TwoHitIndex()) == expected
+
+
+@pytest.mark.parametrize("scope", ["filter", "transform"])
+def test_scoped_bm25_does_not_use_hidden_corpus_statistics(tmp_db, scope):
+    for memory_id, text in (
+        ("a", "alpha beta"),
+        ("b", "alpha alpha alpha beta tail"),
+        ("c", "alpha beta beta beta tail tail tail"),
+    ):
+        tmp_db.insert(memory_id, memory_id, text, b"")
+
+    from hotmem.search import search_memories
+
+    kwargs = (
+        {"row_filter": lambda row: row["id"] != "hidden"}
+        if scope == "filter"
+        else {"row_transform": lambda row: None if row["id"] == "hidden" else row}
+    )
+    expected = search_memories(tmp_db, "alpha beta", **kwargs)
+    tmp_db.insert("hidden", "hidden", "alpha " * 300, b"")
+    assert search_memories(tmp_db, "alpha beta", **kwargs) == expected
+
+
 def portable_formats():
     from hotmem.interchange.hydrate import hydrate_package
     from hotmem.interchange.package import write_package
@@ -137,6 +240,92 @@ def test_correction_portability(tmp_db, tmp_path, name, write, restore):
         assert db.current_claim_ids(known_as_of=CORRECTED) == {"0"}
         assert db.get_memory("a")["fact_text"] == "Original"
         assert db.get_memory("0")["fact_text"] == "Corrected"
+
+
+@pytest.mark.parametrize("namespace", ["team", "other"])
+def test_snapshot_restores_correction_only_with_matching_tombstoned_predecessor(
+    tmp_db, tmp_path, namespace
+):
+    from contextlib import closing
+
+    from hotmem.db import MemoryDB
+    from hotmem.search import search_memories
+    from hotmem.snapshot.reader import hydrate_v2
+    from hotmem.snapshot.writer import write_snapshot_v2
+
+    seed(tmp_db)
+    correct(tmp_db)
+    tmp_db.delete_memory_row("a")
+    tmp_db.record_tombstone(
+        memory_id="a", namespace=namespace, identifier="claim", deleted_at=CORRECTED
+    )
+    snapshot = tmp_path / "snapshot"
+    write_snapshot_v2(tmp_db, snapshot, tombstones=tmp_db.list_tombstones())
+    with closing(MemoryDB(tmp_path / "restore.db")) as restored:
+        if namespace == "other":
+            with pytest.raises(ValueError, match="must match namespace"):
+                hydrate_v2(restored, snapshot, target_namespace="team")
+            assert restored.count() == 0
+            assert restored.get_tombstone("a") is None
+        else:
+            assert hydrate_v2(restored, snapshot, target_namespace="default").loaded == 1
+            assert restored.get_tombstone("a")["namespace"] == "team"
+            (successor,) = search_memories(restored, "claim", view="history")
+            assert successor["memory_id"] == "b" and successor["current"] is True
+            assert "supersedes" not in successor
+
+
+def test_temporal_correction_archive_delta_is_applied_once(tmp_db, tmp_path):
+    from contextlib import closing
+
+    from hotmem.db import MemoryDB
+    from hotmem.interchange.delta import apply_delta, produce_delta
+    from hotmem.interchange.fingerprint import state_fingerprint
+    from hotmem.interchange.hydrate import hydrate_package
+    from hotmem.interchange.package import write_package
+
+    seed(tmp_db)
+    correct(tmp_db)
+    base = tmp_path / "base"
+    delta = tmp_path / "delta"
+    write_package(tmp_db, base)
+    tmp_db.update_promotion_state("b", "ARCHIVED")
+    produce_delta(tmp_db, base, delta)
+    with closing(MemoryDB(tmp_path / "restore.db")) as restored:
+        hydrate_package(restored, base)
+        first = apply_delta(restored, delta)
+        assert (first.applied, first.skipped) == (1, 0)
+        assert state_fingerprint(restored.all_rows()) == state_fingerprint(tmp_db.all_rows())
+        assert restored.current_claim_ids() == {"a"}
+        retry = apply_delta(restored, delta)
+        assert (retry.applied, retry.skipped) == (0, 1)
+
+
+def test_delta_cannot_break_a_receiver_only_correction_edge(tmp_db, tmp_path):
+    from contextlib import closing
+
+    from hotmem.db import MemoryDB
+    from hotmem.interchange.delta import DeltaConflictError, apply_delta, produce_delta
+    from hotmem.interchange.hydrate import hydrate_package
+    from hotmem.interchange.package import write_package
+
+    seed(tmp_db)
+    base = tmp_path / "base"
+    delta = tmp_path / "delta"
+    write_package(tmp_db, base)
+    tmp_db._conn.execute("UPDATE memories SET identifier = 'unrelated' WHERE id = 'a'")
+    produce_delta(tmp_db, base, delta)
+    with closing(MemoryDB(tmp_path / "restore.db")) as restored:
+        hydrate_package(restored, base)
+        correct(restored)
+        restored.update_promotion_state("b", "ARCHIVED")
+        with pytest.raises(DeltaConflictError) as exc:
+            apply_delta(restored, delta)
+        assert [(item.record_id, item.reason) for item in exc.value.conflicts] == [
+            ("a", "invalid_record")
+        ]
+        assert restored.get_memory("a")["identifier"] == "claim"
+        assert restored.current_claim_ids(include_archived=True) == {"b"}
 
 
 def test_http_correction_history_snapshot_and_restart(app_client, tmp_path):
@@ -192,7 +381,7 @@ def test_http_correction_history_snapshot_and_restart(app_client, tmp_path):
             assert [row["memory_id"] for row in search.raise_for_status().json()["memories"]] == [
                 expected
             ]
-        history = client.get("/v1/memories", params={"identifier": "claim"})
+        history = client.get("/v1/memories", params={"identifier": "claim", "view": "history"})
         assert {row["id"] for row in history.raise_for_status().json()["memories"]} == {
             original,
             "correction-1",
@@ -242,15 +431,15 @@ def test_http_correction_view_reads_one_snapshot(app_client, monkeypatch):
             "recorded_at": CORRECTED,
         },
     ).raise_for_status()
-    real_heads = MemoryDB.current_claim_ids
+    real_lineage = MemoryDB.correction_successors
 
     def heads_during_delete(db, **kwargs):
-        heads = real_heads(db, **kwargs)
+        heads = real_lineage(db, **kwargs)
         with closing(MemoryDB(app_client.mount_dir / "hotmem.sqlite")) as writer:
             writer.delete_memory_row("b")
         return heads
 
-    monkeypatch.setattr(MemoryDB, "current_claim_ids", heads_during_delete)
+    monkeypatch.setattr(MemoryDB, "correction_successors", heads_during_delete)
     response = app_client.get(
         "/v1/memories", params={"identifier": "claim", "correction_view": True}
     ).raise_for_status()

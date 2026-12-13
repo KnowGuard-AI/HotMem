@@ -32,7 +32,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from hotmem.handoff import DEFAULT_LIMITS, EntryKind
-from hotmem.handoff.redact import assert_no_secrets
+from hotmem.handoff.redact import assert_no_handoff_secrets, assert_no_secrets, clip_redacted_text
 from hotmem.handoff.session import NormalizedSession
 from hotmem.trace import get_tracer
 
@@ -83,7 +83,8 @@ class BriefDocument:
 def _clip(text: str, max_chars: int) -> str:
     if len(text) <= max_chars:
         return text
-    return text[: max_chars - 1].rstrip() + "…"
+    assert_no_secrets(text, where="resume brief")
+    return clip_redacted_text(text, max_chars - 1).rstrip() + "…"
 
 
 def _item(entry: dict[str, Any]) -> dict[str, Any]:
@@ -160,7 +161,8 @@ def _trim_to_budget(
     if len(text) > budget:
         # Hard floor: clip to the budget with an explicit marker; the
         # marker + newline keep the result exactly within the budget.
-        text = text[: max(budget - 2, 0)].rstrip() + "…\n"
+        assert_no_secrets(text, where="resume brief")
+        text = (clip_redacted_text(text, budget - 2).rstrip() + "…\n")[: max(budget, 0)]
     return text
 
 
@@ -176,14 +178,24 @@ def build_brief(
     reintroduced one.
     """
     sections, goal = _collect(session)
+    assert_no_handoff_secrets(
+        [
+            session.session_id,
+            session.label,
+            session.time_range,
+            session.adapter,
+            session.adapter_version,
+        ],
+        where="resume brief",
+    )
     text = _trim_to_budget(session, sections, goal, budget)
-    assert_no_secrets(text, where="resume brief")
 
     linked_ids = [item["source_entry_id"] for items in sections.values() for item in items]
     links = {
         "source_entry_ids": linked_ids,
         "memory_ids": [r["id"] for r in session.memory_records],
     }
+    assert_no_handoff_secrets([text, sections, links], where="resume brief")
     omissions_note = (
         f"{len(session.omissions)} omission(s), {len(session.redactions)} redaction(s)"
         if session.omissions or session.redactions

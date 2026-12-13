@@ -15,7 +15,8 @@ Agents and knowledge workers routinely lose context when a session ends, a
 project changes tools, or a team needs to restore a known-good state. HotMem
 makes that state explicit and operable:
 
-- store and retrieve LLM-ready memory using hybrid keyword and vector ranking;
+- store and retrieve memory using hybrid keyword and vector ranking, returned as
+  typed, untrusted data with provenance;
 - snapshot a project or organization memory into portable JSONL or a verified
   Snapshot v2 directory;
 - hydrate the snapshot into a clean HotMem runtime without manually rebuilding

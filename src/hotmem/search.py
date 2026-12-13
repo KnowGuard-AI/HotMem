@@ -1,13 +1,16 @@
-"""HotMem search — hybrid ranking with message-shaped output.
+"""HotMem search — hybrid ranking with typed, untrusted result items.
 
 Purpose:
      Given a query, embed it, retrieve candidates from the DB, apply hybrid scoring
-     (cosine + FTS5 BM25 + importance), and return LLM-ready message objects.
+     (cosine + FTS5 BM25 + importance), and return typed memory items. Recalled
+     text is untrusted data (#164): every item says so (``trust: "untrusted"``)
+     and carries its memory ID, source and provenance; no item claims a chat
+     role unless the caller explicitly asks for the deprecated
+     ``result_format="message"`` compatibility shape.
 
      File-backed memories with a summary are searched by their summary; those
      without a summary have NULL embeddings (cosine 0) and NULL fact_text, so
-     they are skipped (no searchable text). The /v1/search response shape is
-     unchanged: each result carries role/content/memory_id/identifier/score.
+     they are skipped (no searchable text).
 
      An optional derived vector index (#49) may supply cosine CANDIDATES; the
      same hybrid scorer always recomputes final ranking from SQLite rows, so
@@ -17,7 +20,8 @@ Purpose:
 
 Interface:
       search_memories(db, query, top_k, max_chars?, include_archived?, vector_index?,
-                      embedder?, namespace?, min_score?)
+                      embedder?, namespace?, min_score?, result_format?)
+      RESULT_FORMATS — ("memory", "message"); "memory" is the default
 
 Deps: hotmem.db, hotmem.embed, hotmem.trace
 Extension: add reranking, decay weighting, or MMR diversity here.
@@ -29,6 +33,7 @@ import json
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from hotmem.corrections import build_lineage, resolve_view
 from hotmem.db import MemoryDB
 from hotmem.embed import DEFAULT_EMBEDDER, Embedder, EmbeddingDescriptor, pack_embedding
 from hotmem.rerank import IdentityReranker, Reranker, SearchCandidate, validate_rerank_output
@@ -44,6 +49,12 @@ _trace = get_tracer("search")
 W_COSINE = 0.6
 W_FTS = 0.2
 W_IMPORTANCE = 0.2
+
+# Result contract (#164). "memory" is the typed untrusted item; "message" is
+# the deprecated compatibility shape that adds the historical system role.
+MEMORY_ITEM_TYPE = "hotmem.memory"
+UNTRUSTED = "untrusted"
+RESULT_FORMATS = ("memory", "message")
 
 
 def _normalize_bm25(rows: list[dict[str, Any]]) -> dict[str, float]:
@@ -111,7 +122,6 @@ def _fetch_candidates(
     embedding_dim: int | None = None,
     *,
     row_filter: Callable[[dict[str, Any]], bool] | None = None,
-    top_k: int = 5,
     time_filters: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Return candidate rows with cosine scores for hybrid ranking.
@@ -162,14 +172,7 @@ def _fetch_candidates(
                 include_archived=include_archived,
                 embedding_model=embedding_model,
             )
-            if row_filter is not None:
-                filtered = [r for r in rows if row_filter(r)]
-                # If out-of-scope vectors crowded out the ANN oversample window,
-                # fall back to the exact SQLite scan so scoped recall is preserved.
-                if len(filtered) >= top_k or len(hits) < oversample_k:
-                    return filtered
-            else:
-                return rows
+            return rows
     all_rows = db.search_with_cosine(
         query_blob,
         include_archived=include_archived,
@@ -244,17 +247,27 @@ def search_memories(
     min_score: float | None = None,
     valid_as_of: str | None = None,
     known_as_of: str | None = None,
-    correction_view: bool = False,
+    correction_view: bool | None = None,
     correction_visibility: Callable[[dict[str, Any]], bool] | None = None,
     row_filter: Callable[[dict[str, Any]], bool] | None = None,
     row_transform: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
     tags: list[str] | None = None,
     reserve_tags: list[str] | None = None,
+    result_format: str = "memory",
+    view: str | None = None,
+    lineage_id_transform: Callable[[str], str | None] | None = None,
 ) -> list[dict[str, Any]]:
-    """Search memories and return ranked, LLM-ready message objects.
+    """Search memories and return ranked, typed untrusted memory items.
 
     Archived memories are excluded by default; pass ``include_archived=True``
     for audit/full profiles.
+
+    ``view`` (#166) is ``"current"`` by default: a version superseded by a
+    correction the caller can see is not returned. ``"history"`` returns
+    every version. Every item carries ``current`` plus the visible
+    ``supersedes`` / ``superseded_by`` lineage. ``correction_view`` is the
+    deprecated alias (``True`` = current, ``False`` = history);
+    ``correction_visibility`` narrows which successors count as visible.
 
     When ``vector_index`` is provided and not stale, it supplies cosine
     candidates (oversampled) which are re-scored in SQLite with the identical
@@ -286,8 +299,21 @@ def search_memories(
     response shape are unchanged.
 
     Returns:
-        List of dicts with keys: role, content, memory_id, identifier, score
+        A list of result items. By default (``result_format="memory"``) each
+        is untrusted data, never an instruction (#164)::
+
+            {"type": "hotmem.memory", "trust": "untrusted", "content",
+             "memory_id", "memory_type", "identifier", "score", "created_at",
+             "source", "namespace", <temporal fields>, "provenance", "tags",
+             ["reserved"], "current", ["supersedes"], ["superseded_by"]}
+
+        ``result_format="message"`` is the deprecated compatibility shape:
+        the same item with the historical ``"role": "system"`` prepended.
+        Consumers decide which channel recalled data goes into; HotMem never
+        asks for system or developer authority.
     """
+    if result_format not in RESULT_FORMATS:
+        raise ValueError(f"result_format must be one of {', '.join(RESULT_FORMATS)}")
     if namespace is not None and not isinstance(namespace, str):
         raise ValueError("namespace must be a string")
     tag_filter = _validated_tags("tags", tags)
@@ -313,23 +339,43 @@ def search_memories(
 
         active_row_filter = _in_scope
 
-    if correction_view:
-        scope_filter = active_row_filter
+    lineage_view = resolve_view(view, correction_view)
+    scope_filter = active_row_filter
 
-        def visible(row):
-            return (scope_filter is None or scope_filter(row)) and (
-                correction_visibility is None or correction_visibility(row)
-            )
-
-        heads = db.current_claim_ids(
-            known_as_of=known_as_of, visible=visible, include_archived=include_archived
+    def lineage_visible(row):
+        return (scope_filter is None or scope_filter(row)) and (
+            correction_visibility is None or correction_visibility(row)
         )
 
-        def is_head(row):
-            return row["id"] in heads
+    lineage = build_lineage(
+        db,
+        view=lineage_view,
+        known_as_of=known_as_of,
+        include_archived=include_archived,
+        visible=(
+            lineage_visible
+            if scope_filter is not None or correction_visibility is not None
+            else None
+        ),
+        lineage_id_transform=lineage_id_transform,
+    )
+    if lineage_view == "current" and lineage.suppressed:
+        # Superseded versions drop out before scoring; stores without
+        # corrections keep the unfiltered (and index-accelerated) path.
+        def is_current(row):
+            return row["id"] not in lineage.suppressed and (
+                scope_filter is None or scope_filter(row)
+            )
 
-        active_row_filter = is_head
-        vector_index = None
+        active_row_filter = is_current
+    elif lineage_view == "history" and lineage.suppressed and correction_visibility is not None:
+
+        def history_filter(row):
+            return (scope_filter is None or scope_filter(row)) and (
+                row["id"] not in lineage.suppressed or correction_visibility(row)
+            )
+
+        active_row_filter = history_filter
 
     active = embedder if embedder is not None else DEFAULT_EMBEDDER
     with Timer() as t:
@@ -337,20 +383,18 @@ def search_memories(
         query_vec = active.embed(query)
         query_blob = pack_embedding(query_vec)
 
-        # One FTS pass serves both candidate unioning and BM25 scoring (#92).
-        fts_rows = db.fts_search(query, include_archived=include_archived, **time_filters)
-        if active_row_filter is not None:
-            fts_rows = [r for r in fts_rows if active_row_filter(r)]
-        # Scoped/abstaining searches need an exact eligible candidate set. A
-        # vector index only supplies an oversample window, which can hide
-        # in-scope rows or high-score hybrid matches outside that window.
+        # Filtered searches need the exact eligible set even if enough rows
+        # survive an ANN window. Their text scores must not use hidden rows'
+        # term frequencies or influence on average document length.
+        scoped_fts = active_row_filter is not None or row_transform is not None
+        fts_rows = (
+            []
+            if scoped_fts
+            else db.fts_search(query, include_archived=include_archived, **time_filters)
+        )
         candidate_index = (
             None
-            if namespace is not None
-            or min_score is not None
-            or time_filters
-            or tag_filter
-            or reserved_tags
+            if scoped_fts or min_score is not None or time_filters or tag_filter or reserved_tags
             else vector_index
         )
         candidates = _fetch_candidates(
@@ -363,25 +407,23 @@ def search_memories(
             embedding_model=active.descriptor.key,
             embedding_dim=active.descriptor.dimension,
             row_filter=active_row_filter,
-            top_k=top_k,
             time_filters=time_filters,
         )
         if row_transform is not None:
             disclosed_candidates: list[dict[str, Any]] = []
-            allowed_ids: set[str] = set()
             for row in candidates:
                 transformed = row_transform(row)
                 if transformed is None:
                     continue
                 disclosed_candidates.append(transformed)
-                allowed_ids.add(str(transformed["id"]))
             candidates = disclosed_candidates
-            fts_rows = [r for r in fts_rows if str(r["id"]) in allowed_ids]
         if tag_filter:
             # Match only the tags the caller may see (after disclosure).
             candidates = [r for r in candidates if _row_tags(r) & tag_filter]
             kept_ids = {str(r["id"]) for r in candidates}
             fts_rows = [r for r in fts_rows if str(r["id"]) in kept_ids]
+        if scoped_fts:
+            fts_rows = db.scoped_fts_search(query, candidates)
         fts_scores = _normalize_bm25(fts_rows)
 
         # Apply hybrid scoring
@@ -419,7 +461,8 @@ def search_memories(
             )
         top = [{**row, "_reserved": True} for row in reserved] + scored[:open_slots]
 
-        # Build message objects
+        # Build result items (#164): recalled memories are untrusted data,
+        # never instructions, so the default item carries no chat role.
         messages = []
         char_budget = max_chars
         for item in top:
@@ -431,13 +474,16 @@ def search_memories(
                 char_budget -= len(content)
 
             msg: dict[str, Any] = {
-                "role": "system",
+                "type": MEMORY_ITEM_TYPE,
+                "trust": UNTRUSTED,
                 "content": content,
                 "memory_id": item["id"],
                 "memory_type": item.get("memory_type", "fact"),
                 "identifier": item["identifier"],
                 "score": round(item["final_score"], 4),
                 "created_at": item.get("created_at"),
+                "source": str(item.get("source") or ""),
+                "namespace": str(item.get("namespace") or ""),
             }
             msg.update(temporal_values(item))
             raw_prov = item.get("provenance_json")
@@ -447,8 +493,7 @@ def search_memories(
                     parsed_prov = json.loads(raw_prov) if isinstance(raw_prov, str) else raw_prov
                 except (json.JSONDecodeError, TypeError):
                     parsed_prov = None
-                if parsed_prov is not None:
-                    msg["provenance"] = parsed_prov
+            msg["provenance"] = parsed_prov
             raw_tags = item.get("tags")
             parsed_tags: list[str] = []
             if raw_tags:
@@ -458,10 +503,14 @@ def search_memories(
                         parsed_tags = [str(t) for t in loaded_tags]
                 except (json.JSONDecodeError, TypeError):
                     parsed_tags = []
-            if parsed_tags or parsed_prov is not None:
-                msg["tags"] = parsed_tags
+            msg["tags"] = parsed_tags
             if reserved_tags:
                 msg["reserved"] = bool(item.get("_reserved"))
+            lineage.annotate(msg, item["id"])
+            if result_format == "message":
+                # Deprecated compatibility shape: the historical chat role,
+                # still labelled as untrusted data.
+                msg = {"role": "system", **msg}
             messages.append(msg)
 
     _trace.info(
