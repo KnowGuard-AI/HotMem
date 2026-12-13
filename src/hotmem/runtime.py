@@ -35,6 +35,7 @@ from hotmem.corrections import (
     build_lineage,
     predecessor,
     resolve_view,
+    scoped_correction_version_id,
     write_correction,
 )
 from hotmem.db import MemoryDB
@@ -1651,12 +1652,28 @@ class HotMemRuntime:
                 or ctx.apply_disclosure_to_row(prior, operation="read") is None
             ):
                 raise PolicyError(404, "predecessor_not_found", "correction predecessor not found")
-            existing = db.get_memory(version_id)
+
+            # Preserve retries for a legacy/global ID only when that row is
+            # visible to this caller. Missing and inaccessible proposed IDs take
+            # the same path and become a stable caller-scoped storage ID.
+            proposed = db.get_memory(version_id)
+            proposed_is_visible = (
+                proposed is not None
+                and ctx.can_access_row(proposed, operation="read")
+                and ctx.apply_disclosure_to_row(proposed, operation="read") is not None
+            )
+            storage_version_id = version_id
+            if ctx.policy_enforced and not proposed_is_visible:
+                storage_version_id = scoped_correction_version_id(
+                    version_id, namespace, ctx.caller_id
+                )
+
+            existing = db.get_memory(storage_version_id)
             active = self.embedder
             try:
                 version = write_correction(
                     db,
-                    version_id=version_id,
+                    version_id=storage_version_id,
                     supersedes=supersedes,
                     namespace=namespace,
                     identifier=identifier,
@@ -1684,14 +1701,14 @@ class HotMemRuntime:
                 append_event(
                     db,
                     event_type=EventType.MEMORY_CREATED,
-                    memory_id=version_id,
+                    memory_id=storage_version_id,
                     namespace=namespace,
                     payload=_build_memory_created_payload(version),
                     _commit=False,
                 )
             db.commit()
         return {
-            "memory_id": version_id,
+            "memory_id": storage_version_id,
             "supersedes": supersedes,
             "deduplicated": existing is not None,
         }

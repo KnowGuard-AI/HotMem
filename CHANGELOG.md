@@ -80,9 +80,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   correction never hides its predecessor, links to hidden versions are removed
   from list rows, get and event payloads, superseded rows are not disclosure
   omissions, and fail-closed policy on a superseded version no longer fails a
-  default read. A conflicting correction `version_id` returns
-  `409 version_id_unavailable` without naming where the ID is bound. Delta
-  apply validates correction links like snapshot restore. The current view
+  default read. Under caller policy, `version_id` is an idempotency key and
+  HotMem derives a caller- and namespace-scoped storage ID for unseen or
+  inaccessible proposed IDs, so a hidden global collision follows the same
+  success path as an unused key. Existing visible correction IDs remain
+  retry-compatible; changed content for the same key returns
+  `409 version_id_unavailable`. Delta apply validates correction links like
+  snapshot restore. The current view
   keeps the vector index and only reads correction-bearing rows, so stores
   without corrections take the existing search path. Deleting a correction
   still makes its predecessor current. **Migration:** pass `view="history"`

@@ -141,7 +141,12 @@ class AddRequest(BaseModel):
 
 
 class CorrectionRequest(BaseModel):
-    version_id: str
+    version_id: str = Field(
+        description=(
+            "Caller-selected idempotency key. Under caller policy, unseen or "
+            "inaccessible IDs are stored under a stable caller- and namespace-scoped ID."
+        )
+    )
     supersedes: str
     identifier: str
     fact: str

@@ -202,6 +202,20 @@ def validate_edge(prior: dict | None, version: dict) -> None:
         raise ValueError("correction recorded_at must follow its predecessor")
 
 
+def scoped_correction_version_id(version_id: str, namespace: str, caller_id: str) -> str:
+    """Derive a stable storage ID from a scoped caller idempotency key.
+
+    Memory IDs are globally unique, so storing an untrusted caller's proposed
+    correction ID directly lets the caller test for IDs in other scopes. The
+    derived ID keeps retries stable while separating callers and namespaces.
+    """
+    identity = json.dumps(
+        [namespace, caller_id, version_id], ensure_ascii=False, separators=(",", ":")
+    )
+    digest = hashlib.sha256(("hotmem-scoped-correction-v1:" + identity).encode("utf-8"))
+    return "hmcv1_" + digest.hexdigest()
+
+
 def correction_content_hash(
     version_id: str, supersedes: str, identifier: str, fact: str, times: dict[str, str]
 ) -> str:

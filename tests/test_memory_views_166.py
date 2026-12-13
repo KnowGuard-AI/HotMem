@@ -419,21 +419,21 @@ def _shared_store(tmp_path: Path, **share):
     return TestClient(app)
 
 
-def _seed_owner_claim(tmp_path: Path, *, metadata=None) -> str:
+def _seed_owner_claim(tmp_path: Path, *, metadata=None) -> tuple[str, str]:
     """Write the original and its correction as the owner (no reader share)."""
     with _shared_store(tmp_path, identifiers=("nothing-shared",)) as c:
         extra = {"metadata": metadata} if metadata else {}
         original = _add(
             c, "claim", "Private original claim", headers=_OWNER, recorded_at=RECORDED, **extra
         )
-        _correct(c, "v2", original, "Corrected claim", headers=_OWNER)
-    return original
+        successor = _correct(c, "v2", original, "Corrected claim", headers=_OWNER)
+    return original, successor["memory_id"]
 
 
 def test_successor_shared_without_predecessor_hides_the_link(tmp_path: Path):
     """The reader may see the correction but not the claim it replaced."""
-    original = _seed_owner_claim(tmp_path)
-    with _shared_store(tmp_path, memory_ids=("v2",)) as c:
+    original, successor = _seed_owner_claim(tmp_path)
+    with _shared_store(tmp_path, memory_ids=(successor,)) as c:
         bodies = (
             [
                 c.post("/v1/search", headers=_READER, json={"query": "claim", "view": view}).json()
@@ -446,7 +446,7 @@ def test_successor_shared_without_predecessor_hides_the_link(tmp_path: Path):
                 for view in VIEWS
             ]
             + [
-                c.get("/v1/memory/v2", headers=_READER).json(),
+                c.get(f"/v1/memory/{successor}", headers=_READER).json(),
                 c.get("/v1/events", headers=_READER).json(),
             ]
         )
@@ -456,7 +456,7 @@ def test_successor_shared_without_predecessor_hides_the_link(tmp_path: Path):
             assert "Private original" not in dumped
             assert CORRECTION_KEY not in dumped
         for body in bodies[:4]:
-            assert [m.get("memory_id", m.get("id")) for m in body["memories"]] == ["v2"]
+            assert [m.get("memory_id", m.get("id")) for m in body["memories"]] == [successor]
             assert body["memories"][0]["current"] is True
             assert "supersedes" not in body["memories"][0]
             # The superseded row is not a disclosure omission the reader can count.
@@ -470,22 +470,24 @@ def test_disclosed_lineage_does_not_reintroduce_redacted_predecessor_id(tmp_path
     sensitive_id = "lineage@example.test"
     with _shared_store(tmp_path, identifiers=("claim",), secret_action="redact") as client:
         original = _add(client, "claim", "Original", headers=_OWNER, recorded_at=RECORDED)
-        _correct(client, sensitive_id, original, "Intermediate", headers=_OWNER)
-        _correct(client, "latest", sensitive_id, "Final", recorded=SECOND, headers=_OWNER)
+        intermediate = _correct(client, sensitive_id, original, "Intermediate", headers=_OWNER)
+        latest = _correct(
+            client, "latest", intermediate["memory_id"], "Final", recorded=SECOND, headers=_OWNER
+        )
         responses = (
             client.post("/v1/search", headers=_READER, json={"query": "Final"}),
             client.get("/v1/memories", headers=_READER, params={"identifier": "claim"}),
-            client.get("/v1/memory/latest", headers=_READER),
+            client.get(f"/v1/memory/{latest['memory_id']}", headers=_READER),
         )
         for response in responses:
             assert response.status_code == 200
-            assert "latest" in response.text
+            assert latest["memory_id"] in response.text
             assert sensitive_id not in response.text
 
 
 def test_predecessor_shared_without_successor_is_not_suppressed(tmp_path: Path):
     """A hidden successor never hides the visible predecessor (no inference)."""
-    original = _seed_owner_claim(tmp_path)
+    original, successor = _seed_owner_claim(tmp_path)
     with _shared_store(tmp_path, memory_ids=(original,)) as c:
         for view in VIEWS:
             rows = c.get(
@@ -500,10 +502,10 @@ def test_predecessor_shared_without_successor_is_not_suppressed(tmp_path: Path):
             assert [m["memory_id"] for m in hits] == [original]
         got = c.get(f"/v1/memory/{original}", headers=_READER).json()
         assert got["current"] is True and "superseded_by" not in got
-        assert '"v2"' not in json.dumps(c.get("/v1/events", headers=_READER).json())
+        assert successor not in json.dumps(c.get("/v1/events", headers=_READER).json())
         # The owner sees the real lineage.
         owner_view = c.get(f"/v1/memory/{original}", headers=_OWNER).json()
-        assert owner_view["superseded_by"] == ["v2"] and owner_view["current"] is False
+        assert owner_view["superseded_by"] == [successor] and owner_view["current"] is False
 
 
 def test_fail_closed_classification_on_a_hidden_version_does_not_leak(tmp_path: Path):
@@ -512,18 +514,18 @@ def test_fail_closed_classification_on_a_hidden_version_does_not_leak(tmp_path: 
 
     Explicit history does not report a withheld superseded version either.
     """
-    original = _seed_owner_claim(tmp_path, metadata={"classification": "private"})
+    original, successor = _seed_owner_claim(tmp_path, metadata={"classification": "private"})
     with _shared_store(
         tmp_path, identifiers=("claim",), private_classification_action="fail_closed"
     ) as c:
         listing = c.get("/v1/memories", headers=_READER, params={"identifier": "claim"})
         search = c.post("/v1/search", headers=_READER, json={"query": "claim"})
-        got = c.get("/v1/memory/v2", headers=_READER)
+        got = c.get(f"/v1/memory/{successor}", headers=_READER)
         for resp in (listing, search, got):
             assert resp.status_code == 200, resp.text
             assert original not in resp.text, resp.text
             assert "Private original" not in resp.text
-        assert [m["id"] for m in listing.json()["memories"]] == ["v2"]
+        assert [m["id"] for m in listing.json()["memories"]] == [successor]
         assert "supersedes" not in listing.json()["memories"][0]
         assert "supersedes" not in got.json()
 
@@ -539,10 +541,41 @@ def test_fail_closed_classification_on_a_hidden_version_does_not_leak(tmp_path: 
             assert original not in response.text
 
 
-def test_version_id_conflict_is_not_an_existence_oracle(tmp_path: Path):
-    """A caller proposing a version ID that exists only in another namespace
-    gets an answer that names neither that row nor its content."""
-    _seed_owner_claim(tmp_path)
+def test_visible_legacy_correction_id_remains_retry_compatible(tmp_path: Path):
+    original, _ = _seed_owner_claim(tmp_path)
+    from hotmem.corrections import write_correction
+
+    with closing(MemoryDB(tmp_path / "inf.sqlite")) as db:
+        write_correction(
+            db,
+            version_id="v2",
+            supersedes=original,
+            namespace="ops/a",
+            identifier="claim",
+            fact="Corrected claim",
+            recorded_at=CORRECTED,
+        )
+        db.commit()
+    with _shared_store(tmp_path, identifiers=("nothing-shared",)) as c:
+        retried = c.post(
+            "/v1/corrections",
+            headers=_OWNER,
+            json={
+                "version_id": "v2",
+                "supersedes": original,
+                "identifier": "claim",
+                "fact": "Corrected claim",
+                "recorded_at": CORRECTED,
+            },
+        )
+    assert retried.status_code == 200, retried.text
+    assert retried.json()["memory_id"] == "v2"
+    assert retried.json()["deduplicated"] is True
+
+
+def test_version_id_collision_in_another_scope_is_not_an_existence_oracle(tmp_path: Path):
+    """A caller-chosen ID is a scoped idempotency key, not a global ID probe."""
+    hidden_id, _ = _seed_owner_claim(tmp_path)
     with _shared_store(tmp_path, identifiers=("nothing-shared",)) as c:
         mine = _add(c, "mine", "Reader claim", headers=_READER_WRITE, recorded_at=RECORDED)
 
@@ -559,16 +592,33 @@ def test_version_id_conflict_is_not_an_existence_oracle(tmp_path: Path):
                 },
             )
 
-        taken = propose("v2")
-        assert taken.status_code == 409
-        assert taken.json()["error"] == "version_id_unavailable"
+        # This reader's chosen key is literally a hidden owner's memory ID.
+        # It must take the same success path as an unused key.
+        taken = propose(hidden_id)
+        assert taken.status_code == 200, taken.text
+        taken_id = taken.json()["memory_id"]
+        assert taken_id != hidden_id
+        assert hidden_id not in taken.text
         assert "Private" not in taken.text and "Corrected claim" not in taken.text
-        # A caller's own conflicting retry reports the same stable code.
-        assert propose("reader-v2").status_code == 200
-        own_retry = propose("reader-v2", fact="Changed text")
-        assert own_retry.status_code == 409
-        assert own_retry.json()["error"] == "version_id_unavailable"
-        assert propose("reader-v2").status_code == 200  # exact retry stays idempotent
+
+        unused = propose("unused-key")
+        assert unused.status_code == 200, unused.text
+        assert unused.json()["memory_id"] != "unused-key"
+
+        # The scoped key remains stable across exact retries; changing its
+        # payload is rejected without disclosing any other row.
+        own = propose("reader-v2")
+        assert own.status_code == 200, own.text
+        own_id = own.json()["memory_id"]
+        assert own_id != "reader-v2"
+        retry = propose("reader-v2")
+        assert retry.status_code == 200
+        assert retry.json()["memory_id"] == own_id
+        assert retry.json()["deduplicated"] is True
+        own_conflict = propose("reader-v2", fact="Changed text")
+        assert own_conflict.status_code == 409
+        assert own_conflict.json()["error"] == "version_id_unavailable"
+        assert "Private" not in own_conflict.text and "Corrected claim" not in own_conflict.text
 
 
 # -- surface parity ----------------------------------------------------------------

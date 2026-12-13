@@ -270,11 +270,14 @@ Content-Type: application/json
 ```
 
 Generate a fresh `version_id` for each correction and reuse that ID on retries.
-A retry with equivalent normalized inputs returns the same ID with
-`deduplicated: true`. Different inputs using the same ID return
-`409 version_id_unavailable` (previously `correction_conflict`). The answer
-never says where the ID is bound or what it holds; version IDs are global, so
-a collision tells the caller only that the ID is taken. The predecessor must be readable and writable
+For an unscoped local call, it remains the stored memory ID. Under an enforced
+caller policy, it is an idempotency key: HotMem derives a stable storage ID
+scoped to the caller and write namespace, and returns that storage ID as
+`memory_id`. Use the returned `memory_id` as `supersedes` for a later
+correction. This keeps a caller-chosen key from probing globally unique IDs in
+other scopes while preserving exact retries. Existing visible correction IDs
+remain retry-compatible. Different inputs using the same key return
+`409 version_id_unavailable`. The predecessor must be readable and writable
 under the caller's policy, in the same namespace, and filed under the same
 identifier. The correction's recorded time must be later than the
 predecessor's known recorded time. Omit both validity fields to inherit the
