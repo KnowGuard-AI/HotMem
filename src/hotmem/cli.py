@@ -261,11 +261,14 @@ def _make_daemon_client(
     source: str | None = None,
     namespace: str | None = None,
     expected_store_id: str | None = None,
+    session_mode: str | None = None,
 ):
     """Construct HotMemClient, passing optional context args only when set."""
     from hotmem.client import HotMemClient
 
     kwargs: dict[str, str] = {}
+    if session_mode is not None:
+        kwargs["session_mode"] = session_mode
     if token is not None:
         kwargs["token"] = token
     if session_id is not None:
@@ -1315,6 +1318,85 @@ def serve(
         raise click.ClickException(str(err)) from err
 
 
+def _task_sync_read_payload() -> dict[str, Any]:
+    raw_payload = click.get_binary_stream("stdin").read(_TASK_SYNC_MAX_INPUT_BYTES + 1)
+    if len(raw_payload) > _TASK_SYNC_MAX_INPUT_BYTES:
+        raise ValueError("task hook payload exceeds the 1 MiB limit")
+    try:
+        parsed = json.loads(raw_payload.decode("utf-8"))
+    except UnicodeDecodeError as err:
+        raise ValueError("task hook payload must be UTF-8 JSON") from err
+    if not isinstance(parsed, dict):
+        raise ValueError("task hook payload must be a JSON object")
+    return parsed
+
+
+def _task_sync_read_only(
+    client_name: str,
+    task_list_id: str,
+    url: str,
+    *,
+    daemon_token: str | None,
+    daemon_namespace: str | None,
+    expected_store_id: str | None,
+    include_task_descriptions: bool,
+) -> None:
+    """Read-only task sync (#160): SessionStart recall, nothing written or queued."""
+    try:
+        payload = _task_sync_read_payload()
+    except ValueError as err:
+        raise click.ClickException(str(err)) from err
+    if payload.get("hook_event_name") != "SessionStart":
+        return
+    identifier = _task_sync_identifier(task_list_id)
+    session_id = payload.get("session_id")
+    try:
+        with _make_daemon_client(
+            url,
+            token=daemon_token,
+            session_id=session_id if isinstance(session_id, str) and session_id else None,
+            namespace=daemon_namespace,
+            expected_store_id=expected_store_id,
+            session_mode="read-only",
+        ) as client:
+            envelope = _task_sync_list_envelope(client, identifier)
+        rows = envelope["memories"]
+        if not rows:
+            return
+        state = _task_sync_reduce(rows, task_list_id)
+        if isinstance(envelope.get("disclosure"), dict):
+            state["disclosure"] = envelope["disclosure"]
+        context = _task_sync_context(
+            state, identifier, include_descriptions=include_task_descriptions
+        )
+        output: dict[str, Any] = {
+            "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}
+        }
+    except ValueError as err:
+        output = {"systemMessage": f"HotMem task recall skipped: {err}"}
+    except Exception as err:
+        _raise_cli_http_error(err)
+    rendered = json.dumps(output, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    click.get_binary_stream("stdout").write(rendered.encode("utf-8") + b"\n")
+
+
+_SESSION_MODE_HELP = (
+    "Private session mode (#160), fixed for this session: read-only recalls but never "
+    "writes; amnesia performs no HotMem operation. Never inferred from host state."
+)
+
+
+def _session_mode_option(cmd):
+    return click.option(
+        "--session-mode",
+        "session_mode",
+        type=click.Choice(["read-only", "amnesia"]),
+        default=None,
+        envvar="HOTMEM_SESSION_MODE",
+        help=_SESSION_MODE_HELP,
+    )(cmd)
+
+
 @main.command("task-sync")
 @click.option("--client", "client_name", type=click.Choice(["claude", "codex"]), required=True)
 @click.option("--task-list-id", required=True, envvar="HOTMEM_TASK_LIST_ID")
@@ -1331,6 +1413,7 @@ def serve(
     default=False,
     help="Include bounded task descriptions in SessionStart context (data, not instructions).",
 )
+@_session_mode_option
 def task_sync(
     client_name: str,
     task_list_id: str,
@@ -1342,9 +1425,33 @@ def task_sync(
     tags: tuple[str, ...],
     flush_only: bool,
     include_task_descriptions: bool,
+    session_mode: str | None,
 ):
-    """Process one native client hook JSON payload from stdin (#125)."""
+    """Process one native client hook JSON payload from stdin (#125).
+
+    --session-mode (#160) comes from the hook configuration, never from the
+    hook payload. amnesia: no recall, no write, no retry queue. read-only:
+    SessionStart recall only; task events are neither sent nor queued.
+    """
     payload: dict[str, Any] = {}
+    if session_mode == "amnesia":
+        if flush_only:
+            click.echo(json.dumps({"flushed": 0}))
+        return
+    if session_mode == "read-only":
+        if flush_only:
+            click.echo(json.dumps({"flushed": 0}))
+            return
+        _task_sync_read_only(
+            client_name,
+            task_list_id,
+            url,
+            daemon_token=daemon_token,
+            daemon_namespace=daemon_namespace,
+            expected_store_id=expected_store_id,
+            include_task_descriptions=include_task_descriptions,
+        )
+        return
     state_path = _task_sync_state_path()
     stream = hashlib.sha256(
         json.dumps([url, expected_store_id, daemon_namespace, task_list_id]).encode()
@@ -1443,6 +1550,7 @@ def task_sync(
     is_flag=True,
     help="Hide and reject MCP tools that write to the store or create export packages.",
 )
+@_session_mode_option
 @_daemon_client_options
 @_embedder_options
 @_reranker_options
@@ -1452,6 +1560,7 @@ def mcp(
     db_path: str | None,
     daemon_harness_id: str | None,
     read_only: bool,
+    session_mode: str | None,
     daemon_token: str | None,
     daemon_session_id: str | None,
     daemon_source: str | None,
@@ -1504,9 +1613,18 @@ def mcp(
                 namespace=daemon_namespace,
                 expected_store_id=expected_store_id,
                 read_only=read_only,
+                session_mode=session_mode,
             )
         )
         return
+
+    if session_mode == "amnesia":
+        # No embedder, mount bootstrap or store access for an amnesia session.
+        target = db_path or str(_Path(mount) / "hotmem.sqlite")
+        asyncio.run(run_mcp_server(db_path=target, session_mode="amnesia"))
+        return
+    if session_mode == "read-only":
+        read_only = True
 
     from hotmem.mount import StoreIdentityError, StoreOwnershipError, bootstrap_mount
 
@@ -1564,6 +1682,7 @@ def mcp(
                 embedder=embedder,
                 reranker=reranker,
                 read_only=read_only,
+                session_mode=session_mode,
             )
         )
     except (StoreOwnershipError, StoreIdentityError) as err:

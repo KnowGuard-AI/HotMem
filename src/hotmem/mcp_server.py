@@ -49,6 +49,7 @@ from hotmem.embed import (
 )
 from hotmem.handoff.redact import scrub
 from hotmem.policy import (
+    SESSION_MODES,
     PolicyError,
     SessionEnvelope,
     validate_context_field,
@@ -74,6 +75,17 @@ _trace = get_tracer("mcp_server")
 _READ_ONLY_BLOCKED_TOOLS = frozenset(
     {"add_memory", "snapshot", "hydrate", "handoff_prepare", "handoff_hydrate"}
 )
+
+# Amnesia sessions (#160) see no tools and every call fails without touching
+# the store or the daemon.
+_AMNESIA_ERROR = "session_amnesia: this session runs in amnesia mode; HotMem is disabled for it"
+
+
+def _effective_read_only(read_only: bool, session_mode: str | None) -> bool:
+    if session_mode is not None and session_mode not in SESSION_MODES:
+        raise ValueError(f"session_mode must be one of {', '.join(SESSION_MODES)}")
+    return read_only or session_mode == "read-only"
+
 
 _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
     "add_memory": {
@@ -223,8 +235,13 @@ def create_server(
     source: str | None = None,
     namespace: str | None = None,
     read_only: bool = False,
+    session_mode: str | None = None,
 ) -> Server:
     """Create and configure the HotMem MCP server.
+
+    ``session_mode`` (#160): ``"read-only"`` hides and rejects every write
+    tool; ``"amnesia"`` lists no tools, rejects every call and never resolves
+    an embedder or opens the store.
 
     ``embedder`` is the runtime-owned embedding implementation (issue #78);
     ``None`` resolves the configured one (HOTMEM_EMBEDDER, else the
@@ -239,6 +256,9 @@ def create_server(
     """
     db_path = str(db_path)
     swap_path = str(swap_path) if swap_path else None
+    read_only = _effective_read_only(read_only, session_mode)
+    if session_mode == "amnesia":
+        return _amnesia_server()
     active_state = state if state is not None else _state
     active_state.embedder = embedder if embedder is not None else resolve_embedder_from_config(None)
     active_state.reranker = reranker
@@ -309,10 +329,16 @@ async def run(
     embedder: Embedder | None = None,
     reranker: Reranker | None = None,
     read_only: bool = False,
+    session_mode: str | None = None,
 ) -> None:
     """Start the HotMem MCP server on stdio transport (embedded compatibility mode)."""
     db_path = str(db_path)
     swap_path = str(swap_path) if swap_path else None
+    read_only = _effective_read_only(read_only, session_mode)
+    if session_mode == "amnesia":
+        _trace.info("startup", "mcp server ready in amnesia mode; store not opened")
+        await _serve_stdio(_amnesia_server())
+        return
 
     state = _ServerState()
     state.db_path = db_path
@@ -367,15 +393,30 @@ async def run(
     )
 
     try:
-        async with stdio_server() as (read_stream, write_stream):
-            await server.run(
-                read_stream,
-                write_stream,
-                server.create_initialization_options(),
-            )
+        await _serve_stdio(server)
     finally:
         close_store()
         _trace.info("shutdown", "mcp server closed", detail={"db_path": db_path})
+
+
+async def _serve_stdio(server: Server) -> None:
+    async with stdio_server() as (read_stream, write_stream):
+        await server.run(read_stream, write_stream, server.create_initialization_options())
+
+
+def _amnesia_server() -> Server:
+    """An MCP server with no tools whose every call fails (#160)."""
+    server = Server("hotmem")
+
+    @server.list_tools()
+    async def list_tools() -> list[Tool]:
+        return []
+
+    @server.call_tool()
+    async def call_tool(name: str, arguments: dict[str, Any] | None = None) -> CallToolResult:
+        return _error(_AMNESIA_ERROR)
+
+    return server
 
 
 def _build_tool_list(*, read_only: bool = False) -> list[Tool]:
@@ -488,14 +529,24 @@ def create_relay_server(
     expected_store_id: str | None = None,
     client: Any | None = None,
     read_only: bool = False,
+    session_mode: str | None = None,
 ) -> tuple[Server, Any]:
     """Create a thin MCP stdio-to-daemon relay server (#109, #111).
 
     Uses a persistent `AsyncHotMemClient` so connections are pooled across tool
     invocations and never opens a local or temporary SQLite database.
     Returns `(server, async_client)`.
+
+    ``session_mode`` (#160) is fixed for the life of the relay: every request
+    carries it so the daemon enforces it, ``"read-only"`` also hides write
+    tools, and ``"amnesia"`` lists no tools and never contacts the daemon.
     """
     from hotmem.client import AsyncHotMemClient
+
+    read_only = _effective_read_only(read_only, session_mode)
+    if session_mode is not None and client is None and not session_id:
+        # The daemon freezes a mode per session, so a relay needs one ID.
+        session_id = f"mcp-{uuid.uuid4().hex}"
 
     owned_client = (
         client
@@ -508,8 +559,11 @@ def create_relay_server(
             source=source or "mcp",
             namespace=namespace,
             expected_store_id=expected_store_id,
+            session_mode=session_mode,
         )
     )
+    if session_mode == "amnesia":
+        return _amnesia_server(), owned_client
     server = Server("hotmem")
 
     @server.list_tools()
@@ -733,6 +787,7 @@ async def run_relay(
     namespace: str | None = None,
     expected_store_id: str | None = None,
     read_only: bool = False,
+    session_mode: str | None = None,
 ) -> None:
     """Start the thin MCP stdio relay connected to a running HotMem daemon."""
     server, client = create_relay_server(
@@ -744,19 +799,20 @@ async def run_relay(
         namespace=namespace,
         expected_store_id=expected_store_id,
         read_only=read_only,
+        session_mode=session_mode,
     )
     _trace.info(
         "startup",
         "mcp relay ready",
-        detail={"url": base_url, "expected_store_id": expected_store_id, "read_only": read_only},
+        detail={
+            "url": base_url,
+            "expected_store_id": expected_store_id,
+            "read_only": read_only,
+            "session_mode": session_mode,
+        },
     )
     try:
-        async with stdio_server() as (read_stream, write_stream):
-            await server.run(
-                read_stream,
-                write_stream,
-                server.create_initialization_options(),
-            )
+        await _serve_stdio(server)
     finally:
         await client.close()
         _trace.info("shutdown", "mcp relay closed", detail={"url": base_url})
