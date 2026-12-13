@@ -278,3 +278,17 @@ mode, and skips startup hydration. A mounted store must already have its
 manifest and database. The flag applies to tools served by this MCP process;
 it does not change the access policy of the daemon's HTTP API. Without the
 flag, the existing writable MCP tool set is unchanged.
+
+`--session-mode read-only|amnesia` (or `HOTMEM_SESSION_MODE`) starts a private
+session (#160). With `--url`, every request carries the mode and the daemon
+enforces it too, so a read-only relay cannot write even through the HTTP API.
+`read-only` implies `--read-only`. `amnesia` lists no tools, rejects every
+call, and never contacts the daemon or opens, creates or bootstraps a store.
+`hotmem task-sync` accepts the same option. See
+[private session modes](daemon-and-management-ui.md#private-session-modes-160).
+
+```bash
+hotmem mcp --url http://127.0.0.1:8711 --session-mode read-only
+hotmem task-sync --client codex --task-list-id demo --url http://127.0.0.1:8711 \
+  --session-mode amnesia
+```

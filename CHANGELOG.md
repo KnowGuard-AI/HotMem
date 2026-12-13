@@ -8,6 +8,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
+- **Private session modes (#160):** `X-HotMem-Session-Mode: read-only|amnesia`
+  (Python `session_mode=`, `hotmem mcp --session-mode`, `hotmem task-sync
+  --session-mode`, `HOTMEM_SESSION_MODE`). Read-only sessions recall within
+  their existing policy and every mutation returns `403 session_read_only`;
+  amnesia sessions perform no HotMem operation (`403 session_amnesia`), and
+  amnesia MCP servers list no tools and never open a store or contact the
+  daemon. Neither mode writes rows, events, ledger entries, task-sync retry
+  entries or query text to logs. The daemon freezes the mode per session in
+  memory and refuses a change with `409 session_mode_changed`. Recorded hosts
+  (Codex CLI 0.171.0, Claude Code 2.1.292) document no private-session field
+  for MCP or hooks, so private mode is explicit configuration, not automatic.
+  Live host runs remain open; see `docs/release-acceptance-v028-review.md`.
 - **Derivation lineage (#144):** Persist exact source references and opaque review
   data with derived memories. Inspect bounded current source state through the
   lineage endpoint, including unresolved inputs after a scoped restore.

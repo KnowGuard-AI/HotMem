@@ -542,6 +542,64 @@ normal installations should review and trust their hook sources rather than
 skipping trust enforcement. Project-file hook discovery was not qualified by
 the headless test; session flags above are the verified configuration.
 
+## Private session modes (#160)
+
+A session can start in one of two explicit HotMem modes. HotMem never infers
+a mode from chat titles, session IDs or undocumented host state, and the mode
+only ever restricts the caller: it grants nothing the policy does not.
+
+| Mode | Recall | Writes | Session content persisted by HotMem |
+| --- | --- | --- | --- |
+| `read-only` | Allowed, within the caller's namespace and disclosure policy | Every mutation is rejected with `403 session_read_only` | None: no rows, events, ledger entries, retry-queue entries or query text in logs |
+| `amnesia` | None | None | None: every operation is rejected with `403 session_amnesia` |
+
+Select the mode once, in host configuration, before the first HotMem
+operation:
+
+| Surface | Setting |
+| --- | --- |
+| HTTP / SDK | `X-HotMem-Session-Mode: read-only` or `amnesia`, with `X-HotMem-Session-Id`; Python `HotMemClient(session_mode=...)` |
+| MCP relay | `hotmem mcp --url ... --session-mode read-only` (write tools hidden; every request carries the mode) or `--session-mode amnesia` (no tools; the daemon is never contacted) |
+| Embedded MCP | `hotmem mcp --db/--mount ... --session-mode read-only` (implies `--read-only`) or `amnesia` (no tools; the store is not opened, created or bootstrapped) |
+| Task-sync hooks | `hotmem task-sync ... --session-mode read-only` (SessionStart recall only; task events are neither sent nor queued) or `amnesia` (no daemon call, no `~/.hotmem/task-sync.sqlite3`); `HOTMEM_SESSION_MODE` sets the same value |
+
+The mode is read from the hook command line or environment, never from the
+hook payload, so SessionStart after compaction or resume keeps it.
+
+**Frozen for the session.** The daemon records the mode per (store, caller,
+session) in memory when it first sees the session. A later request for that
+session with a different mode, or with no mode, gets `409
+session_mode_changed`; start a new session to change mode. A session mode
+without a session ID gets `400 session_id_required`, and an unknown value gets
+`400 invalid_session_mode`. Reconnecting with the same session ID and mode
+continues normally. The record is not durable (writing it would itself persist
+session state): after a daemon restart, or once 10,000 newer sessions have been
+seen, the daemon no longer remembers a session, so the host configuration is
+what keeps the mode fixed. Relay and hook settings are fixed at process start
+and cannot change during a session.
+
+Enforcement runs at the daemon before routing (so an amnesia request never
+reaches a handler and a read-only session cannot probe write routes through
+validation errors) and again at each runtime operation. Read-only sessions may
+call the read routes plus `POST /v1/search`, `/v1/handoff/verify`,
+`/v1/memory/hydrate-batch` and `/v1/memory/{id}/hydrate`.
+
+**Host signals.** These modes describe HotMem's data handling only; they do
+not change what the host application retains. Recorded on 2026-12-13 for the
+versions installed on the qualification machine (macOS arm64):
+
+| Host | Version | Temporary/private signal found in `--help` | Reaches HotMem? | HotMem handling |
+| --- | --- | --- | --- | --- |
+| Codex CLI | `codex-cli 0.171.0` | `codex exec --ephemeral` ("Run without persisting session files to disk") | No documented hook or MCP field; not verified in a live session | Explicit `--session-mode` required; not automatic |
+| Claude Code CLI | `2.1.292` | `--no-session-persistence` (`--print` only) | No documented hook or MCP field; not verified in a live session | Explicit `--session-mode` required; not automatic |
+| Claude Desktop | `19.9903.1` | Not qualified | Not qualified | Explicit relay `--session-mode`; automatic handling unsupported |
+| ChatGPT desktop (Codex app surface) | `26.1209.22210` | Not qualified | Not qualified | Explicit relay `--session-mode`; automatic handling unsupported |
+
+Until a live run shows a host passing a private-session signal to MCP servers
+or hooks, HotMem supports no automatic private-mode mapping. Configure a
+restricted relay or hook command for private sessions. The live per-host runs
+that #160 requires are tracked in `docs/release-acceptance-v028-review.md`.
+
 ## Store schema migration (v5 -> v6)
 
 The persistent SQLite schema moved from `user_version = 5` to `6`. The
@@ -1010,7 +1068,7 @@ Verified across both automated MCP stdio relay subprocess tests (`tests/test_dae
   1. Recalled `0dbe324c798a469383631b0f684adb78` via `mcp__hotmem__list_memories` and `mcp__hotmem__search_memories`, visibly preserving Writer A's `provenance` (`caller_id: "caller-a"`, `harness_id: "codex-cli"`, `session_id: "sess-codex-inc112-a"`, `source: "mcp://codex-a"`, `namespace: "ops/shared"`, `store_id: "store-incident-112"`) and `tags` (`["model:gpt-6.1-sol", "project:hotmem-ops", "org:knowguard"]`) distinct from Reader B's context.
   2. Verified `0` hits and zero disclosure of `67c40aefbb5c417892e5001df67b51d5` / `PRIVATE-CANARY-INC112` across MCP `search_memories`, `list_memories`, and all 28 HTTP routes (`GET /v1/memory/{id}` -> `404`, `POST /v1/memory/{id}/hydrate` -> `404`, `POST /v1/memory/hydrate-batch` -> `not_found`, `POST /v1/snapshot` -> `403`, `POST /v1/hydrate` -> `403`, `GET /v1/events`, `GET /v1/health`, `GET /v1/hygiene`, `GET /v1/vector-index/status`, `GET /v1/promotion/by-state`, `GET /v1/bundles` -> `403`, `POST /v1/discover` -> `403`, `POST /v1/policy/revoke` -> `403`).
 - **Native vs. adapter session identity boundary:**
-  - Lifecycle hooks (`hotmem task-sync --adapter claude-code` and `--adapter codex` in #125) receive the host's native `session_id` directly in the hook stdin JSON payload.
+  - Lifecycle hooks (`hotmem task-sync --client claude` and `--client codex` in #125) receive the host's native `session_id` directly in the hook stdin JSON payload.
   - Standard MCP stdio tool calls do not automatically include the host's internal conversation UUID unless passed in tool arguments (`session_id`) or configured per session on the relay (`hotmem mcp --session <id>`). Setting `--session` per client relay keeps conversation identities distinct and auditable while `allowed_sessions` / `allowed_harnesses` / `allowed_sources` reject spoofing (`403 session_impersonation_denied`).
   - `model:*`, `project:*`, and `org:*` use canonical `tags` only; no dedicated schema columns were added, and empty optional `tags: []` remain valid.
 
