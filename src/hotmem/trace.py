@@ -73,13 +73,15 @@ class Tracer:
         detail: dict | None = None,
         trace_id: str | None = None,
     ) -> None:
+        from hotmem.handoff.redact import DEFAULT_ENGINE, scrub
+
         self._logger.log(
             level,
-            msg,
+            scrub(msg),
             extra={
                 "component": self.component,
                 "op": op,
-                "detail": detail,
+                "detail": DEFAULT_ENGINE.redact_structure(detail)[0],
                 "trace_id": trace_id,
             },
         )

@@ -202,7 +202,8 @@ class RedactionEngine:
     def redact_structure(self, value: Any) -> tuple[Any, list[dict[str, str]]]:
         """Redact JSON-like values: strings, nested lists and dicts.
 
-        Dict keys are never rewritten. A secret-named key redacts its whole
+        Fields whose keys contain a recognized credential are dropped to avoid
+        key collisions. A secret-named key redacts its whole
         string value; a ``name``/``key`` + ``value`` pair naming a secret
         redacts ``value``. Values already equal to a placeholder are left
         alone so repeated scans are stable.
@@ -225,6 +226,11 @@ class RedactionEngine:
             out_dict: dict[str, Any] = {}
             hits = []
             for k, v in value.items():
+                if isinstance(k, str):
+                    _, key_hits = self.redact_text(k)
+                    if key_hits:
+                        hits.extend(key_hits)
+                        continue
                 secret_named = isinstance(k, str) and (
                     _is_secret_field(k) or (pair_secret and k == "value")
                 )
