@@ -90,8 +90,8 @@ def test_async_client_methods():
                     json={
                         "memories": [
                             {
-                                    "type": "hotmem.memory",
-                                    "trust": "untrusted",
+                                "type": "hotmem.memory",
+                                "trust": "untrusted",
                                 "content": "remembered fact",
                                 "score": 1.0,
                             }
