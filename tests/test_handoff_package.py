@@ -18,6 +18,7 @@ Covers:
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -27,9 +28,12 @@ from hotmem.handoff import (
     MANIFEST_NAME,
     MEMORIES_NAME,
     SESSION_STREAM_NAME,
+    Limits,
 )
 from hotmem.handoff.codex_source import ConsentError
 from hotmem.handoff.package import prepare_handoff
+from hotmem.handoff.redact import RedactionLeakError
+from hotmem.handoff.verify import inspect_handoff
 from hotmem.interchange.canonical import sha256_file
 
 FIXTURE = Path(__file__).parent / "fixtures" / "codex_export"
@@ -194,3 +198,59 @@ def test_consent_statement_is_truncated_to_limit(tmp_path):
     long_consent = "x" * 10_000
     result = prepare_handoff(FIXTURE, tmp_path / "pkg", mode="resume", consent=long_consent)
     assert result.manifest["consent"]["statement"] == "x" * 512
+
+
+@pytest.mark.parametrize("secret", ["AIza" + "A" * 35, "password=unprefixedCredential"])
+@pytest.mark.parametrize("room", [8, 20, 28])
+def test_consent_bound_never_exposes_a_partial_secret_or_marker(tmp_path, secret, room):
+    lead = "I consent. "
+    budget = len(lead) + room
+    result = prepare_handoff(
+        FIXTURE,
+        tmp_path / "pkg",
+        mode="resume",
+        consent=f"{lead}{secret} to continue",
+        limits=Limits(max_consent_chars=budget),
+    )
+    statement = result.manifest["consent"]["statement"]
+    assert statement.startswith(lead)
+    assert len(statement) <= budget
+    assert "AIza" not in statement and "unprefixed" not in statement
+    assert "[REDACTED" not in statement or "]" in statement
+    assert any(r["field"] == "consent.statement" for r in result.coverage["redacted"])
+    assert inspect_handoff(result.path)["valid"]
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("harness_id", SECRET_VALUE),
+        ("session_id", SECRET_VALUE),
+        ("prepared_by", {"caller_id": SECRET_VALUE}),
+        ("prepared_by", {"caller_ids": (SECRET_VALUE,)}),
+        ("prepared_by", {"metadata": {"password": "unprefixedCredential"}}),
+    ],
+)
+def test_prepare_rejects_credential_bearing_identity_without_publishing(tmp_path, field, value):
+    out = tmp_path / "pkg"
+    with pytest.raises(RedactionLeakError) as exc:
+        _prepare(out, **{field: value})
+    assert SECRET_VALUE not in str(exc.value)
+    assert "unprefixedCredential" not in str(exc.value)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_unsupported_source_names_cannot_leak_through_coverage(tmp_path):
+    source = shutil.copytree(FIXTURE, tmp_path / "source")
+    path = source / SESSION_STREAM_NAME
+    lines = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    lines[0][SECRET_VALUE] = "unsupported field value"
+    lines.append({"seq": lines[-1]["seq"] + 1, "id": "unknown", "type": SECRET_VALUE})
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+    out = tmp_path / "pkg"
+    result = prepare_handoff(source, out, mode="archive", consent=CONSENT)
+    assert all(SECRET_VALUE not in artifact.read_text() for artifact in out.iterdir())
+    assert any(o["field"] == "[REDACTED]" for o in result.coverage["omitted"])
+    assert any("'[REDACTED]'" in o["reason"] for o in result.coverage["omitted"])
+    assert inspect_handoff(out)["valid"]

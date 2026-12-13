@@ -254,12 +254,14 @@ def test_deleted_package_record_is_reinserted_documented_limitation(db, pkg):
     assert db.get_memory(victim) is not None
 
 
-def test_archive_package_hydrates_without_brief_when_absent(db, tmp_path):
+@pytest.mark.parametrize("stray_file", [False, True])
+def test_archive_package_hydrates_without_brief_when_unlisted(db, tmp_path, stray_file):
     prepare_handoff(FIXTURE, tmp_path / "arch", mode="archive", consent=CONSENT)
     # Archive packages carry a brief in v1, but hydration must tolerate its
     # absence if a future writer omits it.
     arch = tmp_path / "arch"
-    (arch / "resume-brief.json").unlink()
+    if not stray_file:
+        (arch / "resume-brief.json").unlink()
     manifest_path = arch / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
     manifest["files"].pop("resume-brief.json")
@@ -267,6 +269,16 @@ def test_archive_package_hydrates_without_brief_when_absent(db, tmp_path):
     result = hydrate_handoff(db, str(arch))
     assert result.loaded == 2  # memories only
     assert result.brief_identifier == brief_identifier_for(manifest)
+
+
+def test_hydrate_rejects_credential_bearing_event_identity_without_writes(db, pkg):
+    secret = "hotmem_sk_9f3d2c8b7a6e5f4d"
+    with pytest.raises(HandoffError) as exc:
+        hydrate_handoff(db, str(pkg), hydrated_by={"caller_id": secret})
+    assert exc.value.reason == "secret_content"
+    assert secret not in str(exc.value)
+    assert db.count() == 0
+    assert query_events(db, event_type=EventType.HANDOFF_APPLIED)["count"] == 0
 
 
 def test_embeddings_are_rebuilt_under_runtime_embedder(db, pkg):

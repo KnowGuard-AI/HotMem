@@ -34,7 +34,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from hotmem.events import EventType, append_event
-from hotmem.handoff.verify import VerifiedHandoff, verify_handoff
+from hotmem.handoff.redact import RedactionLeakError, assert_no_handoff_secrets, scrub
+from hotmem.handoff.verify import HandoffError, VerifiedHandoff, verify_handoff
 from hotmem.interchange.canonical import compute_content_hash
 from hotmem.interchange.compat import resolve_embedding
 from hotmem.interchange.record import normalize_record
@@ -151,6 +152,10 @@ def hydrate_handoff(
     """
     with Timer() as t:
         verified = verify_handoff(pkg_dir)
+        try:
+            assert_no_handoff_secrets([target_namespace, hydrated_by], where="hydrate options")
+        except RedactionLeakError as err:
+            raise HandoffError("secret_content", actual=str(err)) from None
         manifest = verified.manifest
         package_id = str(manifest.get("package_id"))
         handoff_id = str(manifest.get("handoff_id"))
@@ -299,7 +304,7 @@ def hydrate_handoff(
         "hydrate_handoff",
         f"applied package {package_id[:12]}: {result.loaded} loaded, "
         f"{result.skipped_dupes} skipped, {result.invalid} invalid",
-        detail={"path": str(pkg_dir), "ms": round(t.ms, 2)},
+        detail={"path": scrub(str(pkg_dir)), "ms": round(t.ms, 2)},
     )
     return result
 

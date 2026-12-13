@@ -42,7 +42,7 @@ from hotmem.handoff import (
     Limits,
     entry_id_for,
 )
-from hotmem.handoff.redact import DEFAULT_ENGINE
+from hotmem.handoff.redact import DEFAULT_ENGINE, assert_no_handoff_secrets, scrub
 from hotmem.handoff.report import (
     OMISSION_MEMORIES_CAPPED,
     OMISSION_POLICY_HIDDEN,
@@ -130,16 +130,13 @@ def _require_consent(consent: str | None) -> str:
 def _load_envelope(root: Path) -> dict[str, Any]:
     envelope_path = root / ENVELOPE_NAME
     if not envelope_path.is_file():
-        raise ExportFormatError(f"not a codex-export directory (missing {ENVELOPE_NAME}): {root}")
+        raise ExportFormatError(f"not a codex-export directory (missing {ENVELOPE_NAME})")
     try:
         envelope = json.loads(envelope_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as err:
-        raise ExportFormatError(f"malformed {ENVELOPE_NAME}: {err}") from err
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise ExportFormatError(f"malformed {ENVELOPE_NAME}") from None
     if not isinstance(envelope, dict) or envelope.get("format") != EXPORT_FORMAT_ID:
-        actual = envelope.get("format") if isinstance(envelope, dict) else None
-        raise ExportFormatError(
-            f"unsupported export format (expected {EXPORT_FORMAT_ID}, got {actual!r})"
-        )
+        raise ExportFormatError(f"unsupported export format (expected {EXPORT_FORMAT_ID})")
     session = envelope.get("session")
     if not isinstance(session, dict) or not session.get("id"):
         raise ExportFormatError(f"{ENVELOPE_NAME} is missing the session block")
@@ -173,7 +170,7 @@ def _truncate(text: str, max_bytes: int) -> str:
 def _cut_outside_secrets(text: str, head: str) -> str:
     """Shorten ``head`` (a prefix of ``text``) so it ends outside every match."""
     cut = len(head)
-    for start, end in DEFAULT_ENGINE.secret_spans(text):
+    for start, end in sorted(DEFAULT_ENGINE.secret_spans(text), reverse=True):
         if start < cut < end:
             cut = start
     return text[:cut]
@@ -185,7 +182,8 @@ def _record_unsupported_fields(
     """List — never silently drop — unsupported fields (handoff-v1 §7)."""
     for name in sorted(raw):
         if name not in supported:
-            omissions.append(omission(source_id, name, OMISSION_UNSUPPORTED, recoverable=True))
+            field = "[REDACTED]" if DEFAULT_ENGINE.scan(name) else name
+            omissions.append(omission(source_id, field, OMISSION_UNSUPPORTED, recoverable=True))
 
 
 def _source_block(raw: dict[str, Any], session_id: str) -> dict[str, Any]:
@@ -308,18 +306,22 @@ def read_codex_export(
     envelope = _load_envelope(root)
     session = envelope["session"]
 
+    assert_no_handoff_secrets(session["id"], where="export session ID")
+    if session_id is not None:
+        assert_no_handoff_secrets(session_id, where="requested session ID")
     if session_id is not None and session_id != session["id"]:
         raise SelectionError(f"export holds session {session['id']!r}, requested {session_id!r}")
 
     stream_path = root / STREAM_NAME
     if not stream_path.is_file():
-        raise MalformedSourceError(f"missing {STREAM_NAME} in export: {root}")
+        raise MalformedSourceError(f"missing {STREAM_NAME} in export")
 
     time_range = {
         "started_at": session.get("started_at"),
         "ended_at": session.get("ended_at"),
     }
     raw_harness = harness_id or session.get("harness_id") or envelope.get("harness_id")
+    assert_no_handoff_secrets(raw_harness, where="export harness ID")
     resolved_harness = str(raw_harness).strip() if raw_harness else None
     result = NormalizedSession(
         adapter=SOURCE_ADAPTER_ID,
@@ -357,10 +359,9 @@ def read_codex_export(
                 raise MalformedSourceError(
                     f"{STREAM_NAME}:{line_no}: id, type, and integer seq are required"
                 )
+            assert_no_handoff_secrets(raw["id"], where=f"{STREAM_NAME}:{line_no} source entry ID")
             if source_id in seen_ids:
-                raise MalformedSourceError(
-                    f"{STREAM_NAME}:{line_no}: duplicate source id {source_id!r}"
-                )
+                raise MalformedSourceError(f"{STREAM_NAME}:{line_no}: duplicate source id")
             if seq <= last_seq:
                 raise MalformedSourceError(
                     f"{STREAM_NAME}:{line_no}: seq {seq} does not increase past {last_seq}"
@@ -395,12 +396,17 @@ def read_codex_export(
                         source_id, raw, _FIELD_MAP[line_type], result.omissions
                     )
                     continue
-                record = _build_memory_record(
-                    raw,
-                    result.session_id,
-                    time_range,
-                    harness_id=resolved_harness,
-                )
+                try:
+                    record = _build_memory_record(
+                        raw,
+                        result.session_id,
+                        time_range,
+                        harness_id=resolved_harness,
+                    )
+                except (TypeError, ValueError, OverflowError):
+                    raise MalformedSourceError(
+                        f"{STREAM_NAME}:{line_no}: invalid memory item"
+                    ) from None
                 # Bound the memory fact like any other entry text.
                 if len(record["fact_text"].encode()) > limits.max_entry_bytes:
                     record["fact_text"] = _truncate(record["fact_text"], limits.max_entry_bytes)
@@ -411,11 +417,12 @@ def read_codex_export(
                 continue
 
             if line_type not in _KIND_BY_TYPE:
+                report_type = "[REDACTED]" if DEFAULT_ENGINE.scan(line_type) else line_type
                 result.omissions.append(
                     omission(
                         source_id,
                         "type",
-                        f"unknown source line type {line_type!r} is not transferred",
+                        f"unknown source line type {report_type!r} is not transferred",
                         recoverable=True,
                     )
                 )
@@ -452,6 +459,6 @@ def read_codex_export(
         f"normalized session {result.session_id}: "
         f"{len(result.entries)} entries, {len(result.memory_records)} memories, "
         f"{len(result.omissions)} omissions",
-        detail={"root": str(root), "session_id": result.session_id},
+        detail={"root": scrub(str(root)), "session_id": result.session_id},
     )
     return result

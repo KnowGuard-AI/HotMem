@@ -28,6 +28,7 @@ from hotmem.handoff.codex_source import (
     SelectionError,
     read_codex_export,
 )
+from hotmem.handoff.redact import RedactionLeakError
 from hotmem.interchange.canonical import canonical_line
 from hotmem.interchange.record import normalize_record, validate_record
 
@@ -79,6 +80,23 @@ def test_session_selection_must_match_envelope(tmp_path):
         _read_fixture(session_id="sess-other")
     matched = _read_fixture(session_id="sess-7f3a2b")
     assert matched.session_id == "sess-7f3a2b"
+
+
+def test_export_session_id_cannot_leak_through_selection_error(tmp_path):
+    secret = "hotmem_sk_9f3d2c8b7a6e5f4d"
+    root = _write_export(tmp_path / "export", [_turn(1)], session_id=secret)
+    with pytest.raises(RedactionLeakError, match="export session ID") as exc:
+        read_codex_export(root, consent=CONSENT, session_id="another-session")
+    assert secret not in str(exc.value)
+
+
+@pytest.mark.parametrize("kind", ["turn", "hidden_prompt", "unknown"])
+def test_source_entry_id_with_credential_is_never_used_in_provenance_or_coverage(tmp_path, kind):
+    secret = "hotmem_sk_9f3d2c8b7a6e5f4d"
+    root = _write_export(tmp_path / "export", [dict(_turn(1), id=secret, type=kind)])
+    with pytest.raises(RedactionLeakError, match="session.jsonl:1 source entry ID") as exc:
+        read_codex_export(root, consent=CONSENT)
+    assert secret not in str(exc.value)
 
 
 def test_missing_or_wrong_envelope_fails_closed(tmp_path):

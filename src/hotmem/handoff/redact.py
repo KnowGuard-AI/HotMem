@@ -286,6 +286,42 @@ def assert_no_secrets(text: str, *, where: str = "output") -> None:
         raise RedactionLeakError(kinds, where)
 
 
+def assert_no_handoff_secrets(value: Any, *, where: str) -> None:
+    """Gate package structures, including keys, without naming untrusted fields."""
+    if isinstance(value, str):
+        assert_no_secrets(value, where=where)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            assert_no_handoff_secrets(item, where=where)
+    elif isinstance(value, dict):
+        pair_secret = any(
+            isinstance(value.get(key), str) and _is_secret_field(value[key])
+            for key in _PAIR_NAME_KEYS
+        )
+        for key, item in value.items():
+            if isinstance(key, str):
+                assert_no_secrets(key, where=where)
+                if (
+                    (_is_secret_field(key) or (pair_secret and key == "value"))
+                    and isinstance(item, str)
+                    and item
+                    and not _PLACEHOLDER_RE.fullmatch(item)
+                ):
+                    raise RedactionLeakError(["api_key"], where)
+            assert_no_handoff_secrets(item, where=where)
+
+
+def clip_redacted_text(text: str, max_chars: int) -> str:
+    """Clip sanitized text without emitting a partial redaction marker."""
+    cut = max(0, max_chars)
+    if len(text) <= cut:
+        return text
+    for marker in _PLACEHOLDER_RE.finditer(text):
+        if marker.start() < cut < marker.end():
+            return text[: marker.start()]
+    return text[:cut]
+
+
 def redact_normalized(
     session: NormalizedSession, engine: RedactionEngine | None = None
 ) -> NormalizedSession:

@@ -502,14 +502,13 @@ def test_handoff_verify_gates_every_payload_file(tmp_path: Path):
     ]
     tampered_manifest = json.loads(json.dumps(manifest))
     tampered_manifest["source"]["label"] = f"label {g}"
-    cases = [
-        (entries, tampered_memory, manifest),
-        (tampered_entry, memories, manifest),
-        (entries, memories, tampered_manifest),
-    ]
-    for case_entries, case_memories, case_manifest in cases:
+    for content, filename in (
+        (tampered_memory, "memories.jsonl"),
+        (tampered_entry, "session.jsonl"),
+        (tampered_manifest, "manifest.json"),
+    ):
         with pytest.raises(HandoffError) as err:
-            verify_mod._verify_secret_gate(case_entries, None, case_memories, case_manifest)
+            verify_mod._gate(content, filename)
         assert err.value.reason == "secret_content"
         assert g not in str(err.value)
 
@@ -543,6 +542,7 @@ def test_secret_straddling_the_truncation_bound_is_dropped(tmp_path: Path):
 def test_mcp_error_text_and_logs_never_echo_secrets(tmp_path: Path, hotmem_logs):
     import asyncio
 
+    pytest.importorskip("mcp", reason="requires the optional [mcp] extra")
     from mcp.types import CallToolRequest, CallToolRequestParams
 
     from hotmem.mcp_server import _ServerState, create_server

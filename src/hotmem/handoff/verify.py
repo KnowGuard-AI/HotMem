@@ -24,7 +24,9 @@ Extension: hydration consumes VerifiedHandoff; CLI/MCP/HTTP surfaces map
 
 from __future__ import annotations
 
+import hashlib
 import json
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -42,7 +44,7 @@ from hotmem.handoff import (
     entry_id_for,
     package_id_for,
 )
-from hotmem.handoff.redact import assert_no_secrets
+from hotmem.handoff.redact import RedactionLeakError, assert_no_handoff_secrets, scrub
 from hotmem.interchange.canonical import sha256_file
 from hotmem.interchange.paths import confined_relpath
 from hotmem.interchange.record import normalize_record, validate_record
@@ -75,9 +77,8 @@ class HandoffError(Exception):
 
 
 def _describe(value: Any) -> str:
-    """Short type/value description for diagnostics (never full payloads)."""
-    text = f"{type(value).__name__} {value!r}"
-    return text if len(text) <= 40 else text[:37] + "..."
+    """Describe invalid data without echoing potentially sensitive values."""
+    return type(value).__name__
 
 
 def _field_error(field: str, value: Any, expected: str) -> HandoffError:
@@ -118,6 +119,13 @@ def _is_hex64(value: Any) -> bool:
     )
 
 
+def _gate(value: Any, file: str) -> None:
+    try:
+        assert_no_handoff_secrets(value, where=file)
+    except RedactionLeakError as err:
+        raise HandoffError("secret_content", file=file, actual=str(err)) from None
+
+
 @dataclass(frozen=True)
 class VerifiedHandoff:
     """A fully verified package with streamed access to its payloads."""
@@ -126,6 +134,7 @@ class VerifiedHandoff:
     manifest: dict[str, Any]
     entry_count: int
     memory_count: int
+    _brief: dict[str, Any] | None
 
     def stream_lines(self) -> list[str]:
         """All session-stream payload lines (already verified)."""
@@ -139,22 +148,20 @@ class VerifiedHandoff:
 
     def brief(self) -> dict[str, Any] | None:
         """The parsed resume brief, when the package carries one."""
-        path = self.dir / BRIEF_NAME
-        if not path.is_file():
-            return None
-        return json.loads(path.read_text(encoding="utf-8"))
+        return deepcopy(self._brief)
 
 
 def _load_manifest(pkg: Path) -> dict[str, Any]:
     manifest_path = pkg / MANIFEST_NAME
     if not manifest_path.is_file():
-        raise HandoffError("missing_manifest", file=str(manifest_path))
+        raise HandoffError("missing_manifest", file=MANIFEST_NAME)
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as err:
-        raise HandoffError("malformed_manifest", file=MANIFEST_NAME) from err
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise HandoffError("malformed_manifest", file=MANIFEST_NAME) from None
     if not isinstance(manifest, dict):
         raise HandoffError("malformed_manifest", file=MANIFEST_NAME)
+    _gate(manifest, MANIFEST_NAME)
     if manifest.get("format") != FORMAT_ID:
         raise HandoffError(
             "unsupported_format",
@@ -197,7 +204,7 @@ def _load_manifest(pkg: Path) -> dict[str, Any]:
     return manifest
 
 
-def _verify_files(pkg: Path, manifest: dict[str, Any]) -> dict[str, Any]:
+def _verify_files(pkg: Path, manifest: dict[str, Any]) -> bytes | None:
     files = manifest.get("files")
     if not isinstance(files, dict) or not files:
         raise HandoffError("missing_files_block", file=MANIFEST_NAME)
@@ -213,6 +220,7 @@ def _verify_files(pkg: Path, manifest: dict[str, Any]) -> dict[str, Any]:
     if manifest.get("mode") == "resume" and BRIEF_NAME not in files:
         raise HandoffError("missing_file", file=BRIEF_NAME)
 
+    brief_bytes = None
     for name, entry in files.items():
         if not isinstance(entry, dict):
             raise HandoffError(
@@ -241,6 +249,11 @@ def _verify_files(pkg: Path, manifest: dict[str, Any]) -> dict[str, Any]:
         if not path.is_file():
             raise HandoffError("missing_file", file=str(name))
         actual_size = path.stat().st_size
+        payload = None
+        if name == BRIEF_NAME and actual_size == expected_size:
+            # Parse exactly the bytes that were checked, never a reopened file.
+            payload = brief_bytes = path.read_bytes()
+            actual_size = len(payload)
         if actual_size != expected_size:
             raise HandoffError(
                 "size_mismatch",
@@ -248,7 +261,9 @@ def _verify_files(pkg: Path, manifest: dict[str, Any]) -> dict[str, Any]:
                 expected=str(expected_size),
                 actual=str(actual_size),
             )
-        actual_sha = sha256_file(path)
+        actual_sha = (
+            hashlib.sha256(payload).hexdigest() if payload is not None else sha256_file(path)
+        )
         if actual_sha != expected_sha:
             raise HandoffError(
                 "digest_mismatch",
@@ -256,7 +271,7 @@ def _verify_files(pkg: Path, manifest: dict[str, Any]) -> dict[str, Any]:
                 expected=str(expected_sha),
                 actual=actual_sha,
             )
-    return files
+    return brief_bytes
 
 
 def _verify_session_stream(pkg: Path, manifest: dict[str, Any]) -> tuple[list[dict], list[str]]:
@@ -283,20 +298,19 @@ def _verify_session_stream(pkg: Path, manifest: dict[str, Any]) -> tuple[list[di
     for line in raw_lines:
         try:
             entry = json.loads(line)
-        except json.JSONDecodeError as err:
-            raise HandoffError("malformed_entry", file=SESSION_STREAM_NAME) from err
+        except json.JSONDecodeError:
+            raise HandoffError("malformed_entry", file=SESSION_STREAM_NAME) from None
         if not isinstance(entry, dict):
             raise HandoffError("malformed_entry", file=SESSION_STREAM_NAME)
+        _gate(entry, SESSION_STREAM_NAME)
         entry_id = entry.get("id")
-        if not isinstance(entry_id, str) or len(entry_id) != 64:
-            raise HandoffError(
-                "invalid_entry_id", file=SESSION_STREAM_NAME, actual=str(entry_id)[:16]
-            )
+        if not _is_hex64(entry_id):
+            raise HandoffError("invalid_entry_id", file=SESSION_STREAM_NAME)
         if entry_id in seen_ids:
             raise HandoffError("duplicate_entry_id", file=SESSION_STREAM_NAME, actual=entry_id)
         seen_ids.add(entry_id)
         kind = entry.get("kind")
-        if kind not in ENTRY_KINDS:
+        if not isinstance(kind, str) or kind not in ENTRY_KINDS:
             raise HandoffError("unknown_entry_kind", file=SESSION_STREAM_NAME, actual=str(kind))
         # Validate shapes before any reader touches them: a non-dict source
         # block, non-string text, or non-int schema_version must fail
@@ -385,25 +399,25 @@ def _verify_memories(pkg: Path, manifest: dict[str, Any]) -> list[dict[str, Any]
                 continue
             try:
                 raw = json.loads(line)
-            except json.JSONDecodeError as err:
-                raise HandoffError("malformed_memory_record", file=MEMORIES_NAME) from err
+            except json.JSONDecodeError:
+                raise HandoffError("malformed_memory_record", file=MEMORIES_NAME) from None
+            if not isinstance(raw, dict):
+                raise HandoffError("invalid_memory_record", file=MEMORIES_NAME)
+            _gate(raw, MEMORIES_NAME)
             try:
                 normalized = normalize_record(raw, default_source="handoff")
-            except Exception as err:  # normalize is defensive; map to structured
-                raise HandoffError(
-                    "invalid_memory_record", file=MEMORIES_NAME, actual=str(raw.get("id"))[:16]
-                ) from err
+            except Exception:  # normalize is defensive; map to structured
+                raise HandoffError("invalid_memory_record", file=MEMORIES_NAME) from None
+            _gate(normalized, MEMORIES_NAME)
             if validate_record(normalized):
-                raise HandoffError(
-                    "invalid_memory_record", file=MEMORIES_NAME, actual=str(raw.get("id"))[:16]
-                )
+                raise HandoffError("invalid_memory_record", file=MEMORIES_NAME)
             # Handoff-level strictness: content_hash is the hydration dedupe
             # key, so it must be a well-formed SHA-256 hex digest.
             if not _is_hex64(normalized.get("content_hash")):
                 raise HandoffError(
                     "invalid_memory_record",
                     file=MEMORIES_NAME,
-                    actual=f"content_hash of {str(raw.get('id'))[:16]}",
+                    actual="content_hash",
                 )
             records.append(normalized)
     if len(records) != expected:
@@ -461,51 +475,6 @@ def _verify_coverage_and_identity(
         )
 
 
-def _verify_secret_gate(
-    entries: list[dict[str, Any]],
-    brief: dict[str, Any] | None,
-    memories: list[dict[str, Any]] | None = None,
-    manifest: dict[str, Any] | None = None,
-) -> None:
-    """The layer-3 gate as a package invariant (handoff-v1 §7).
-
-    Every payload file is gated (#165): entry text, summaries and artifact
-    notes/paths; memory identifiers, facts and tags; the brief; and the
-    caller-written manifest strings (session label and consent statement).
-    """
-
-    def _gate(text: Any, where: str, file: str, ref: str) -> None:
-        if not isinstance(text, str) or not text:
-            return
-        try:
-            assert_no_secrets(text, where=where)
-        except Exception as err:  # RedactionLeakError — structured re-raise
-            actual = f"{ref}: {err}" if ref else str(err)
-            raise HandoffError("secret_content", file=file, actual=actual) from err
-
-    for entry in entries:
-        ref = str(entry.get("id", ""))[:12]
-        _gate(entry.get("text"), "session entry", SESSION_STREAM_NAME, ref)
-        _gate(entry.get("summary"), "session entry summary", SESSION_STREAM_NAME, ref)
-        for artifact in entry.get("artifacts") or []:
-            if isinstance(artifact, dict):
-                _gate(artifact.get("note"), "artifact note", SESSION_STREAM_NAME, ref)
-                _gate(artifact.get("path"), "artifact path", SESSION_STREAM_NAME, ref)
-    for record in memories or []:
-        ref = str(record.get("id", ""))[:12]
-        _gate(record.get("identifier"), "memory identifier", MEMORIES_NAME, ref)
-        _gate(record.get("fact_text"), "memory fact", MEMORIES_NAME, ref)
-        for tag in record.get("tags") or []:
-            _gate(tag, "memory tag", MEMORIES_NAME, ref)
-    if brief is not None:
-        _gate(brief.get("text"), "resume brief", BRIEF_NAME, "")
-    if manifest is not None:
-        source = manifest.get("source") if isinstance(manifest.get("source"), dict) else {}
-        consent = manifest.get("consent") if isinstance(manifest.get("consent"), dict) else {}
-        _gate(source.get("label"), "manifest source label", MANIFEST_NAME, "")
-        _gate(consent.get("statement"), "manifest consent statement", MANIFEST_NAME, "")
-
-
 def verify_handoff(pkg_dir: str | Path) -> VerifiedHandoff:
     """Verify a handoff package completely; raise HandoffError on any failure.
 
@@ -514,38 +483,39 @@ def verify_handoff(pkg_dir: str | Path) -> VerifiedHandoff:
     """
     pkg = Path(pkg_dir)
     if not pkg.is_dir():
-        raise HandoffError("missing_manifest", file=str(pkg / MANIFEST_NAME))
+        raise HandoffError("missing_manifest", file=MANIFEST_NAME)
 
     manifest = _load_manifest(pkg)
-    _verify_files(pkg, manifest)
+    brief_bytes = _verify_files(pkg, manifest)
     entries, _raw = _verify_session_stream(pkg, manifest)
     memories = _verify_memories(pkg, manifest)
 
     brief: dict[str, Any] | None = None
-    if (pkg / BRIEF_NAME).is_file():
+    if brief_bytes is not None:
         try:
-            brief = json.loads((pkg / BRIEF_NAME).read_text(encoding="utf-8"))
-        except json.JSONDecodeError as err:
-            raise HandoffError("malformed_brief", file=BRIEF_NAME) from err
+            brief = json.loads(brief_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise HandoffError("malformed_brief", file=BRIEF_NAME) from None
+        _gate(brief, BRIEF_NAME)
         if not isinstance(brief, dict) or not isinstance(brief.get("text"), str):
             raise HandoffError("malformed_brief", file=BRIEF_NAME)
         if brief.get("char_count") != len(brief["text"]):
             raise HandoffError("malformed_brief", file=BRIEF_NAME, actual="char_count")
 
     _verify_coverage_and_identity(manifest, entries, memories)
-    _verify_secret_gate(entries, brief, memories, manifest)
 
     _trace.info(
         "verify",
         f"verified package {manifest.get('package_id', '')[:12]}: "
         f"{len(entries)} entries, {len(memories)} memories",
-        detail={"path": str(pkg), "mode": manifest.get("mode")},
+        detail={"path": scrub(str(pkg)), "mode": manifest.get("mode")},
     )
     return VerifiedHandoff(
         dir=pkg,
         manifest=manifest,
         entry_count=len(entries),
         memory_count=len(memories),
+        _brief=brief,
     )
 
 
@@ -557,7 +527,7 @@ def inspect_handoff(pkg_dir: str | Path) -> dict[str, Any]:
     can inspect before any target write.
     """
     pkg = Path(pkg_dir)
-    report: dict[str, Any] = {"path": str(pkg), "valid": False, "failure": None}
+    report: dict[str, Any] = {"path": scrub(str(pkg)), "valid": False, "failure": None}
     try:
         verified = verify_handoff(pkg)
     except HandoffError as err:
@@ -568,16 +538,13 @@ def inspect_handoff(pkg_dir: str | Path) -> dict[str, Any]:
             "actual": err.actual,
         }
         # Best-effort manifest context for the failure report.
-        manifest_path = pkg / MANIFEST_NAME
-        if manifest_path.is_file():
-            try:
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-                if isinstance(manifest, dict):
-                    for key in ("format", "schema_version", "mode", "package_id", "handoff_id"):
-                        if key in manifest:
-                            report[key] = manifest[key]
-            except json.JSONDecodeError:
-                pass
+        try:
+            manifest = _load_manifest(pkg)
+        except HandoffError:
+            pass
+        else:
+            for key in ("format", "schema_version", "mode", "package_id", "handoff_id"):
+                report[key] = manifest[key]
         return report
 
     manifest = verified.manifest
