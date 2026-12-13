@@ -317,9 +317,13 @@ cannot see is removed from `supersedes`, from `metadata["hotmem.correction.v1"]`
 on list rows, `GET /v1/memory` and event payloads, and never counts as a
 disclosure omission. Two consequences follow. In a chain `a -> b -> d` where
 the caller sees `a` and `d` but not `b`, both `a` and `d` are current for that
-caller. And under `private_classification_action: "fail_closed"`, a blocked
-superseded version does not affect the default view, but an explicit
-`view=history` request that includes it fails closed as #110 specifies.
+caller. A blocked predecessor of a visible correction is not returned or
+counted in either view, including under `fail_closed`. Other rows retain
+the ordinary disclosure behavior. Scoped search ranks the disclosed corpus
+rather than using shared-corpus scores.
+
+Pre-upgrade list cursors remain valid only for their original filters and
+equivalent view. For old default (all-version) cursors, select `view=history`.
 
 Correction is not deletion. Deleting a correction with `DELETE /v1/memory/{id}`
 makes its predecessor current again; delete the predecessor too when the claim

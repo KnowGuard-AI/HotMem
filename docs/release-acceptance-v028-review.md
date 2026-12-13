@@ -15,6 +15,31 @@ PR CI, including the Windows job, has not run on this branch.
 
 Test paths are relative to `tests/`.
 
+## Review follow-up
+
+The initial matrix below records the original implementation run. The
+follow-up fixes and current disposition supersede earlier closure guidance:
+
+| Issue | Follow-up evidence | Status |
+|---|---|---|
+| #164 | `test_recall_rolling_upgrade.py`, TypeScript client tests, the real Pydantic AI `TestModel` tool round trip, and LangChain foreign-history tests cover the review findings. Search now has a typed OpenAPI response. | Locally verified; keep open until the rollout and merge checks pass. Upgrade the daemon first. |
+| #165 | `test_credential_boundaries.py`, MCP validation, and handoff prepare/verify tests cover exported tombstones, denial of raw attachments under restrictive policy, credential-bearing keys, traces, consent truncation, and validation diagnostics. | Locally verified for covered credential shapes and tested boundaries; keep open pending review and CI. Direct `allow` is unchanged. |
+| #166 | Correction, delta and memory-view tests cover archive updates, restore with a matching predecessor tombstone, scoped ranking, and withheld lineage. | Partial: caller-selected global correction IDs can still collide with inaccessible rows. Other restore formats may require the matching tombstone in the receiver. |
+| #168 | Hygiene regression proves scoped callers cannot see management bundle diagnostics and hygiene does not initialize a session sidecar. | Locally verified. |
+| #160 | Session and CLI tests cover stable IDs across restart, hook preflight, retry migration, namespace filtering and route-template logs. | Live Claude/Codex hosts remain unverified. File-backed deployments must retain their mode sidecars; in-memory deployments cannot persist bindings across restart. |
+| #113–#117 | Contract suite exercises a daemon and stdio relay; it compares revocation, failure diagnostics, durable state and per-hit provenance. Handoff verifies the bytes it consumes and exposes recorded consent, not vendor approval. | Shared contract only; no new third-party platform qualified. |
+
+Follow-up validation: Python 3.11 full suite 1,652 passed / 1 skipped before
+the final focused SDK diagnostic regression; clean Python 3.13 `[dev,vector]`
+1,577 passed / 27 skipped, clean Python 3.14 `[dev,mcp,okf]` 1,643 passed /
+9 skipped, and fresh adapter profile 28 passed. TypeScript 15 passed and
+typecheck/build passed. Rebuilt core wheel and sdist passed Twine, and an
+isolated Python 3.12 installed-wheel smoke passed. Core dependency metadata
+is unchanged; Pydantic AI and LangChain adapter requirements changed.
+The repeated no-corrections scale benchmark measured p50/p95 23.94/24.45 ms
+at 2k rows and 120.49/123.59 ms at 10k rows. It does not establish scoped
+search latency bounds. Windows/GitHub CI and external host checks remain open.
+
 ## Traceability matrix
 
 ### #168: `GET /v1/hygiene` is read-only
@@ -123,10 +148,9 @@ cases) is in place; #116 bullet 7 is also blocked on #70–#72.
   been run in either mode. This needs provider authentication and spending
   approval. Host `--help` text was recorded; whether any host forwards a
   private-session flag to MCP servers or hooks was not tested live.
-- **#160 freeze durability:** the per-session mode record is in memory, so
-  after a daemon restart, or after 10,000 newer sessions, a session can come
-  back under a different mode. Host configuration keeps it fixed in practice.
-  This is documented.
+- **#160 freeze durability:** file-backed stores persist only mode bindings
+  and session fingerprints. Reconnect must use a stable ID and keep the
+  sidecar. In-memory stores cannot retain bindings after restart.
 - **#166 visibility semantics:** for a caller who sees `a` and `d` but not `b`
   in a chain `a → b → d`, both `a` and `d` are current (no inference through
   a hidden row). Version IDs remain global: a collision says only that the ID
@@ -146,7 +170,8 @@ cases) is in place; #116 bullet 7 is also blocked on #70–#72.
 
 | Issue | Recommendation |
 |---|---|
-| #168, #165, #164, #166 | Can close with this branch once CI is green and the compatibility exception for #164/#166 is approved |
+| #168, #165, #164 | Keep open until fixes are reviewed and CI is green; record the #164 compatibility decision before release |
+| #166 | Keep open: global caller-selected correction ID collisions remain observable |
 | #160 | `Refs`: close only after the live host runs |
 | #113, #114, #115, #116, #117 | `Refs`: stay open |
 | #131 | Never closed by this branch |
