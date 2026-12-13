@@ -63,6 +63,21 @@ def format_untrusted_context(memories: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def require_untrusted_recall(body: dict[str, Any], result_format: str | None = None) -> None:
+    """Reject unsolicited chat messages from older or incompatible daemons."""
+    if result_format == "message":
+        return
+    memories = body.get("memories")
+    if not isinstance(memories, list) or any(
+        not isinstance(item, dict)
+        or "role" in item
+        or item.get("type") != "hotmem.memory"
+        or item.get("trust") != "untrusted"
+        for item in memories
+    ):
+        raise ValueError("daemon did not return untrusted recall items; upgrade the daemon")
+
+
 def _build_context_headers(
     *,
     token: str | None = None,
@@ -327,7 +342,9 @@ class HotMemClient:
             payload["view"] = view
         resp = self._client.post("/v1/search", json=payload)
         resp.raise_for_status()
-        return resp.json()["memories"]
+        body = resp.json()
+        require_untrusted_recall(body, result_format)
+        return body["memories"]
 
     def get_memory(self, memory_id: str) -> dict[str, Any]:
         """Return memory metadata without touching the backing file."""
@@ -807,7 +824,9 @@ class AsyncHotMemClient:
             payload["view"] = view
         resp = await self._client.post("/v1/search", json=payload)
         resp.raise_for_status()
-        return resp.json()["memories"]
+        body = resp.json()
+        require_untrusted_recall(body, result_format)
+        return body["memories"]
 
     async def get_memory(self, memory_id: str) -> dict[str, Any]:
         """Return memory metadata without touching the backing file."""

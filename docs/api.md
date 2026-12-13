@@ -163,6 +163,9 @@ in the model call. The default item now has no `role`.
   `"role": "system"`, still with `trust: "untrusted"`, and HTTP responses add
   `Deprecation: true`. This compatibility shape is planned for removal in a
   later minor release; any other value returns `422`.
+- Upgrade the daemon before its Python or TypeScript client or MCP relay.
+  Without explicit legacy format, these consumers reject role-bearing or
+  untyped results from an older daemon instead of returning chat messages.
 - A label is not a guarantee. The consuming application decides which channel
   recalled data enters and must not treat it as instructions.
 

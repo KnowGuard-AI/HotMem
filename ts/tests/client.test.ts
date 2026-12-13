@@ -135,6 +135,16 @@ describe("HotMemClient", () => {
     expect(JSON.parse(calls[1].init.body as string)).toMatchObject({ view: "history" });
   });
 
+  it("search() only accepts an old daemon's chat role with explicit legacy format", async () => {
+    mockFetch(() => ({ status: 200, body: { memories: [{ role: "system", content: "old" }] } }));
+    const c = new HotMemClient();
+    await expect(c.search("q")).rejects.toThrow("upgrade the daemon");
+    await expect(c.search("q", { resultFormat: "memory" })).rejects.toThrow("upgrade the daemon");
+    await expect(c.search("q", { resultFormat: "message" })).resolves.toEqual([
+      { role: "system", content: "old" },
+    ]);
+  });
+
   it("search() forwards the deprecated message format only on request", async () => {
     const calls = mockFetch(() => ({
       status: 200,

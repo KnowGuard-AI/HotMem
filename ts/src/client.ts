@@ -158,6 +158,14 @@ export class HotMemClient {
       payload.view = options.view;
     }
     const res = await this.request<{ memories: Memory[] }>("POST", "/v1/search", payload);
+    if (options.resultFormat !== "message" && (
+      !Array.isArray(res.memories) || res.memories.some(
+        m => !m || typeof m !== "object" || "role" in m ||
+          m.type !== "hotmem.memory" || m.trust !== "untrusted"
+      )
+    )) {
+      throw new Error("daemon did not return untrusted recall items; upgrade the daemon");
+    }
     return res.memories;
   }
 

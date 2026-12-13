@@ -541,7 +541,7 @@ def create_relay_server(
     carries it so the daemon enforces it, ``"read-only"`` also hides write
     tools, and ``"amnesia"`` lists no tools and never contacts the daemon.
     """
-    from hotmem.client import AsyncHotMemClient
+    from hotmem.client import AsyncHotMemClient, require_untrusted_recall
 
     read_only = _effective_read_only(read_only, session_mode)
     if session_mode is not None and client is None and not session_id:
@@ -690,7 +690,9 @@ def create_relay_server(
                 )
                 resp = await owned_client._client.post("/v1/search", json=payload)
                 resp.raise_for_status()
-                return _ok(resp.json())
+                body = resp.json()
+                require_untrusted_recall(body, payload.get("result_format"))
+                return _ok(body)
 
             if name == "list_memories":
                 identifier, order, limit = _parse_list_memories_arguments(arguments)
