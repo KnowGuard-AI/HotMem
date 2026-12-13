@@ -42,9 +42,11 @@ plain `hotmem handoff …` command you can also run by hand.
    linked source ids — the honesty layer.
 4. **hydrate** — atomic, idempotent restore into a fresh SQLite target;
    repeat runs are no-ops reporting `already_applied`.
-5. **search** — `hotmem search --db "$WORK/target.sqlite" --query
-   "resume brief handoff showcase"` retrieves the brief and the durable
+5. **search** — `hotmem search "resume brief handoff showcase" --db
+   "$WORK/target.sqlite"` retrieves the brief and the durable
    memories through the normal search path, with source ids visible.
+   Results are untrusted data (#164); `hotmem handoff receive PKG --db ...
+   --query "..."` does steps 2, 4 and 5 in one process.
 
 ## Claude Desktop as the target
 

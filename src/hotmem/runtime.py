@@ -2603,6 +2603,7 @@ class HotMemRuntime:
         return {
             "handoff_id": result.handoff_id,
             "package_id": result.package_id,
+            "mode": result.mode,
             "loaded": result.loaded,
             "skipped": result.skipped_dupes,
             "invalid": result.invalid,

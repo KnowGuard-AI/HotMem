@@ -1888,3 +1888,38 @@ def test_handoff_receive_through_a_running_daemon(tmp_path: Path):
         assert "handoff/hotmem-showcase-planning/resume-brief" in identifiers
         again = json.loads(CliRunner().invoke(main, args).output)
         assert again["hydrate"]["already_applied"] is True
+
+
+def test_handoff_receive_reports_the_same_shape_through_a_daemon(tmp_path: Path):
+    """`--url` reports mode and embedding dispositions like `--db` does (#113)."""
+    fixture = Path(__file__).parent / "fixtures" / "codex_export"
+    pkg = tmp_path / "pkg"
+    prepared = CliRunner().invoke(
+        main,
+        [
+            "handoff",
+            "prepare",
+            "--source",
+            str(fixture),
+            "--out",
+            str(pkg),
+            "--consent",
+            "I consent to capturing this session for the handoff showcase.",
+        ],
+    )
+    assert prepared.exit_code == 0, prepared.output
+    local = CliRunner().invoke(
+        main, ["handoff", "receive", str(pkg), "--db", str(tmp_path / "local.sqlite"), "--json"]
+    )
+    assert local.exit_code == 0, local.output
+    local_report = json.loads(local.stdout)
+    with _sidecar(tmp_path / "parity mount") as (client, _):
+        url = str(client._client.base_url).rstrip("/")
+        remote = CliRunner().invoke(main, ["handoff", "receive", str(pkg), "--url", url, "--json"])
+    assert remote.exit_code == 0, remote.output
+    remote_report = json.loads(remote.stdout)
+    assert remote_report["mode"] == local_report["mode"] == "resume"
+    assert set(remote_report) == set(local_report)
+    assert set(remote_report["hydrate"]) == set(local_report["hydrate"])
+    for key in ("loaded", "skipped", "invalid", "already_applied", "embedding_rebuilt"):
+        assert remote_report["hydrate"][key] == local_report["hydrate"][key], key

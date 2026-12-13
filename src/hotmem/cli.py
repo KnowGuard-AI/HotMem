@@ -3439,6 +3439,18 @@ def handoff_receive(
                 "invalid": res.get("invalid", 0),
                 "already_applied": res.get("already_applied", False),
                 "brief": res.get("brief"),
+                # The daemon reports the same embedding dispositions as a
+                # local hydrate; older daemons omit them (#113).
+                **{
+                    key: res[key]
+                    for key in (
+                        "embedding_reused",
+                        "embedding_rebuilt",
+                        "embedding_missing",
+                        "embedding_failed",
+                    )
+                    if key in res
+                },
             }
             identity = {
                 "handoff_id": res["handoff_id"],
