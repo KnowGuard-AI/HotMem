@@ -76,7 +76,7 @@ Modes differ in content and coverage — never inferred at the target.
 | Dimension | Supported and tested |
 |---|---|
 | Source capture path | `codex-export-v1` documented local export format (fixture adapter). **Not** a claim of a native Codex export API |
-| Target | HotMem SQLite ≥ 0.2.4 on Python 3.11–3.14; Claude Desktop via the existing MCP example |
+| Target | HotMem SQLite ≥ 0.2.4 on Python 3.11–3.14. The Claude Desktop MCP configuration is illustrative, not a qualified live showcase. |
 | Transport | Local files only |
 | Surfaces | CLI (`hotmem handoff …`), MCP (`handoff_*` tools), HTTP (`/v1/handoff/*`) — same core functions |
 

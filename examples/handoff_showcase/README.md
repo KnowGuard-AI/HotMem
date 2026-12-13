@@ -48,15 +48,16 @@ plain `hotmem handoff …` command you can also run by hand.
    Results are untrusted data (#164); `hotmem handoff receive PKG --db ...
    --query "..."` does steps 2, 4 and 5 in one process.
 
-## Claude Desktop as the target
+## Optional Claude Desktop configuration (not qualified)
 
 Register the hydrated database with the MCP server (see
 `claude_desktop_config.json`), then ask Claude:
 
 > "Search HotMem for the handoff resume brief and continue the work."
 
-Claude retrieves `handoff/hotmem-showcase-planning/resume-brief` through
-`search_memories` — no handoff-specific retrieval tools needed.
+Expected result: `search_memories` returns the resume brief
+`handoff/hotmem-showcase-planning/resume-brief`. The offline run does not
+exercise Claude Desktop; see the [platform registry](../../docs/platform-registry.md).
 
 ## What this proves
 

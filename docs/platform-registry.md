@@ -29,7 +29,7 @@ A row may move up a tier only when every #113 layer for it has passed:
 | Target | Upstream identity | Tested version / date | Deployment | Boundary | Tier | Permissions | Fixture | Known omissions / limits |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Codex CLI → Claude Code | OpenAI Codex CLI; Anthropic Claude Code CLI | Codex CLI `0.164.0-alpha.11.1`, Claude Code `2.1.292` (v0.2.7 evidence, #101/#112/#125) | Local, macOS | Portable handoff (#101); MCP relay; task-sync hooks | **Portable handoff** and **MCP/API sidecar** | HotMem token scoped to the incident namespace | `tests/fixtures/codex_export`, `examples/handoff_showcase` | Claude Desktop, IDE, web and mobile not covered; host private-session signals not mapped (#160) |
-| Claude Desktop | Anthropic Claude desktop app | Installed `19.9903.1`, not run | Local | MCP relay (documented config) | Not yet qualified | — | — | Relay config documented only |
+| Claude Desktop | Anthropic Claude desktop app | Installed `19.9903.1`, not run | Local | MCP relay (documented config) | Not yet qualified | — | — | Relay config documented only; observed [two-harness proof](daemon-and-management-ui.md#2-explicit-two-harness-incident-scenario-row-9) used Claude Code |
 | ChatGPT / Codex app | OpenAI ChatGPT desktop | Installed `26.1209.22210`, not run | Local | — | Not yet qualified | — | — | — |
 | Hermes | Hermes Agent | — | — | Native memory provider (#70) | Not yet qualified | — | — | Blocked on #70 (outside this delivery) |
 | OpenClaw | OpenClaw | — | — | Workspace boundary (#71/#72) | Not yet qualified | — | — | Blocked on #71/#72 (outside this delivery) |
