@@ -88,6 +88,7 @@ def check_hygiene(
     *,
     base_dir: str | None = None,
     row_filter: Callable[[dict[str, Any]], bool] | None = None,
+    include_bundles: bool = True,
 ) -> HygieneReport:
     """Run advisory hygiene checks on the store. No mutations — advisory only.
 
@@ -193,7 +194,7 @@ def check_hygiene(
 
         # --- Stale bundle index ---
         try:
-            bundle_entries = db.list_bundle_index()
+            bundle_entries = db.list_bundle_index() if include_bundles else ()
             for entry in bundle_entries:
                 if not Path(entry["path"]).exists():
                     warnings.append(

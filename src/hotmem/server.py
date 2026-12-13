@@ -333,6 +333,7 @@ def _resolve_caller(runtime: HotMemRuntime, request: Request) -> CallerContext:
         envelope_version=request.headers.get("x-hotmem-envelope-version"),
         caller_id_claim=request.headers.get("x-hotmem-caller-id"),
         session_mode=request.headers.get("x-hotmem-session-mode"),
+        bind_session=request.url.path.rstrip("/") != "/v1/hygiene",
     )
 
 

@@ -98,6 +98,28 @@ def test_detects_stale_bundle_index(tmp_path: Path):
     assert len(stale) >= 1
 
 
+def test_hygiene_respects_bundle_authority_and_does_not_bind_sessions(tmp_path):
+    from hotmem.bundle_index import BundleIndexEntry
+    from hotmem.server import create_app
+
+    path = tmp_path / "store.sqlite"
+    db = MemoryDB(path)
+    db.upsert_bundle_index(BundleIndexEntry(str(tmp_path / "hidden"), "private.md", "ghost"))
+    db.close()
+    with TestClient(create_app(db_path=path, policy=_hygiene_policy())) as client:
+        for token, can_manage in (("tok-ro", False), ("tok-mgmt", True)):
+            headers = {
+                "Authorization": f"Bearer {token}",
+                "X-HotMem-Store-Id": "store-hyg",
+                "X-HotMem-Session-Id": "hygiene-only",
+            }
+            report = client.get("/v1/hygiene", headers=headers).raise_for_status().json()
+            assert any(w["category"] == "stale_bundle" for w in report["warnings"]) == can_manage
+            if not can_manage:
+                assert "private.md" not in str(report)
+    assert not path.with_name(path.name + ".session-modes.sqlite3").exists()
+
+
 def test_no_warning_for_normal_small_store(tmp_db: MemoryDB):
     """A normal small store with no issues produces no warnings."""
     blob = pack_embedding(embed_text("small inline fact"))

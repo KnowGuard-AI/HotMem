@@ -655,6 +655,7 @@ class HotMemRuntime:
         envelope_version: str | None = None,
         caller_id_claim: str | None = None,
         session_mode: str | None = None,
+        bind_session: bool = True,
     ) -> CallerContext:
         """Resolve and authenticate caller context against this runtime's policy.
 
@@ -685,7 +686,13 @@ class HotMemRuntime:
                 "a session mode needs X-HotMem-Session-Id so it can stay fixed for the session",
             )
         if ctx.session_id:
-            self._freeze_session_mode(ctx, ctx.session_id)
+            bound = self._session_modes.bind(
+                (ctx.store_id, ctx.caller_id, ctx.session_id), mode, create=bind_session
+            )
+            if not bound and mode == "read-only":
+                raise PolicyError(
+                    409, "session_mode_unbound", "initialize the session before reading hygiene"
+                )
         if mode == "amnesia":
             ctx.require_operation("read")  # raises session_amnesia
         return ctx
@@ -2801,8 +2808,13 @@ class HotMemRuntime:
             return True
 
         row_filter = _hygiene_filter if (ctx.policy_enforced or ctx.namespace is not None) else None
+        include_bundles = not ctx.policy_enforced or bool(
+            ctx.credential and ctx.credential.is_management and ctx.session_mode is None
+        )
         with self._read_db() as db:
-            report = check_hygiene(db, base_dir=self.base_dir, row_filter=row_filter)
+            report = check_hygiene(
+                db, base_dir=self.base_dir, row_filter=row_filter, include_bundles=include_bundles
+            )
         # GET /v1/hygiene is a pure read for every caller (#168): it never
         # appends events, trims the event log, or touches any persisted state.
         # Event retention is an explicit authorized maintenance contract (#167).
@@ -2812,10 +2824,12 @@ class HotMemRuntime:
             for w_dict in out["warnings"]:
                 w_copy = dict(w_dict)
                 detail = dict(w_copy.get("detail") or {})
-                raw_uri = detail.get("source_uri")
-                if raw_uri:
+                for key in ("source_uri", "path", "primary_file"):
+                    raw_uri = detail.get(key)
+                    if not raw_uri:
+                        continue
                     san_uri = ctx.sanitize_source_uri(raw_uri, base_dir=self.base_dir)
-                    detail["source_uri"] = san_uri
+                    detail[key] = san_uri
                     w_copy["detail"] = detail
                     if isinstance(w_copy.get("message"), str) and raw_uri != san_uri:
                         w_copy["message"] = w_copy["message"].replace(
