@@ -557,6 +557,7 @@ def test_version_id_conflict_is_not_an_existence_oracle(tmp_path: Path):
 def test_mcp_and_python_client_expose_the_same_views(tmp_path: Path):
     import asyncio
 
+    pytest.importorskip("mcp", reason="requires the optional [mcp] extra")
     from mcp.types import CallToolRequest, CallToolRequestParams
 
     from hotmem.client import HotMemClient

@@ -277,6 +277,7 @@ def _call(server, name: str, arguments: dict):
 
 
 def test_embedded_mcp_returns_typed_untrusted_data(tmp_path: Path):
+    pytest.importorskip("mcp", reason="requires the optional [mcp] extra")
     from hotmem.embed import HashEmbedder
     from hotmem.mcp_server import _ServerState, create_server
 
@@ -301,6 +302,7 @@ def test_embedded_mcp_returns_typed_untrusted_data(tmp_path: Path):
 
 
 def test_mcp_tool_schema_and_description_present_untrusted_data():
+    pytest.importorskip("mcp", reason="requires the optional [mcp] extra")
     from hotmem.mcp_server import _build_tool_list
 
     tool = next(t for t in _build_tool_list() if t.name == "search_memories")
@@ -313,6 +315,7 @@ def test_mcp_tool_schema_and_description_present_untrusted_data():
 
 
 def test_relay_mcp_forwards_result_format_and_returns_daemon_items(tmp_path: Path):
+    pytest.importorskip("mcp", reason="requires the optional [mcp] extra")
     from hotmem.mcp_server import create_relay_server
 
     app = create_app(db_path=tmp_path / "relay.sqlite")
