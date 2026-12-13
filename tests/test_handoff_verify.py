@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from hotmem.handoff import verify as verify_module
 from hotmem.handoff.package import prepare_handoff
 from hotmem.handoff.verify import HandoffError, inspect_handoff, verify_handoff
 
@@ -40,19 +41,20 @@ def _edit_manifest(pkg: Path, mutate) -> None:
     (pkg / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=2))
 
 
-def _rewrite_payload(pkg: Path, name: str, text: str) -> None:
+def _rewrite_payload(pkg: Path, name: str, text: str | bytes) -> None:
     """Tamper with a payload AND refresh its manifest checksum entry.
 
     Structural checks only run after checksums pass, so tampering tests
     must keep the files block honest to reach the check under test.
     """
-    (pkg / name).write_bytes(text.encode("utf-8"))
+    payload = text.encode("utf-8") if isinstance(text, str) else text
+    (pkg / name).write_bytes(payload)
     import hashlib
 
-    digest = hashlib.sha256(text.encode()).hexdigest()
+    digest = hashlib.sha256(payload).hexdigest()
     _edit_manifest(
         pkg,
-        lambda m: m["files"][name].update(size=len(text.encode()), sha256=digest),
+        lambda m: m["files"][name].update(size=len(payload), sha256=digest),
     )
 
 
@@ -91,6 +93,7 @@ def test_inspect_reports_full_field_list(pkg):
         "entries_by_kind",
         "files",
         "coverage",
+        "consent",
         "limits",
         "created_at",
         "hotmem_version",
@@ -98,6 +101,29 @@ def test_inspect_reports_full_field_list(pkg):
         assert key in report, f"inspect missing {key}"
     assert report["coverage"]["omitted_count"] == 7
     assert report["coverage"]["redacted_count"] == 1
+    assert report["consent"] == {"given": True, "statement": CONSENT, "at": report["created_at"]}
+
+
+def test_inspect_reports_only_sanitized_recorded_consent(tmp_path):
+    pkg = tmp_path / "pkg"
+    secret = "hotmem_sk_9f3d2c8b7a6e5f4d"
+    prepare_handoff(FIXTURE, pkg, mode="resume", consent=f"{CONSENT} {secret}")
+    _edit_manifest(pkg, lambda m: m["consent"].update(vendor_approval=True, other="not reported"))
+
+    report = inspect_handoff(pkg)
+    assert report["valid"]
+    assert report["consent"] == {
+        "given": True,
+        "statement": f"{CONSENT} [REDACTED:prefixed_credential]",
+        "at": report["created_at"],
+    }
+    assert secret not in json.dumps(report)
+
+    _edit_manifest(pkg, lambda m: m["consent"].update(statement=secret))
+    rejected = inspect_handoff(pkg)
+    assert rejected["failure"]["reason"] == "secret_content"
+    assert "consent" not in rejected
+    assert secret not in json.dumps(rejected)
 
 
 def test_archive_package_verifies(tmp_path):
@@ -120,6 +146,47 @@ def test_archive_reads_only_manifest_listed_brief_and_uses_verified_bytes(tmp_pa
 
     _edit_manifest(pkg, lambda m: m["files"].pop(path.name))
     assert verify_handoff(pkg).brief() is None  # even a malformed stray file is ignored
+
+
+@pytest.mark.parametrize(
+    ("filename", "accessor"),
+    [("session.jsonl", "stream_lines"), ("memories.jsonl", "memory_lines")],
+)
+def test_streams_are_parsed_and_returned_from_checked_bytes(pkg, monkeypatch, filename, accessor):
+    path = pkg / filename
+    original = path.read_text().splitlines(keepends=True)
+    snapshot_payload = verify_module._snapshot_payload
+
+    def replace_after_hash(source, size, snapshot):
+        digest = snapshot_payload(source, size, snapshot)
+        if source == path:
+            path.write_text("not the checked bytes")
+        return digest
+
+    monkeypatch.setattr(verify_module, "_READ_CHUNK_BYTES", 64)  # exercise spooling to disk
+    monkeypatch.setattr(verify_module, "_snapshot_payload", replace_after_hash)
+    verified = verify_handoff(pkg)
+    assert path.read_text() == "not the checked bytes"
+    path.unlink()
+    get_lines = getattr(verified, accessor)
+    assert get_lines() == original
+    get_lines().clear()
+    assert get_lines() == original
+
+
+@pytest.mark.parametrize(
+    ("filename", "reason"),
+    [("session.jsonl", "malformed_entry"), ("memories.jsonl", "malformed_memory_record")],
+)
+def test_stream_invalid_utf8_has_structured_failure(pkg, filename, reason):
+    _rewrite_payload(pkg, filename, b"\xff\n")
+    failure = inspect_handoff(pkg)["failure"]
+    assert failure == {
+        "reason": reason,
+        "file": filename,
+        "expected": None,
+        "actual": "invalid UTF-8",
+    }
 
 
 # ── Manifest failures ───────────────────────────────────────────────────────
