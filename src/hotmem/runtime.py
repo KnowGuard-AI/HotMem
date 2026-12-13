@@ -2475,7 +2475,11 @@ class HotMemRuntime:
                     {**row, "fact_text": row["reason"]}, operation="export"
                 )
                 if disclosed is not None:
-                    yield {**row, "reason": disclosed["fact_text"]}
+                    yield {
+                        **row,
+                        "identifier": disclosed["identifier"],
+                        "reason": disclosed["fact_text"],
+                    }
 
         export_scope: dict[str, Any] | None = None
         report: DisclosureReport | None = None
@@ -2491,10 +2495,19 @@ class HotMemRuntime:
                     if row_filter is not None and not row_filter(row):
                         scope_omitted += 1
                         continue
-                    if copy_attachments and row.get("source_uri"):
-                        self._confine_path(ctx, str(row["source_uri"]), kind="backing file")
                     disclosed_probe = _prepare_export_row(row, report)
                     if disclosed_probe is not None:
+                        if copy_attachments and row.get("source_uri"):
+                            secret_action, _ = ctx.effective_disclosure_actions(
+                                row, operation="export"
+                            )
+                            if secret_action != "allow":
+                                raise PolicyError(
+                                    403,
+                                    "attachment_disclosure_required",
+                                    "raw attachment export requires allow; retry without attachments",
+                                )
+                            self._confine_path(ctx, str(row["source_uri"]), kind="backing file")
                         exported_after_disclosure += 1
                 cred = ctx.credential
                 export_scope = {
