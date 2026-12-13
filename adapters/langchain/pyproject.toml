@@ -8,7 +8,7 @@ license = { text = "MIT" }
 authors = [{ name = "valiantone", email = "zrjohn@yahoo.com" }]
 
 dependencies = [
-    "hotmem>=0.1.8",
+    "hotmem>=0.2.7",
     "langchain-core>=0.3,<1",
 ]
 

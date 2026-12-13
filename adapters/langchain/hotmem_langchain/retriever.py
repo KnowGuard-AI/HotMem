@@ -51,7 +51,7 @@ class HotMemRetriever(BaseRetriever):
                     "identifier": m["identifier"],
                     "score": m["score"],
                     "source": "hotmem",
-                    "trust": m.get("trust", "untrusted"),
+                    "trust": "untrusted",
                     "memory_source": m.get("source", ""),
                     "namespace": m.get("namespace", ""),
                     "provenance": m.get("provenance"),
