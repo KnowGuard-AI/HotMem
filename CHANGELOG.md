@@ -26,6 +26,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - **Correction history (#143):** Record explicit supersession links, inspect
   both claim versions, and opt into correction-aware current and historical
   retrieval. Snapshot and interchange restore validate correction links.
+- **Safe exposure defaults (#162):** `hotmem serve` binds loopback by default,
+  the documented Docker run publishes on host loopback (`127.0.0.1:8711`), and
+  any explicit remote or non-loopback bind refuses to start without an
+  auth-enabled policy with usable credentials. Reloading a remote daemon cannot
+  drop authentication. The container's internal wildcard bind is exempt only
+  under `--container-listener`. See `docs/release-acceptance-162-163.md`.
 - **Durable revocations (#163):** Caller and share approval revocations persist
   in a per-database `<db file>.revocations.json` beside the database and survive
   policy reload, daemon restart and restoring an older policy file. A legacy
