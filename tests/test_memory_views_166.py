@@ -510,8 +510,7 @@ def test_fail_closed_classification_on_a_hidden_version_does_not_leak(tmp_path: 
     """A private-classified predecessor under fail_closed never breaks, or
     leaks through, the default view of its visible successor.
 
-    The explicit history view asks for every version, including the blocked
-    one, so #110's fail_closed contract applies to that request unchanged.
+    Explicit history does not report a withheld superseded version either.
     """
     original = _seed_owner_claim(tmp_path, metadata={"classification": "private"})
     with _shared_store(
@@ -531,9 +530,13 @@ def test_fail_closed_classification_on_a_hidden_version_does_not_leak(tmp_path: 
         history = c.get(
             "/v1/memories", headers=_READER, params={"identifier": "claim", "view": "history"}
         )
-        assert history.status_code == 403
-        assert history.json()["error"] == "policy_disclosure_blocked"
-        assert "Private original" not in history.text
+        history_search = c.post(
+            "/v1/search", headers=_READER, json={"query": "claim", "view": "history"}
+        )
+        for response in (history, history_search):
+            assert response.status_code == 200
+            assert response.json()["disclosure"]["omitted_count"] == 0
+            assert original not in response.text
 
 
 def test_version_id_conflict_is_not_an_existence_oracle(tmp_path: Path):

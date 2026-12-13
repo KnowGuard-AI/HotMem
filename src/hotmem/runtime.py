@@ -1908,22 +1908,26 @@ class HotMemRuntime:
         if not identifier and not namespace:
             raise PolicyError(422, "selector_required", "identifier or namespace is required")
         resolved_view = _resolved_view(view, correction_view)
-        scope = hashlib.sha256(
-            json.dumps(
-                [
-                    identifier,
-                    namespace,
-                    source,
-                    memory_type,
-                    order,
-                    valid_as_of,
-                    known_as_of,
-                    resolved_view,
-                    ctx.caller_id,
-                    ctx.namespace,
-                ]
-            ).encode()
-        ).hexdigest()
+
+        def cursor_scope(claim_view: str | bool) -> str:
+            return hashlib.sha256(
+                json.dumps(
+                    [
+                        identifier,
+                        namespace,
+                        source,
+                        memory_type,
+                        order,
+                        valid_as_of,
+                        known_as_of,
+                        claim_view,
+                        ctx.caller_id,
+                        ctx.namespace,
+                    ]
+                ).encode()
+            ).hexdigest()
+
+        scope = cursor_scope(resolved_view)
         after = None
         if cursor is not None:
             try:
@@ -1931,7 +1935,7 @@ class HotMemRuntime:
                     base64.b64decode(cursor, altchars=b"-_", validate=True)
                 )
                 if (
-                    digest != scope
+                    digest not in (scope, cursor_scope(resolved_view == "current"))
                     or not isinstance(timestamp, str)
                     or not isinstance(memory_id, str)
                 ):
@@ -1969,13 +1973,14 @@ class HotMemRuntime:
         ):
             # Lineage and rows come from one snapshot. Lists include archived
             # rows, so archived successors count as well (#166).
+            lineage_visible = _lineage_visibility(ctx)
             lineage = build_lineage(
                 db,
                 view=resolved_view,
                 known_as_of=known_as_of,
                 identifier=identifier,
                 include_archived=True,
-                visible=_lineage_visibility(ctx),
+                visible=lineage_visible,
                 lineage_id_transform=_safe_lineage_id if ctx.policy_enforced else None,
             )
             if resolved_view == "current" and lineage.suppressed:
@@ -1984,6 +1989,13 @@ class HotMemRuntime:
                 def row_filter(row):
                     return row["id"] not in lineage.suppressed and (
                         scope_filter is None or scope_filter(row)
+                    )
+            elif resolved_view == "history" and lineage.suppressed and lineage_visible is not None:
+                scope_filter = row_filter
+
+                def row_filter(row):
+                    return (scope_filter is None or scope_filter(row)) and (
+                        row["id"] not in lineage.suppressed or lineage_visible(row)
                     )
 
             rows = db.list_by_identifier(

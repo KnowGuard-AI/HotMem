@@ -368,6 +368,14 @@ def search_memories(
             )
 
         active_row_filter = is_current
+    elif lineage_view == "history" and lineage.suppressed and correction_visibility is not None:
+
+        def history_filter(row):
+            return (scope_filter is None or scope_filter(row)) and (
+                row["id"] not in lineage.suppressed or correction_visibility(row)
+            )
+
+        active_row_filter = history_filter
 
     active = embedder if embedder is not None else DEFAULT_EMBEDDER
     with Timer() as t:
