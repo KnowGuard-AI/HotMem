@@ -444,18 +444,29 @@ with `HOTMEM_TASK_SYNC_STATE`). A duplicate timestamp fails recall closed.
 Independent hosts must not write the same task list without coordinated clocks.
 Preserve the state file across restarts; task events remain in the HotMem store.
 
-Hook events are stored in the private local state file before delivery. If the
-daemon is unavailable, the hook reports the failure and retains the event; the
-next hook or `hotmem task-sync --client <client> --task-list-id <id> --url
-<url> --flush` retries queued events in order. Use the same URL, store ID,
-namespace and credential to replay; bearer tokens are never stored. The state
-file contains task text and is subject to local filesystem protection and
-retention. Preserve it until queued events have been delivered. Replaying an
-acknowledged event is safe via idempotency. Independent adapters must not
-concurrently mutate one task-list ID;
-use separate task-list IDs for unrelated workstreams. Long task histories are
-not compacted by this adapter, so the 1000-event completeness bound is an
-operational limit.
+Before persisting a task event, the hook checks write access with a
+metadata-only request using the native session ID. If the daemon cannot be
+reached, an event can be queued only if that session was previously confirmed
+writable online for the same URL, configured store ID, namespace, task-list ID,
+and credential. An unconfirmed offline event fails without being queued;
+SessionStart recall alone does not establish write access. Pin `--store-id`
+when the URL could be reused for another store.
+
+After confirmation, the hook stores the event locally before delivery and
+retains it on a connection failure. The next eligible task hook, normal
+SessionStart, or `hotmem task-sync --client <client> --task-list-id <id> --url
+<url> --flush` retries queued events in order, rechecking access for each event
+before sending it. Use the original configuration and credential. The queue
+contains task text; bearer tokens are not stored. Protect the local state files
+and preserve them across restarts.
+Replaying an acknowledged event is safe via idempotency. On upgrade, opening
+the outbox discards legacy entries that were queued before write-access checks
+were introduced; they are not replayed. If needed, resend the task update from
+the host after establishing a writable session online.
+
+Independent adapters must not concurrently mutate one task-list ID; use separate
+task-list IDs for unrelated workstreams. Long task histories are not compacted
+by this adapter, so the 1000-event completeness bound is an operational limit.
 
 **Recall is not native task-store restoration.** A fresh Claude session can
 read current and remaining work from injected HotMem context and through
@@ -561,28 +572,42 @@ operation:
 | HTTP / SDK | `X-HotMem-Session-Mode: read-only` or `amnesia`, with `X-HotMem-Session-Id`; Python `HotMemClient(session_mode=...)` |
 | MCP relay | `hotmem mcp --url ... --session-mode read-only` (write tools hidden; every request carries the mode) or `--session-mode amnesia` (no tools; the daemon is never contacted) |
 | Embedded MCP | `hotmem mcp --db/--mount ... --session-mode read-only` (implies `--read-only`) or `amnesia` (no tools; the store is not opened, created or bootstrapped) |
-| Task-sync hooks | `hotmem task-sync ... --session-mode read-only` (SessionStart recall only; task events are neither sent nor queued) or `amnesia` (no daemon call, no `~/.hotmem/task-sync.sqlite3`); `HOTMEM_SESSION_MODE` sets the same value |
+| Task-sync hooks | `hotmem task-sync ... --session-mode read-only` (SessionStart recall only; task events are neither sent nor queued) or `amnesia` (no daemon call and no task outbox access); `HOTMEM_SESSION_MODE` sets the same value |
 
 The mode is read from the hook command line or environment, never from the
 hook payload, so SessionStart after compaction or resume keeps it.
 
-**Frozen for the session.** The daemon records the mode per (store, caller,
-session) in memory when it first sees the session. A later request for that
-session with a different mode, or with no mode, gets `409
-session_mode_changed`; start a new session to change mode. A session mode
-without a session ID gets `400 session_id_required`, and an unknown value gets
-`400 invalid_session_mode`. Reconnecting with the same session ID and mode
-continues normally. The record is not durable (writing it would itself persist
-session state): after a daemon restart, or once 10,000 newer sessions have been
-seen, the daemon no longer remembers a session, so the host configuration is
-what keeps the mode fixed. Relay and hook settings are fixed at process start
-and cannot change during a session.
+**Frozen for the session.** The daemon binds the first mode, including an
+omitted mode (unrestricted), per store, authenticated caller identity (or the
+anonymous caller), and session ID. Later requests with a different mode get
+`409 session_mode_changed`; a request omitting a previously restricted mode
+also gets `409`. Start a new session to change mode. An explicit mode without a
+session ID gets `400 session_id_required`, and an unknown value gets `400
+invalid_session_mode`.
 
-Enforcement runs at the daemon before routing (so an amnesia request never
+Use the same stable ID when reconnecting to the same session. For MCP, supply
+`--session` or `HOTMEM_SESSION_ID` per conversation if the binding must survive a
+process restart. An ID generated for a relay launch is not reused on the next
+launch. Hooks use the native session ID and do not use `HOTMEM_SESSION_ID`.
+
+File-backed daemons persist bindings in `<db>.session-modes.sqlite3`. The CLI
+uses a separate host-local `<task-sync-state>.session-modes.sqlite3` beside the
+configured task-sync state path for mode bindings and confirmations of normal
+hook write access. These sidecars contain only hashes of the binding scopes
+and mode labels, not raw session IDs, bearer tokens, or session content. Even
+an amnesia hook or MCP launch can record this control metadata when it has a
+session ID. Preserve the sidecars with the corresponding store or host state
+when moving or backing them up; HotMem snapshots do not include them. Bindings
+do not expire or get evicted, so the sidecars can grow with use. An in-memory
+daemon has only process-local bindings.
+
+Daemon enforcement runs before routing (so an amnesia request never
 reaches a handler and a read-only session cannot probe write routes through
 validation errors) and again at each runtime operation. Read-only sessions may
 call the read routes plus `POST /v1/search`, `/v1/handoff/verify`,
-`/v1/memory/hydrate-batch` and `/v1/memory/{id}/hydrate`.
+`/v1/memory/hydrate-batch` and `/v1/memory/{id}/hydrate`. Use a relay when
+daemon authentication and disclosure policy must apply. Embedded MCP does not
+apply the daemon policy; `--namespace` scopes its local list and search.
 
 **Host signals.** These modes describe HotMem's data handling only; they do
 not change what the host application retains. Recorded on 2026-12-13 for the

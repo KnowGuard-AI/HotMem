@@ -739,15 +739,16 @@ def _stop_sidecar(proc: subprocess.Popen) -> None:
 
 
 @contextmanager
-def _sidecar(mount: Path):
+def _sidecar(mount: Path, *, port: int | None = None):
     """Bound startup and teardown; log to a file so no pipe can fill."""
     import httpx
 
     from hotmem.client import HotMemClient
 
-    with socket.socket() as reservation:
-        reservation.bind(("127.0.0.1", 0))
-        port = reservation.getsockname()[1]
+    if port is None:
+        with socket.socket() as reservation:
+            reservation.bind(("127.0.0.1", 0))
+            port = reservation.getsockname()[1]
     log_path = mount.parent / f"{mount.name}.log"
     with log_path.open("w+b") as log:
         proc = subprocess.Popen(
@@ -964,6 +965,20 @@ class _FakeTaskSyncClient:
         self.rows = []
         self.add_calls = []
         self.disclosure = None
+        self.online = True
+        self.write_checks = []
+        self._client = mock.Mock(get=self._get)
+
+    def _get(self, path, *, headers):
+        import httpx
+
+        assert path == "/v1/health"
+        assert headers["X-HotMem-Session-Check"] == "write"
+        self.write_checks.append(headers["X-HotMem-Session-Id"])
+        request = httpx.Request("GET", f"http://hotmem.test{path}", headers=headers)
+        if not self.online:
+            raise httpx.ConnectError("synthetic daemon offline", request=request)
+        return httpx.Response(204, request=request)
 
     def __enter__(self):
         return self
@@ -1083,7 +1098,13 @@ def test_task_sync_claude_lifecycle_recall_and_provenance():
     assert "remaining_task_ids" in context
     assert "claude:sess-claude-tasks:2" in context
     assert "claude:sess-claude-tasks:3" not in context
-    assert factory.call_args.kwargs.keys() == {"token", "namespace", "expected_store_id"}
+    assert factory.call_args.kwargs == {
+        "token": None,
+        "namespace": None,
+        "expected_store_id": None,
+        "session_id": "fresh-session",
+    }
+    assert set(client.write_checks) == {"sess-claude-tasks"}
     assert all(call[2]["harness_id"] == "claude-code" for call in client.add_calls)
     assert all(call[2]["session_id"] == "sess-claude-tasks" for call in client.add_calls)
     assert all(call[2]["tags"] == ["project:hotmem"] for call in client.add_calls)
@@ -1279,6 +1300,7 @@ def test_task_sync_codex_plan_recall_identity_and_model_tags():
 
     assert recalled.exit_code == 0, recalled.output
     assert len(client.add_calls) == 2
+    assert set(client.write_checks) == {"sess-codex-plan"}
     assert all(call[2]["harness_id"] == "codex-cli" for call in client.add_calls)
     assert all(call[2]["source"] == "hook://codex-cli/tasks" for call in client.add_calls)
     assert client.add_calls[0][2]["tags"] == ["project:hotmem", "model:gpt-test-a"]
@@ -1697,20 +1719,10 @@ with patch.object(cli, "datetime", FixedClock):
 
 
 def test_task_sync_outbox_recovers_after_daemon_outage(tmp_path: Path):
-    """Offline hooks survive process exit and flush in order without storing the token."""
+    """Only a confirmed session can queue offline; the token is not persisted."""
     import sqlite3
 
-    import httpx
-
-    class OutageClient(_FakeTaskSyncClient):
-        online = False
-
-        def add(self, identifier, fact, **kwargs):
-            if not self.online:
-                raise httpx.ConnectError("synthetic daemon offline")
-            return super().add(identifier, fact, **kwargs)
-
-    client = OutageClient()
+    client = _FakeTaskSyncClient()
     runner = CliRunner()
     args = [
         "task-sync",
@@ -1724,14 +1736,27 @@ def test_task_sync_outbox_recovers_after_daemon_outage(tmp_path: Path):
         "synthetic-secret",
     ]
     state = tmp_path / "task-sync-state.sqlite3"
+    binding = state.with_name(f"{state.name}.session-modes.sqlite3")
     with mock.patch("hotmem.cli._make_daemon_client", return_value=client):
+        client.online = False
+        initial = _codex_plan_hook("initial", [{"step": "Inspect", "status": "pending"}])
+        first = runner.invoke(main, args, input=json.dumps(initial))
+        assert first.exit_code != 0 and "confirmed writable online" in first.output
+        assert not state.exists()
+        assert not binding.exists()
+
+        client.online = True
+        established = runner.invoke(main, args, input=json.dumps(initial))
+        assert established.exit_code == 0, established.output
+        client.online = False
         for event_id, status in (("offline-1", "pending"), ("offline-2", "completed")):
             payload = _codex_plan_hook(event_id, [{"step": "Inspect", "status": status}])
             result = runner.invoke(main, args, input=json.dumps(payload))
-            assert result.exit_code != 0
+            assert result.exit_code != 0 and "remains queued" in result.output
         with sqlite3.connect(state) as conn:
             assert conn.execute("SELECT count(*) FROM task_sync_outbox").fetchone()[0] == 2
-        assert b"synthetic-secret" not in state.read_bytes()
+        for path in (state, binding):
+            assert b"synthetic-secret" not in path.read_bytes()
         client.online = True
         result = runner.invoke(
             main,
@@ -1744,9 +1769,10 @@ def test_task_sync_outbox_recovers_after_daemon_outage(tmp_path: Path):
         result = runner.invoke(main, [*args, "--flush"])
         assert result.exit_code == 0, result.output
         assert json.loads(result.output)["flushed"] == 0
-        assert [json.loads(row["fact_text"])["plan"][0]["status"] for row in client.rows] == [
-            "pending",
-            "completed",
+        assert [json.loads(row["fact_text"])["source_event_id"] for row in client.rows] == [
+            "initial",
+            "offline-1",
+            "offline-2",
         ]
         with sqlite3.connect(state) as conn:
             assert conn.execute("SELECT count(*) FROM task_sync_outbox").fetchone()[0] == 0
@@ -1789,74 +1815,53 @@ def test_task_sync_outbox_replay_against_real_daemon(tmp_path: Path):
 
 
 def test_task_sync_outbox_offline_to_real_daemon(tmp_path: Path):
-    """Separate hook processes queue offline and recover against a started daemon."""
-    import httpx
-
+    """Separate hook processes can queue after confirmation and replay after a restart."""
     from hotmem.cli import _task_sync_reduce
-    from hotmem.client import HotMemClient
 
-    with socket.socket() as reservation:
-        reservation.bind(("127.0.0.1", 0))
-        port = reservation.getsockname()[1]
-    url = f"http://127.0.0.1:{port}"
-    args = _installed_cli(
-        "task-sync", "--client", "codex", "--task-list-id", "offline/e2e", "--url", url
-    )
-    for event_id, status in (("e2e-1", "pending"), ("e2e-2", "completed")):
-        payload = _codex_plan_hook(event_id, [{"step": "Inspect", "status": status}])
-        result = subprocess.run(
+    def invoke_hook(payload):
+        return subprocess.run(
             args, input=json.dumps(payload), capture_output=True, text=True, timeout=10
         )
-        assert result.returncode != 0
-        assert "remains queued" in result.stderr
 
     mount = tmp_path / "outbox-e2e-mount"
-    proc = subprocess.Popen(
-        _installed_cli(
-            "serve",
-            "--mount",
-            str(mount),
-            "--port",
-            str(port),
-            "--host",
-            "127.0.0.1",
-            "--embedder",
-            "hash",
-            "--reranker",
-            "none",
-        ),
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    try:
-        with HotMemClient(url) as client:
-            deadline = time.monotonic() + 15
-            while True:
-                if proc.poll() is not None or time.monotonic() > deadline:
-                    pytest.fail("isolated daemon did not start")
-                try:
-                    if client.health()["status"] == "ok":
-                        break
-                except httpx.HTTPError:
-                    time.sleep(0.05)
-            flushed = subprocess.run([*args, "--flush"], capture_output=True, text=True, timeout=10)
-            assert flushed.returncode == 0, flushed.stderr
-            assert json.loads(flushed.stdout)["flushed"] == 2
-            rows = client.list("hotmem/task-sync/offline/e2e")
-            assert len(rows) == 2
-            assert _task_sync_reduce(rows, "offline/e2e")["tasks"][0]["status"] == "completed"
-            repeated_payload = _codex_plan_hook(
-                "e2e-2", [{"step": "Inspect", "status": "completed"}]
-            )
-            repeated = subprocess.run(
-                args, input=json.dumps(repeated_payload), capture_output=True, text=True, timeout=10
-            )
-            assert repeated.returncode == 0, repeated.stderr
-            assert len(client.list("hotmem/task-sync/offline/e2e")) == 2
-            again = subprocess.run([*args, "--flush"], capture_output=True, text=True, timeout=10)
-            assert json.loads(again.stdout)["flushed"] == 0
-    finally:
-        _stop_sidecar(proc)
+    task_list_id = "offline/e2e"
+    identifier = f"hotmem/task-sync/{task_list_id}"
+    initial = _codex_plan_hook("e2e-0", [{"step": "Inspect", "status": "pending"}])
+    in_progress = _codex_plan_hook("e2e-1", [{"step": "Inspect", "status": "in_progress"}])
+    completed = _codex_plan_hook("e2e-2", [{"step": "Inspect", "status": "completed"}])
+    with _sidecar(mount) as (client, _):
+        base_url = client._client.base_url
+        args = _installed_cli(
+            "task-sync", "--client", "codex", "--task-list-id", task_list_id, "--url", str(base_url)
+        )
+        established = invoke_hook(initial)
+        assert established.returncode == 0, established.stderr
+        assert len(client.list(identifier)) == 1
+
+    for payload in (in_progress, completed):
+        queued = invoke_hook(payload)
+        assert queued.returncode != 0 and "remains queued" in queued.stderr, queued.stderr
+    cold = invoke_hook({**completed, "session_id": "unconfirmed-session"})
+    assert cold.returncode != 0 and "confirmed writable online" in cold.stderr, cold.stderr
+
+    with _sidecar(mount, port=base_url.port) as (client, _):
+        assert len(client.list(identifier)) == 1
+        flushed = subprocess.run([*args, "--flush"], capture_output=True, text=True, timeout=10)
+        assert flushed.returncode == 0, flushed.stderr
+        assert json.loads(flushed.stdout)["flushed"] == 2
+        rows = client.list(identifier, order="asc")
+        assert [json.loads(row["fact_text"])["source_event_id"] for row in rows] == [
+            "e2e-0",
+            "e2e-1",
+            "e2e-2",
+        ]
+        assert _task_sync_reduce(rows, task_list_id)["tasks"][0]["status"] == "completed"
+        repeated = invoke_hook(completed)
+        assert repeated.returncode == 0, repeated.stderr
+        assert len(client.list(identifier)) == 3
+        again = subprocess.run([*args, "--flush"], capture_output=True, text=True, timeout=10)
+        assert again.returncode == 0, again.stderr
+        assert json.loads(again.stdout)["flushed"] == 0
 
 
 def test_handoff_receive_through_a_running_daemon(tmp_path: Path):
