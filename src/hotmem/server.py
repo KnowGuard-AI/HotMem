@@ -188,6 +188,42 @@ class SearchRequest(BaseModel):
     )
 
 
+class RecallItem(BaseModel):
+    type: Literal["hotmem.memory"]
+    trust: Literal["untrusted"]
+    content: str
+    memory_id: str
+    memory_type: str
+    identifier: str
+    score: float
+    created_at: str | None
+    source: str
+    namespace: str
+    provenance: Any
+    tags: list[str]
+    current: bool
+    valid_from: str | None = None
+    valid_until: str | None = None
+    recorded_at: str | None = None
+    reserved: bool | None = None
+    supersedes: str | None = None
+    superseded_by: list[str] | None = None
+
+
+class LegacyRecallItem(RecallItem):
+    role: Literal["system"]
+
+
+class SearchResponse(BaseModel):
+    result_format: Literal["memory", "message"]
+    view: Literal["current", "history"]
+    memories: list[LegacyRecallItem | RecallItem]
+    count: int
+    trace_ms: float
+    disclosure: dict[str, Any] | None = None
+    policy_revision: int | None = None
+
+
 class HydrateRequest(BaseModel):
     """Import memories from a snapshot path (v2 directory or legacy JSONL)."""
 
@@ -527,7 +563,7 @@ def create_app(
         ctx = _resolve_caller(owned_runtime, request)
         return await asyncio.to_thread(owned_runtime.correct, ctx, **req.model_dump())
 
-    @app.post("/v1/search")
+    @app.post("/v1/search", response_model=SearchResponse, response_model_exclude_unset=True)
     async def search(req: SearchRequest, request: Request, response: Response):
         ctx = _resolve_caller(owned_runtime, request)
         if req.result_format == "message":
