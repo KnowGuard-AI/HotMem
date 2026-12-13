@@ -2533,7 +2533,7 @@ class HotMemRuntime:
                                 raise PolicyError(
                                     403,
                                     "attachment_disclosure_required",
-                                    "raw attachment export requires allow; retry without attachments",
+                                    "raw attachments require allow; retry without attachments",
                                 )
                             self._confine_path(ctx, str(row["source_uri"]), kind="backing file")
                         exported_after_disclosure += 1

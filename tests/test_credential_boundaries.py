@@ -6,6 +6,15 @@ from hotmem.policy import CallerCredential, PolicyConfig
 from hotmem.server import create_app
 
 
+def test_validation_errors_do_not_echo_credentials(tmp_path):
+    key = "np" + "m_" + "x" * 36
+    with TestClient(create_app(db_path=tmp_path / "test.db")) as client:
+        response = client.post("/v1/search", json={"query": "q", "top_k": key})
+    assert response.status_code == 422
+    assert key not in response.text
+    assert response.json()["detail"][0]["loc"] == ["body", "top_k"]
+
+
 def test_metadata_keys_and_write_traces_do_not_disclose_credentials(tmp_path, hotmem_logs):
     key = "np" + "m_" + "x" * 36
     credential = CallerCredential.from_token(

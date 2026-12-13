@@ -21,6 +21,8 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
@@ -428,6 +430,26 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.runtime = owned_runtime
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request: Request, exc: RequestValidationError):
+        # Pydantic's error input/context can carry rejected credential values.
+        from hotmem.handoff.redact import DEFAULT_ENGINE
+
+        errors, hits = DEFAULT_ENGINE.redact_structure(
+            [{**error, "loc": list(error["loc"])} for error in exc.errors()]
+        )
+        if not hits:
+            return await request_validation_exception_handler(request, exc)
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": [
+                    {"type": error["type"], "loc": error["loc"], "msg": error["msg"]}
+                    for error in errors
+                ]
+            },
+        )
 
     @app.exception_handler(PolicyError)
     async def policy_error_handler(request: Request, exc: PolicyError):
