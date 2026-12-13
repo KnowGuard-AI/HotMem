@@ -2,7 +2,7 @@
 
 This page maps each acceptance bullet to the tests or observed runs that support it,
 and lists what was **not** verified. It is evidence for review readiness only.
-The latest completed full CI matrix passed on code head `611acce`, including Windows 3.11–3.14. This acceptance-document update is docs-only and triggers another run; check PR #171 for the live head status.
+The completed full CI matrix passed on code head `611acce`, including Windows 3.11–3.14. Later documentation-only commits trigger their own required checks; consult PR #171 for the live head status.
 
 - Branch `codex/hotmem-v028-review`, base `edbafd4` (merge of PR #170, #162/#163).
 - Dates of all runs: 2026-12-12 and 2026-12-13 (UTC).
@@ -132,7 +132,7 @@ cases) is in place; #116 bullet 7 is also blocked on #70–#72.
 |---|---|---|
 | Required suite | `uv run pytest -q -ra` (3.11) | 1577 passed, 1 skipped (`HOTMEM_TEST_SEMANTIC_MODEL` unset); base 1456 passed, 5 skipped |
 | 3.14 | Isolated 3.14: the six new acceptance files plus `tests/golden` | 172 passed |
-| Windows | CI `windows-core` | **Not run** (needs a pushed branch) |
+| Windows | CI `windows-core` | Passed on code head `611acce` (3.11–3.14); check PR #171 for the live head status |
 | Lint / format / lock | `ruff check src tests examples scripts adapters`; `ruff format --check`; `uv lock --check` | Clean |
 | Types | `cd ts && npm run typecheck` | Clean (no Python type checker exists) |
 | TS | `npm test`; `npm run build` | 14 passed; ESM 6.90 KB, CJS 7.82 KB, d.ts 4.72 KB |
@@ -157,8 +157,10 @@ cases) is in place; #116 bullet 7 is also blocked on #70–#72.
   sidecar. In-memory stores cannot retain bindings after restart.
 - **#166 visibility semantics:** for a caller who sees `a` and `d` but not `b`
   in a chain `a → b → d`, both `a` and `d` are current (no inference through
-  a hidden row). Version IDs remain global: a collision says only that the ID
-  is taken.
+  a hidden row). For policy-enforced callers, an inaccessible or unused
+  proposed correction ID takes the same path and maps to a stable
+  caller-and-namespace-scoped storage ID. A visible legacy ID remains
+  retry-compatible.
 - **#164:** a label cannot make a model ignore instructions. The application
   must place the block in a non-privileged channel.
 - **#165:** patterns cannot recognise every arbitrary secret. Direct
@@ -167,7 +169,8 @@ cases) is in place; #116 bullet 7 is also blocked on #70–#72.
   accounts, devices or spend needed). Hermes/OpenClaw (#70–#72) are out of
   scope, which blocks closing #113 and #116.
 - **Event log growth:** after #168 the log is unbounded until #167.
-- **Windows and adapters on 3.13:** only covered once CI runs.
+- **Windows 3.11–3.14 and adapters on 3.13:** covered by the completed CI
+  matrix on code head `611acce`; consult PR #171 for the latest head's checks.
 - **Carried from #170:** Linux rootless/SELinux and power loss are not tested.
 
 ## Suggested closure
