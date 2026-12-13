@@ -29,10 +29,12 @@ follow-up fixes and current disposition supersede earlier closure guidance:
 | #160 | Session and CLI tests cover stable IDs across restart, hook preflight, retry migration, namespace filtering and route-template logs. | Live Claude/Codex hosts remain unverified. File-backed deployments must retain their mode sidecars; in-memory deployments cannot persist bindings across restart. |
 | #113–#117 | Contract suite exercises a daemon and stdio relay; it compares revocation, failure diagnostics, durable state and per-hit provenance. Handoff verifies the bytes it consumes and exposes recorded consent, not vendor approval. | Shared contract only; no new third-party platform qualified. |
 
-Follow-up validation: Python 3.11 full suite 1,652 passed / 1 skipped before
-the final focused SDK diagnostic regression; clean Python 3.13 `[dev,vector]`
-1,577 passed / 27 skipped, clean Python 3.14 `[dev,mcp,okf]` 1,643 passed /
-9 skipped, and fresh adapter profile 28 passed. TypeScript 15 passed and
+Follow-up validation: Python 3.11 full suite 1,653 passed / 1 skipped;
+the skipped semantic case passed with the cached model. Clean Python 3.13
+`[dev,vector]` and Python 3.14 `[dev,mcp,okf]` full runs passed before the
+last diagnostic fixes (1,577 / 27 skipped and 1,643 / 9 skipped respectively).
+The affected suites passed again on the final code (90 / 5 skipped and 95).
+A fresh adapter profile passed all 28 tests. TypeScript 15 passed and
 typecheck/build passed. Rebuilt core wheel and sdist passed Twine, and an
 isolated Python 3.12 installed-wheel smoke passed. Core dependency metadata
 is unchanged; Pydantic AI and LangChain adapter requirements changed.
