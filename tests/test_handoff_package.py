@@ -243,14 +243,18 @@ def test_prepare_rejects_credential_bearing_identity_without_publishing(tmp_path
 def test_unsupported_source_names_cannot_leak_through_coverage(tmp_path):
     source = shutil.copytree(FIXTURE, tmp_path / "source")
     path = source / SESSION_STREAM_NAME
-    lines = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    lines = [
+        json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
+    ]
     lines[0][SECRET_VALUE] = "unsupported field value"
     lines.append({"seq": lines[-1]["seq"] + 1, "id": "unknown", "type": SECRET_VALUE})
-    path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
 
     out = tmp_path / "pkg"
     result = prepare_handoff(source, out, mode="archive", consent=CONSENT)
-    assert all(SECRET_VALUE not in artifact.read_text() for artifact in out.iterdir())
+    assert all(
+        SECRET_VALUE not in artifact.read_text(encoding="utf-8") for artifact in out.iterdir()
+    )
     assert any(o["field"] == "[REDACTED]" for o in result.coverage["omitted"])
     assert any("'[REDACTED]'" in o["reason"] for o in result.coverage["omitted"])
     assert inspect_handoff(out)["valid"]

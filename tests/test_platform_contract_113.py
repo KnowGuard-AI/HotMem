@@ -286,16 +286,19 @@ def test_restart_recall_after_handoff(tmp_path: Path, package):
 
 
 def _break_manifest(pkg: Path, **changes) -> None:
-    manifest = json.loads((pkg / "manifest.json").read_text())
+    manifest = json.loads((pkg / "manifest.json").read_text(encoding="utf-8"))
     manifest.update(changes)
-    (pkg / "manifest.json").write_text(json.dumps(manifest))
+    (pkg / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
 
 
 def _failure_cases(tmp_path: Path, package: Path) -> dict[str, tuple[Path, str]]:
     corrupt = tmp_path / "corrupt"
     shutil.copytree(package, corrupt)
     stream = corrupt / "session.jsonl"
-    stream.write_text(stream.read_text().replace("handoff", "hand0ff", 1))
+    original = stream.read_bytes()
+    marker = b"handoff"
+    assert marker in original
+    stream.write_bytes(original.replace(marker, b"hand0ff", 1))
 
     drift = tmp_path / "drift"
     shutil.copytree(package, drift)
@@ -351,14 +354,14 @@ def test_partial_source_capture_is_explicit(tmp_path: Path):
     """Unsupported source fields are listed in coverage, never dropped silently;
     an unreadable capture line is rejected with its location."""
     package = _prepare(tmp_path / "p")
-    coverage = json.loads((package / "manifest.json").read_text())["coverage"]
+    coverage = json.loads((package / "manifest.json").read_text(encoding="utf-8"))["coverage"]
     assert coverage["omitted_count"] == len(coverage["omitted"]) > 0
     assert "unsupported source field" in {o["reason"] for o in coverage["omitted"]}
 
     source = tmp_path / "source"
     shutil.copytree(FIXTURE, source)
     stream = source / "session.jsonl"
-    stream.write_text(stream.read_text() + "{not json}\n")
+    stream.write_bytes(stream.read_bytes() + b"{not json}\n")
     result = CliRunner().invoke(
         main,
         [
@@ -410,7 +413,7 @@ def test_revoked_permission_blocks_hydration(surface, tmp_path: Path, package, m
 
         # A valid but unapplied package ensures the denied request is not a no-op replay.
         new_package = _prepare(tmp_path / "archive", mode="archive")
-        manifest = json.loads((new_package / "manifest.json").read_text())
+        manifest = json.loads((new_package / "manifest.json").read_text(encoding="utf-8"))
         assert manifest["package_id"] != allowed["hydrate"]["package_id"]
         revoke = client.post(
             "/v1/policy/revoke",
