@@ -1,0 +1,86 @@
+# Platform registry (#113)
+
+This registry records what HotMem has actually qualified with each personal-agent
+platform. It is versioned with the repository: a row changes only when a dated,
+reproducible run changes it. Every name below is a qualification target, not a
+claim of support, until its row says otherwise.
+
+**Registry version:** 2026-12-13 (v0.2.8 development, branch `codex/hotmem-v028-review`).
+
+## Support tiers
+
+| Tier | Meaning |
+| --- | --- |
+| **Native integration** | The platform's own public lifecycle seam (memory provider, hook, extension) calls HotMem, tested against a pinned version. |
+| **MCP/API sidecar** | The platform calls HotMem tools over its documented MCP or HTTP tool boundary; the platform keeps its own memory and session state. |
+| **Portable handoff** | The platform produces or consumes a verified `hotmem-handoff-v1` package; no live connection. |
+| **Qualification only** | The public seams were examined and the precise missing capability is recorded; no showcase is claimed. |
+| **Not yet qualified** | No dated run exists. Nothing is claimed. |
+
+A row may move up a tier only when every #113 layer for it has passed:
+
+1. **Identify and connect:** pinned version, one documented boundary, a real platform invocation reaching the intended daemon, and actionable connection and credential failures.
+2. **Approved recall and scope:** the actual platform stores and recalls one synthetic incident decision with provenance. A private canary, direct-ID denial and revoked access are exercised.
+3. **Carry and resume:** the package is verified, restored into a clean store, the platform restarts and recalls, and repeat hydration is idempotent. Omissions, redactions and corrupt-input handling are shown. No tool replay.
+4. **Reproducible:** a clean-environment runbook, pinned configuration, focused smoke test and bounded latency observations.
+
+## Registry
+
+| Target | Upstream identity | Tested version / date | Deployment | Boundary | Tier | Permissions | Fixture | Known omissions / limits |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Codex CLI → Claude Code | OpenAI Codex CLI; Anthropic Claude Code CLI | Codex CLI `0.164.0-alpha.11.1`, Claude Code `2.1.292` (v0.2.7 evidence, #101/#112/#125) | Local, macOS | Portable handoff (#101); MCP relay; task-sync hooks | **Portable handoff** and **MCP/API sidecar** | HotMem token scoped to the incident namespace | `tests/fixtures/codex_export`, `examples/handoff_showcase` | Claude Desktop, IDE, web and mobile not covered; host private-session signals not mapped (#160) |
+| Claude Desktop | Anthropic Claude desktop app | Installed `19.9903.1`, not run | Local | MCP relay (documented config) | Not yet qualified | — | — | Relay config documented only |
+| ChatGPT / Codex app | OpenAI ChatGPT desktop | Installed `26.1209.22210`, not run | Local | — | Not yet qualified | — | — | — |
+| Hermes | Hermes Agent | — | — | Native memory provider (#70) | Not yet qualified | — | — | Blocked on #70 (outside this delivery) |
+| OpenClaw | OpenClaw | — | — | Workspace boundary (#71/#72) | Not yet qualified | — | — | Blocked on #71/#72 (outside this delivery) |
+| OpenCode | OpenCode coding agent | — | — | Documented local MCP config → `hotmem mcp --url` | Not yet qualified | — | — | A raw REST endpoint is not an MCP endpoint |
+| Pi | Pi coding agent (earendil-works/pi, historical badlogic/pi-mono) | — | — | CLI custom tool or extension first | Not yet qualified | — | — | Pi core bundles no MCP; Pi session JSONL ≠ HotMem JSONL until a tested translation exists |
+| Goose | Goose (aaif-goose/goose, historical block/goose) | Desktop `1.56.0` installed, not run | — | Documented extension/MCP | Not yet qualified | — | — | Goose keeps its own memory and session state; no native-memory replacement implied |
+| OpenHands | OpenHands agent/harness | — | — | To be chosen after identifying agent + deployment mode | Not yet qualified | — | — | A control center hosting another agent does not qualify OpenHands |
+| Letta | Letta | — | — | Memory API (#116) | Not yet qualified | — | — | No second source of truth |
+| AnythingLLM | AnythingLLM | — | — | Agent tool / MCP sidecar (#116) | Not yet qualified | — | — | No UI memory sync claimed |
+| Open WebUI | Open WebUI | — | — | Agent tool / MCP sidecar (#116) | Not yet qualified | — | — | No UI memory sync claimed |
+| LobeHub | LobeHub | — | — | MCP sidecar (#116) | Not yet qualified | — | — | Unverified |
+| Jan | Jan | — | — | Agent/tool surface (#116) | Not yet qualified | — | — | Unverified |
+| LM Studio | LM Studio | — | — | Agent/tool surface (#116) | Not yet qualified | — | — | Unverified |
+| Dots | OpenAI Dots | — | — | Explicit HotMem MCP or verified handoff (#114) | Not yet qualified | — | — | Native export only with a public API |
+| Muse | Meta Muse | — | — | Public connector/API or user-driven import (#115) | Not yet qualified | — | — | No private endpoint or browser automation |
+| Manus | Manus | — | Managed | Portable handoff / public API (#117) | Not yet qualified | — | — | Retention, approval, audit and residency undocumented |
+| Perplexity Computer | Perplexity | — | Managed | Portable handoff / public API (#117) | Not yet qualified | — | — | As above |
+| Gemini agent surfaces | Google Gemini | — | Managed | Portable handoff / public API (#117) | Not yet qualified | — | — | As above |
+| Microsoft Copilot Autopilot | Microsoft Copilot | — | Managed | Portable handoff / public API (#117) | Not yet qualified | — | — | As above |
+| Apple Siri AI | Apple Siri | — | Managed | Portable handoff / public API (#117) | Not yet qualified | — | — | As above |
+
+Grok is intentionally excluded. HotMem does not build, document, test or imply a
+Grok adapter or showcase.
+
+## Shared contract every row reuses
+
+Every platform reaches HotMem through HTTP, the CLI against a daemon, or the MCP
+relay. `tests/test_platform_contract_113.py` runs one synthetic incident package
+through all three and asserts that they agree on mode, counts, recalled content,
+trust labels, lineage and provenance. It also checks that restart, recall and
+repeat hydration are idempotent. It pins an explicit, fail-closed failure for
+each case #113 names:
+
+| Case | Reason code | Rows written |
+| --- | --- | --- |
+| Unavailable export (no package at the path) | `missing_manifest` (CLI: path does not exist) | 0 |
+| Revoked permission | `403 revoked_credential` | 0 |
+| Corrupt package | `digest_mismatch` | 0 |
+| Version drift (newer `schema_version`) | `unsupported_schema` | 0 |
+| Unsupported fields / format | `unsupported_format`; unknown source fields listed in `coverage.omitted` | 0 |
+| Partial capture (payload file missing) | `missing_file`; malformed source line rejected with `file:line` | 0 |
+
+Platform adapters add only translation tests on top of this contract.
+
+## What a row needs before it changes
+
+- The exact upstream repository or product name, release or commit, OS, and model/provider boundary.
+- The commands and configuration actually run, with the date.
+- Observed tool invocation by the platform itself, not a script standing in for it.
+- The local/cloud disclosure boundary, and what state the platform keeps for itself.
+- Any limitation that stops a higher tier, stated plainly.
+
+No row uses "seamless" or claims native memory replacement, automatic sync or
+session restoration without a tested public contract.
