@@ -58,3 +58,28 @@ def test_relay_rejects_default_legacy_response():
     result = asyncio.run(run())
     assert result.isError
     assert "upgrade the daemon" in json.loads(result.content[0].text)["error"]
+
+
+def test_sdk_validation_does_not_echo_credentials():
+    pytest.importorskip("mcp")
+    from mcp.types import CallToolRequest, CallToolRequestParams
+
+    from hotmem.mcp_server import create_relay_server
+
+    key = "np" + "m_" + "x" * 36
+
+    async def run():
+        async with AsyncHotMemClient() as client:
+            server, _ = create_relay_server(client=client)
+            request = CallToolRequest(
+                method="tools/call",
+                params=CallToolRequestParams(
+                    name="search_memories", arguments={"query": "q", "top_k": key}
+                ),
+            )
+            return (await server.request_handlers[CallToolRequest](request)).root
+
+    result = asyncio.run(run())
+    assert result.isError
+    assert key not in result.content[0].text
+    assert "integer" in result.content[0].text

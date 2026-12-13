@@ -72,6 +72,13 @@ from hotmem.trace import Timer, get_tracer
 
 _trace = get_tracer("mcp_server")
 
+
+class _CredentialSafeServer(Server):
+    def _make_error_result(self, error_message: str):
+        # SDK input validation runs before our handlers and can echo values.
+        return super()._make_error_result(scrub(error_message))
+
+
 _READ_ONLY_BLOCKED_TOOLS = frozenset(
     {"add_memory", "snapshot", "hydrate", "handoff_prepare", "handoff_hydrate"}
 )
@@ -271,7 +278,7 @@ def create_server(
     if namespace is not None:
         active_state.namespace = namespace
 
-    server = Server("hotmem")
+    server = _CredentialSafeServer("hotmem")
 
     @server.list_tools()
     async def list_tools() -> list[Tool]:
@@ -424,7 +431,7 @@ async def _serve_stdio(server: Server) -> None:
 
 def _amnesia_server() -> Server:
     """An MCP server with no tools whose every call fails (#160)."""
-    server = Server("hotmem")
+    server = _CredentialSafeServer("hotmem")
 
     @server.list_tools()
     async def list_tools() -> list[Tool]:
@@ -588,7 +595,7 @@ def create_relay_server(
     )
     if session_mode == "amnesia":
         return _amnesia_server(), owned_client
-    server = Server("hotmem")
+    server = _CredentialSafeServer("hotmem")
 
     @server.list_tools()
     async def list_tools() -> list[Tool]:
