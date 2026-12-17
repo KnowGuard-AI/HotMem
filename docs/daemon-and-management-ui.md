@@ -625,6 +625,169 @@ or hooks, HotMem supports no automatic private-mode mapping. Configure a
 restricted relay or hook command for private sessions. The live per-host runs
 that #160 requires are tracked in `docs/release-acceptance-v028-review.md`.
 
+### Disposable private-session check
+
+On macOS, run `uv sync --frozen --extra dev --extra mcp` and use the resulting
+Python in a fresh interpreter. Run the Python blocks in order. This uses a
+fresh loopback port, hash retrieval, synthetic credentials and an empty HOME.
+Keep host profiles outside `data`; never dump environment values or raw host
+streams. Stop on a failed assertion. In a `finally` block call `stop()` (or
+exit the interpreter) to stop the server and remove the temporary directory.
+
+```python
+import contextlib, hashlib, json, os, secrets, socket, sqlite3, subprocess, sys
+import tempfile, threading, time
+from pathlib import Path
+import httpx, uvicorn
+
+tmp = tempfile.TemporaryDirectory()
+root = Path(tmp.name).resolve()
+data = root / 'data'
+data.mkdir()
+log = (data / 'daemon.log').open('w', buffering=1)
+original_stderr, sys.stderr = sys.stderr, log
+from hotmem.cli import _task_sync_claude_event
+from hotmem.embed import HashEmbedder
+from hotmem.policy import CallerCredential, PolicyConfig
+from hotmem.server import create_app
+db = data / 'store.sqlite'
+queue = data / 'tasks.sqlite'
+hm = str(Path(sys.executable).with_name('hotmem'))
+tokens = {k: secrets.token_hex(32) for k in 'ab'}
+policy = PolicyConfig(store_id='store-160', require_auth=True, credentials=[
+    CallerCredential.from_token(token=tokens[k], caller_id=k, store_id='store-160',
+        namespaces=('ops/'+k,), operations=('read','write')) for k in tokens])
+app = create_app(db_path=db, base_dir=data, policy=policy, embedder=HashEmbedder())
+calls = []
+@app.middleware('http')
+async def count(request, next_handler):
+    calls.append(request.method)
+    return await next_handler(request)
+
+sock = socket.socket()
+sock.bind(('127.0.0.1', 0))
+url = 'http://127.0.0.1:%d' % sock.getsockname()[1]
+server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level='warning'))
+worker = threading.Thread(target=server.run, kwargs={'sockets':[sock]}, daemon=True)
+worker.start()
+def stop():
+    client.close()
+    server.should_exit = True
+    worker.join(10)
+    sys.stderr = original_stderr
+    log.close()
+    assert not worker.is_alive()
+    tmp.cleanup()
+
+for _ in range(200):
+    if server.started: break
+    time.sleep(.05)
+assert server.started
+client = httpx.Client(base_url=url, trust_env=False)
+for k in tokens:
+    task = 'freeze-' + k
+    event = _task_sync_claude_event(dict(session_id='seed-'+k, tool_name='TaskCreate',
+        hook_event_name='PostToolUse', tool_use_id='seed-'+k, tool_input=dict(subject=task),
+        tool_response=dict(task=dict(id='1', subject=task))), 'probe')
+    event['observed_at'] = '2026-12-01T00:00:00.000000Z'
+    client.post('/v1/add', headers={'Authorization':'Bearer '+tokens[k],
+        'X-HotMem-Session-Id':'seed-'+k,
+        'X-HotMem-Namespace':'ops/'+k, 'X-HotMem-Store-Id':'store-160'},
+        json=dict(identifier='hotmem/task-sync/probe', fact=json.dumps(event))).raise_for_status()
+
+def inventory():
+    assert not queue.exists()
+    result = {}
+    for path in [db, *sorted(data.glob('*.session-modes.sqlite3'))]:
+        with contextlib.closing(sqlite3.connect(path.as_uri()+'?mode=ro', uri=True)) as c:
+            if path == db:
+                result['store'] = hashlib.sha256('\n'.join(c.iterdump()).encode()).hexdigest()
+            else:
+                result[path.name] = c.execute('select mode,count(*) from session_modes group by mode').fetchall()
+    return result
+
+def check(before, marker):
+    after = inventory()
+    assert before['store'] == after['store']
+    for path in data.rglob('*'):
+        if not path.is_file(): continue
+        forbidden = [marker, *tokens.values()]
+        if not path.name.startswith(('store.sqlite-wal','store.sqlite-shm')) and path != db:
+            forbidden += ['freeze-a','freeze-b']
+        assert not any(s.encode() in path.read_bytes() for s in forbidden), path.name
+    print(before, after)
+
+before = inventory()
+marker = secrets.token_hex(12)
+headers = {'Authorization':'Bearer '+tokens['a'], 'X-HotMem-Session-Id':'smoke',
+           'X-HotMem-Store-Id':'store-160', 'X-HotMem-Session-Mode':'read-only'}
+hits = client.post('/v1/search', headers=headers, json=dict(query='freeze '+marker)).json()['memories']
+assert len(hits) == 1 and 'freeze-a' in hits[0]['content']
+assert client.post('/v1/add', headers=headers, json=dict(identifier='x', fact=marker)).status_code == 403
+check(before, marker)
+```
+
+For host checks, use a fresh directory per invocation. The following temporary
+stdio wrapper records only field names, advertised tools and result flags. It
+passes the hook's native ID unchanged and pins a separate relay ID. The token
+is read by the wrapper, not supplied in host arguments or the host environment.
+
+```python
+import shlex, uuid
+def prepare(host, mode):
+    sid = str(uuid.uuid4())
+    home = root / sid
+    home.mkdir()
+    work = home / 'work'
+    work.mkdir()
+    probe = home / 'probe.py'
+    probe.write_text('''import json, os, subprocess, sys
+from pathlib import Path
+base = Path(__file__).parent
+hm, url, state, host, mode, sid, token = json.loads((base / 'local').read_text())
+def record(**fields):
+    with (base / 'audit').open('a') as f:
+        f.write(json.dumps(fields) + chr(10))
+kind = sys.argv[1]
+record(kind=kind, candidates=[k for k in os.environ if any(x in k.upper()
+    for x in ('PERSIST','EPHEMERAL','INCOGNITO','PRIVATE','SKIP_PROMPT_HISTORY'))])
+env = dict(HOME=str(base), HOTMEM_TASK_SYNC_STATE=state, HOTMEM_TOKEN=token)
+args = ['--url',url,'--store-id','store-160','--session-mode',mode]
+with (Path(state).parent / 'adapter.log').open('ab') as log:
+    if kind == 'hook':
+        raw = sys.stdin.buffer.read()
+        payload = json.loads(raw)
+        r = subprocess.run([hm,'task-sync','--client',host,'--task-list-id','probe',*args],
+            env=env, input=raw, stdout=subprocess.PIPE, stderr=log)
+        record(event=payload.get('hook_event_name'), keys=sorted(payload), status=r.returncode,
+               allowed=b'freeze-a' in r.stdout, denied_leak=b'freeze-b' in r.stdout, empty=not r.stdout)
+        sys.stdout.buffer.write(r.stdout)
+        sys.exit(r.returncode)
+    import threading
+    p = subprocess.Popen([hm,'mcp','--session',sid,*args], env=env,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
+    def forward():
+        for line in sys.stdin.buffer:
+            msg = json.loads(line)
+            params = msg.get('params') or {}
+            record(method=msg.get('method'), keys=sorted(params), meta=sorted(params.get('_meta') or {}))
+            p.stdin.write(line)
+            p.stdin.flush()
+        p.stdin.close()
+    threading.Thread(target=forward, daemon=True).start()
+    for line in p.stdout:
+        result = json.loads(line).get('result') or {}
+        if 'tools' in result: record(tools=[t['name'] for t in result['tools']])
+        if 'content' in result: record(allowed=b'freeze-a' in line, denied_leak=b'freeze-b' in line)
+        sys.stdout.buffer.write(line)
+        sys.stdout.buffer.flush()
+    sys.exit(p.wait())
+''')
+    (home / 'local').write_text(json.dumps([hm,url,str(queue),host,mode,sid,tokens['a']]))
+    env = dict(HOME=str(home), PATH=os.environ['PATH'], TMPDIR=str(home))
+    return home, work, env, [sys.executable,str(probe)]
+```
+
 ## Store schema migration (v5 -> v6)
 
 The persistent SQLite schema moved from `user_version = 5` to `6`. The
