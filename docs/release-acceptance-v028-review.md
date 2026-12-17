@@ -110,9 +110,11 @@ noise for this machine (single runs; not a stable estimate).
 #### Private host output
 
 2026-12-17, macOS 27.2.1 (26B131), arm64. Base [#171](https://github.com/KnowGuard-AI/HotMem/pull/171)
-`448a30e`; final code `63a4fc1`, Python 3.11.9, installed 0.2.7 development
+`448a30e`; review rerun at code `5d446f4`, Python 3.11.9, installed 0.2.7 development
 wheel with MCP 1.30.0, SHA-256
-`fd1031e8234fb062732c7f08724e50dca835fe9dff9aaa66781680ede51508cc`.
+`ef0a88a0efe4d6ef2ea67c89faeb1917ec9f5446ba3d8e22165560387744eda2`.
+The [previous run at 63a4fc1](https://github.com/KnowGuard-AI/HotMem/blob/3b729bd/docs/release-acceptance-v028-review.md#private-host-output)
+is retained for comparison.
 This section is the sanitized transcript. No provider or inference was used:
 the actual CLIs sent synthetic prompts to a loopback HTTP 400 endpoint (exit
 1 by design). Model names are request settings, not successful inference.
@@ -133,7 +135,7 @@ initialize: capabilities clientInfo protocolVersion; candidate privacy env names
 read-only: search_memories list_memories memory_health handoff_inspect handoff_verify
 amnesia: []
 store dump SHA-256 before and after every probe:
-9c19ba1fe84ed778af9c8afd132b6cb3e1fbdb5ff83574e2bc5532e404e5cb9e
+eb6e453c4d02f506e51320713863098b97f78ce7bc8b4cc42f3cc7900e63b436
 daemon sidecar: 2 unrestricted seeds -> also 4 read-only including smoke
 host sidecar: absent -> 4 read-only and 4 amnesia bindings
 ```
@@ -154,9 +156,14 @@ synthetic compact/resume events, PostToolUse, flush, offline preflight and
 replay, restart, embedded scope, HTTP and SDK. Not native lifecycle events.
 Malformed private inputs initially echoed via HTTP 422 and both MCP servers;
 unknown tool names reached SDK warnings. Five new cases failed then passed.
-Focused pytest (session modes, MCP, platform contract, credential boundaries,
-API, client, CLI): 165 passed. `uv run --frozen --extra dev --extra mcp --extra okf --extra docs pytest -q --tb=short --show-capture=no`:
-1659 passed, one skipped. Ruff check and format check passed for `src/ tests/`.
+Review added ten regressions: real stdio malformed envelopes (SDK root logger),
+duplicate privacy headers, explicit restrictions on a first hygiene request,
+and unrestricted startup bindings for embedded, relay and hook IDs. The probe
+now requires actual discovery, exact hook outcomes and tool-level denials;
+protocol errors do not count. `pytest -q tests/test_session_modes_160.py tests/test_cli.py tests/test_mcp.py`:
+139 passed; MMVT3 and MMVT7: 7 passed.
+`uv run --frozen --extra dev --extra mcp --extra okf --extra docs pytest -q --tb=short --show-capture=no -rs`:
+1669 passed, one optional semantic model skipped. Ruff check and format check passed for `src/ tests/`.
 For artifact reproduction, `uv build --wheel`, install the wheel with `[mcp]`
 in a fresh `uv venv`, and use that interpreter for the runbook.
 

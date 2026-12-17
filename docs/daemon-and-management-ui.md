@@ -650,7 +650,7 @@ uv sync --frozen --extra dev --extra mcp
 guide = Path("docs/daemon-and-management-ui.md").read_text(encoding="utf-8")
 section = guide.split("### Disposable private-session check\n", 1)[1].split("\n## Store schema migration", 1)[0]
 blocks = section.split("```python\n")[1:]
-assert len(blocks) == 5
+if not __debug__ or len(blocks) != 5: raise RuntimeError("expected five blocks with assertions enabled")
 try:
     for block in blocks: exec(block.split("```", 1)[0])
 finally:
@@ -699,7 +699,7 @@ server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level='warning
 worker = threading.Thread(target=server.run, kwargs={'sockets':[sock]}, daemon=True)
 worker.start()
 def stop():
-    client.close()
+    if 'client' in globals(): client.close()
     server.should_exit = True
     worker.join(10)
     sys.stderr = original_stderr
@@ -832,8 +832,20 @@ class Reject(BaseHTTPRequestHandler):
         if self.headers.get('Content-Encoding') == 'gzip':
             import gzip
             raw = gzip.decompress(raw)
-        print('request', marker.encode() in raw, b'freeze-a' in raw, b'freeze-b' in raw)
+        flags = (marker.encode() in raw, b'freeze-a' in raw, b'freeze-b' in raw)
+        self.server.observed.append(flags)
+        print('request', *flags)
         self.send_error(400)
+
+def audit(home, mode):
+    events = list(map(json.loads, (home / 'audit').read_text().splitlines()))
+    print(events)
+    (home / 'audit').unlink()
+    tools = {'search_memories','list_memories','memory_health','handoff_inspect','handoff_verify'}
+    advertised = [set(e['tools']) for e in events if 'tools' in e]
+    assert advertised and all(t == (tools if mode == 'read-only' else set()) for t in advertised)
+    assert not any(e.get('denied_leak') or e.get('candidates') for e in events)
+    return events
 
 def observe(host, mode, command):
     global marker
@@ -849,12 +861,22 @@ def observe(host, mode, command):
             for attempt in range(2 if host == 'claude' else 1):
                 before = inventory()
                 calls.clear()
+                reject.observed = []
                 run = subprocess.run(args,cwd=work,env=env,timeout=45,capture_output=True)
-                print(host,mode,attempt,run.returncode,calls,(home / 'audit').read_text())
-                (home / 'audit').unlink()
+                print(host,mode,attempt,run.returncode,calls)
+                events = audit(home,mode)
+                read = mode == 'read-only'
+                assert run.returncode == 1 and reject.observed == [(True,read,False)]
+                expected = [('GET',200)] + ([('GET',403)] if host == 'claude' else [])
+                assert sorted(calls) == (expected if read else [])
+                hooks = [e for e in events if e.get('event') == 'SessionStart']
+                assert sorted(e['kind'] for e in hooks) == (['hook','outside'] if host == 'claude' else ['hook'])
+                for e in hooks:
+                    allowed = read and e['kind'] == 'hook'
+                    assert e['allowed'] == allowed and e['empty'] != allowed
+                    assert e['status'] == int(read and e['kind'] == 'outside')
                 if host == 'claude': freeze(home, mode)
                 check(before,marker)
-                if mode == 'amnesia': assert not calls
         finally:
             reject.shutdown()
 
@@ -887,9 +909,9 @@ def thread_probe(mode):
     # Reuse the provider and MCP settings, excluding the exec hook and prompt.
     cmd = ['codex','app-server',*args[args.index('-c'):-3]]
     marker = secrets.token_hex(12)
-    before = inventory()
-    calls.clear()
     for attempt in range(2):
+        before = inventory()
+        calls.clear()
         with subprocess.Popen(cmd, env=env, cwd=work, stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as proc:
             def rpc(i, method, **params):
@@ -910,18 +932,23 @@ def thread_probe(mode):
                     ('add_memory',dict(identifier='probe',fact=marker))],3):
                     r = rpc(i,'mcpServer/tool/call',threadId=thread['id'],server='hotmem',
                             tool=tool,arguments=inputs)
-                    failed = 'error' in r or bool(r['result'].get('isError'))
+                    assert 'error' not in r  # a protocol or connection failure is not a policy denial
+                    failed = bool(r['result'].get('isError'))
+                    payload = json.loads(r['result']['content'][0]['text'])
                     assert 'freeze-b' not in str(r)
                     print(i, failed, 'freeze-a' in str(r))
-                    if mode == 'amnesia' or i == 5: assert failed
+                    if mode == 'amnesia': assert failed and payload['error'].startswith('session_amnesia:')
+                    elif i == 5: assert failed and 'read-only; add_memory is disabled' in payload['error']
                     elif i == 3: assert not failed and 'freeze-a' in str(r)
-                    else: assert failed or not json.loads(r['result']['content'][0]['text'])['memories']
+                    else: assert not failed and payload['memories'] == []
             finally:
                 proc.terminate()
-    print(calls, (home / 'audit').read_text())
-    freeze(home, mode)
-    if mode == 'amnesia': assert not calls
-    check(before, marker)
+        print(calls)
+        events = audit(home,mode)
+        assert sum(e.get('method') == 'tools/call' for e in events) == 3
+        assert calls == ([('POST',200)] * 2 if mode == 'read-only' else [])
+        freeze(home, mode)
+        check(before, marker)
 
 def freeze(home, mode):
     args = [hm,'mcp','--url',url,'--session',home.name]
