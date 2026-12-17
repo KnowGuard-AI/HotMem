@@ -622,6 +622,37 @@ def _daemon_factory(app, seen: list[dict], observe=None):
     return factory
 
 
+@pytest.mark.parametrize("surface", ["relay", "embedded", "hook"])
+def test_local_start_freezes_unrestricted_mode(store, tmp_path, monkeypatch, surface):
+    import hotmem.cli as cli
+
+    monkeypatch.setenv("HOTMEM_TASK_SYNC_STATE", str(tmp_path / "tasks"))
+    monkeypatch.delenv("HOTMEM_SESSION_MODE", raising=False)
+    runner = CliRunner()
+    payload = json.dumps({"session_id": "first", "hook_event_name": "SessionStart"})
+    if surface == "hook":
+        monkeypatch.setattr(cli, "_make_daemon_client", _daemon_factory(store.app_ref, []))
+        args = _task_sync_args("amnesia")[:-2]
+    else:
+        mcp = pytest.importorskip("hotmem.mcp_server")
+
+        async def started(**kwargs):
+            pass
+
+        monkeypatch.setattr(mcp, "run_relay" if surface == "relay" else "run", started)
+        target = (
+            ["--url", "http://localhost"]
+            if surface == "relay"
+            else ["--db", str(tmp_path / "local.db")]
+        )
+        args = ["mcp", "--session", "first", *target]
+    initial = runner.invoke(main, args, input=payload)
+    assert initial.exit_code == 0, initial.output
+    for mode in SESSION_MODES:
+        changed = runner.invoke(main, [*args, "--session-mode", mode], input=payload)
+        assert changed.exit_code == 1 and "session_mode_changed" in changed.output
+
+
 def test_task_sync_amnesia_touches_nothing(tmp_path: Path, monkeypatch):
     import hotmem.cli as cli_mod
 

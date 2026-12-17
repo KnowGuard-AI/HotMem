@@ -601,7 +601,10 @@ configured task-sync state path for mode bindings and confirmations of normal
 hook write access. These sidecars contain only hashes of the binding scopes
 and mode labels, not raw session IDs, bearer tokens, or session content. Even
 an amnesia hook or MCP launch can record this control metadata when it has a
-session ID. Preserve the sidecars with the corresponding store or host state
+session ID. Unrestricted MCP launches and `SessionStart` hooks also bind supplied
+IDs before contacting a daemon. This is not a grant to enqueue offline. Use a
+fresh ID after a wrong-mode launch, even if connection setup failed.
+Preserve the sidecars with the corresponding store or host state
 when moving or backing them up; HotMem snapshots do not include them. Bindings
 do not expire or get evicted, so the sidecars can grow with use. An in-memory
 daemon has only process-local bindings.

@@ -1531,7 +1531,9 @@ def task_sync(
         try:
             payload = _task_sync_read_payload()
             session_id = _bind_local_session(
-                payload.get("session_id"), session_mode, create=session_mode is not None
+                payload.get("session_id"),
+                session_mode,
+                create=session_mode is not None or payload.get("hook_event_name") == "SessionStart",
             )
         except ValueError as err:
             if session_mode == "amnesia":
@@ -1692,8 +1694,7 @@ def mcp(
 
     try:
         daemon_session_id = (
-            _bind_local_session(daemon_session_id, session_mode, create=session_mode is not None)
-            or None
+            _bind_local_session(daemon_session_id, session_mode, create=True) or None
         )
     except PolicyError as err:
         raise click.ClickException(f"{err.error}: {err.message}") from err
