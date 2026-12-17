@@ -624,7 +624,7 @@ not change what the host or model provider retains. CLI observations are from
 | Host | Version | Temporary/private signal found in `--help` | Reaches HotMem? | HotMem handling |
 | --- | --- | --- | --- | --- |
 | Codex CLI | `codex-cli 0.171.0` | `codex exec --ephemeral` | No documented field observed in startup hook or MCP; app-server `thread.ephemeral` is not MCP metadata | Explicit mode required |
-| Claude Code CLI | `2.1.292` | `--no-session-persistence` (`--print` only) | No documented field observed in startup hook or MCP discovery; tool-call metadata not tested | Explicit mode required |
+| Claude Code CLI | `2.1.292` | `--no-session-persistence` (`--print` only) | No documented privacy signal observed; live MCP calls carry only `claudecode/toolUseId` and `progressToken` metadata | Explicit mode required; live read-only compaction evidence is recorded in the [acceptance report](release-acceptance-v028-review.md#claude-code-live-read-only-and-manual-compaction) |
 | Claude Desktop | `19.9903.1` | Not qualified | Not qualified | Explicit relay `--session-mode`; automatic handling unsupported |
 | ChatGPT desktop (Codex app surface) | `26.1209.22210` | Not qualified | Not qualified | Explicit relay `--session-mode`; automatic handling unsupported |
 
@@ -999,6 +999,26 @@ per UUID reached the deliberate 400 (exit 1); request flags were true/true/false
 in read-only, true/false/false in amnesia. The second hook deliberately requests
 `ops/b`; expect no context from it. This checks startup, not model-selected MCP
 calls, and reopens a restricted connection rather than resuming a transcript.
+A separate provider-backed read-only Claude Code session made model-selected
+searches before and after native manual compaction; see the
+[acceptance evidence](release-acceptance-v028-review.md#claude-code-live-read-only-and-manual-compaction).
+
+**Optional provider-backed continuation (billable).** Reuse the synthetic store
+and `prepare('claude', 'read-only')` wrapper above; do not use the loopback
+rejection endpoint. Keep the normal account `HOME` for the managed Console
+login, remove unrelated provider/token environment variables, and verify
+`claude auth status` without printing account details. Use strict MCP config,
+`--setting-sources ""`, and allow only
+`mcp__hotmem__search_memories`. Run one `claude -p` search, resume the same
+session for a short no-tool turn, resume it with native `/compact`, then resume
+for a second search. Set `--max-budget-usd 0.05` on each print invocation and
+use a preconfigured Console organization/workspace spend limit; the CLI budget
+is only an additional estimate. See Anthropic's
+[cost guidance](https://code.claude.com/docs/en/costs). Add `PreCompact` and `PostCompact` hooks that record only
+event name, trigger, and whether a summary was present (never its contents).
+Record only CLI cost, tool names and `_meta` keys, hook source/trigger, and
+before/after store hashes. Purge the unique temporary Claude project transcript
+and stop the disposable daemon afterward.
 
 ## Store schema migration (v5 -> v6)
 

@@ -2,7 +2,7 @@
 
 This page maps each acceptance bullet to the tests or observed runs that support it,
 and lists what was **not** verified. It is evidence for review readiness only.
-The completed full CI matrix passed on code head `611acce`, including Windows 3.11–3.14. Later documentation-only commits trigger their own required checks; consult PR #171 for the live head status.
+The completed full CI matrix passed on code head `611acce`, including Windows 3.11–3.14. Later documentation-only commits trigger their own required checks; consult PR #172 for the live head status. The Claude live-session evidence below was captured at code head `78b5bc5` on PR #172's `codex/160-private-hosts` branch, based on `main` at `448a30e`.
 
 - Branch `codex/hotmem-v028-review`, base `edbafd4` (merge of PR #170, #162/#163).
 - Dates of all runs: 2026-12-12 and 2026-12-13 (UTC).
@@ -100,12 +100,12 @@ noise for this machine (single runs; not a stable estimate).
 
 | # | Acceptance bullet | Evidence | Status |
 |---|---|---|---|
-| 160-1 | Versioned host signal and path | [CLI observations](#private-host-output) and [explicit fallback](daemon-and-management-ui.md#private-session-modes-160) | Real startup and discovery; no documented output signal observed. Claude call metadata outstanding. |
+| 160-1 | Versioned host signal and path | [CLI observations](#private-host-output) and [explicit fallback](daemon-and-management-ui.md#private-session-modes-160) | Codex CLI 0.171.0 and Claude Code 2.1.292 were observed. Neither exposed a documented privacy signal to HotMem; explicit mode is required. Claude call metadata is recorded below. |
 | 160-2 | Amnesia: no recall or session-derived writes via MCP, HTTP/SDK, hooks, compaction, reconnect or retry queue | `test_session_modes_160.py`: every read and mutation route returns 403 with an unchanged durable capture; relay lists no tools and never contacts the daemon; embedded MCP opens and creates nothing (also observed with the installed wheel); task-sync makes no daemon call and creates no retry queue across startup, write and compaction hooks and flush | Verified (code) |
-| 160-3 | Read-only: authorized recall works, every mutation rejected, nothing of the session persisted in events, logs or queues | Same file: 15 mutation routes rejected before routing; durable capture and logs unchanged; relay hides write tools; task-sync recall on startup, compact and resume with no queue and no rows | Verified (code) |
+| 160-3 | Read-only: authorized recall works, every mutation rejected, nothing of the session persisted in events, logs or queues | Same file: 15 mutation routes rejected before routing; durable capture and logs unchanged; relay hides write tools; task-sync recall on startup, compact and resume with no queue and no rows. Live Claude searches before and after compaction preserved the same durable state. | Verified (code and live read-only path) |
 | 160-4 | Unauthorized namespace unreadable in read-only mode | `test_read_only_keeps_unauthorized_namespaces_unreadable` | Verified |
 | 160-5 | Mode cannot change silently; hosts without a signal need explicit mode or are documented unsupported | `test_mode_is_frozen_for_the_session` (409 on change or drop; reconnect allowed); the hook mode comes from config, never the payload; the docs state that no host signal is mapped | Verified (code and docs) |
-| 160-6 | Reproducible setup and observed app/version evidence | [Runbook](daemon-and-management-ui.md#disposable-private-session-check) and below | Partial; no successful Claude model turn |
+| 160-6 | Reproducible setup and observed app/version evidence | [Runbook](daemon-and-management-ui.md#disposable-private-session-check) and below | Verified for Codex CLI and Claude Code CLI, including a live Claude read-only tool call and manual compaction. |
 
 #### Private host output
 
@@ -145,15 +145,44 @@ no session marker or token in scanned data, no recalled seed in adapter or
 daemon logs or mode sidecars. Omitted and changed modes failed with
 `session_mode_changed` on relay restart. The selected native Claude binary
 launched directly; no loader repair or library replacement was needed.
-No desktop GUI, native compaction, resumed private transcript or provider
-retention guarantee. The absence of a field on these paths is not a promise
+No desktop GUI or provider-retention guarantee is claimed. The absence of a
+privacy field on these paths is not a promise
 about future hosts. See [Codex hooks](https://developers.openai.com/codex/hooks/),
 [MCP](https://developers.openai.com/codex/mcp/), [Claude hooks](https://code.claude.com/docs/en/hooks)
 and [Claude environment](https://code.claude.com/docs/en/env-vars).
 
+#### Claude Code live read-only and manual compaction
+
+On 2026-12-17, Claude Code `2.1.292` ran on macOS 27.2.1 (26B131) arm64 with
+Python 3.11.9 against the disposable loopback HotMem store, using the Console
+API login and model `claude-haiku-4-5`, strict MCP
+configuration, explicit `read-only` mode, and only `search_memories` allowed.
+Two model-selected search
+calls returned the synthetic authorized record: one before and one after a
+native `/compact`. Each MCP `tools/call` carried `_meta` keys
+`claudecode/toolUseId` and `progressToken`; five read-only tools were advertised
+and no write tool was available. `PreCompact` and `PostCompact` both fired with
+`trigger=manual`; `PostCompact` received a 4,052-character summary, and
+`SessionStart source=compact` reran the read-only hook successfully.
+
+Both searches and lifecycle hooks returned successfully. The main store dump
+SHA-256 stayed
+`8e7c9231aae40f50ccafbaa6bda6e089908e308cfd50b85ec135b49781825bdf`; the
+isolated session-mode sidecar gained only its `read-only` control binding. The
+durable-state scan passed, with no retry queue and no session payload or token
+in scanned logs/state. Claude Code's cumulative `total_cost_usd` estimate was
+`$0.05762965`; each print invocation used a `$0.05` CLI budget estimate, and
+the configured Console cap was `$0.20`. The temporary project
+transcript was purged after the run, so no raw transcript is retained here.
+This verifies HotMem's read-only handling through a real CLI model turn and
+native compaction; it does not qualify Claude Desktop or make a claim about
+Claude's own retention behavior.
+
 For 160-2 through 160-5, `tests/test_session_modes_160.py` separately covers
 synthetic compact/resume events, PostToolUse, flush, offline preflight and
-replay, restart, embedded scope, HTTP and SDK. Not native lifecycle events.
+replay, restart, embedded scope, HTTP and SDK. The live Claude run above adds
+native lifecycle evidence for the read-only mode; the synthetic tests cover
+amnesia and the broader rejection surface.
 Malformed private inputs initially echoed via HTTP 422 and both MCP servers;
 unknown tool names reached SDK warnings. Five new cases failed then passed.
 Review added ten regressions: real stdio malformed envelopes (SDK root logger),
@@ -192,7 +221,7 @@ cases) is in place; #116 bullet 7 is also blocked on #70–#72.
 |---|---|---|
 | Required suite | `uv run pytest -q -ra` (3.11) | 1577 passed, 1 skipped (`HOTMEM_TEST_SEMANTIC_MODEL` unset); base 1456 passed, 5 skipped |
 | 3.14 | Isolated 3.14: the six new acceptance files plus `tests/golden` | 172 passed |
-| Windows | CI `windows-core` | Passed on code head `611acce` (3.11–3.14); check PR #171 for the live head status |
+| Windows | CI `windows-core` | Passed on code head `611acce` (3.11–3.14); check PR #172 for the live head status |
 | Lint / format / lock | `ruff check src tests examples scripts adapters`; `ruff format --check`; `uv lock --check` | Clean |
 | Types | `cd ts && npm run typecheck` | Clean (no Python type checker exists) |
 | TS | `npm test`; `npm run build` | 14 passed; ESM 6.90 KB, CJS 7.82 KB, d.ts 4.72 KB |
@@ -239,7 +268,7 @@ cases) is in place; #116 bullet 7 is also blocked on #70–#72.
   scope, which blocks closing #113 and #116.
 - **Event log growth:** after #168 the log is unbounded until #167.
 - **Windows 3.11–3.14 and adapters on 3.13:** covered by the completed CI
-  matrix on code head `611acce`; consult PR #171 for the latest head's checks.
+  matrix on code head `611acce`; consult PR #172 for the latest head's checks.
 - **Carried from #170:** Linux rootless/SELinux and power loss are not tested.
 
 ## Suggested closure
