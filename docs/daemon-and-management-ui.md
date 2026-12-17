@@ -583,7 +583,9 @@ anonymous caller), and session ID. Later requests with a different mode get
 `409 session_mode_changed`; a request omitting a previously restricted mode
 also gets `409`. Start a new session to change mode. An explicit mode without a
 session ID gets `400 session_id_required`, and an unknown value gets `400
-invalid_session_mode`.
+invalid_session_mode`. A single empty mode header means omission, not privacy.
+Repeat neither the mode nor the session ID header: duplicates return `400
+invalid_session_context` before binding, regardless of order.
 
 Use the same stable ID when reconnecting to the same session. For MCP, supply
 `--session` or `HOTMEM_SESSION_ID` per conversation if the binding must survive a

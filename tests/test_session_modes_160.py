@@ -209,6 +209,23 @@ def test_http_trace_never_contains_raw_path_or_query(store, hotmem_logs):
     assert "/v1/memory/{memory_id}" in hotmem_logs.text
 
 
+@pytest.mark.parametrize(
+    "extra",
+    [
+        [("X-HotMem-Session-Mode", ""), ("x-hotmem-session-mode", "amnesia")],
+        [("X-HotMem-Session-Mode", "read-only"), ("x-hotmem-session-mode", "amnesia")],
+        [("x-hotmem-session-id", "other")],
+    ],
+)
+def test_ambiguous_session_headers_never_bind_or_write(store, extra):
+    headers = [("X-HotMem-Session-Id", "ambiguous"), *extra]
+    for path in ("/v1/add", "/v1/search"):
+        response = store.post(path, headers=headers, json={"identifier": "probe", "fact": QUERY})
+        assert response.status_code == 400
+        assert QUERY not in response.text
+    assert store.get("/v1/health", headers=_hdr("amnesia", "ambiguous")).status_code == 403
+
+
 def test_mode_requires_a_session_and_a_known_value(store):
     no_session = store.post(
         "/v1/search", headers={"X-HotMem-Session-Mode": "read-only"}, json={"query": QUERY}

@@ -505,10 +505,12 @@ def create_app(
         # cannot be probed through validation errors, and a changed mode is
         # refused even for malformed requests.
         if request.url.path.startswith("/v1/") and (
-            request.headers.get("x-hotmem-session-mode")
-            or request.headers.get("x-hotmem-session-id")
+            "x-hotmem-session-mode" in request.headers or "x-hotmem-session-id" in request.headers
         ):
             try:
+                for name in ("x-hotmem-session-mode", "x-hotmem-session-id"):
+                    if len(request.headers.getlist(name)) > 1:
+                        raise PolicyError(400, "invalid_session_context", f"duplicate {name} header")
                 ctx = await asyncio.to_thread(_resolve_caller, owned_runtime, request)
                 if (
                     ctx.session_mode == "read-only"
