@@ -788,6 +788,130 @@ with (Path(state).parent / 'adapter.log').open('ab') as log:
     return home, work, env, [sys.executable,str(probe)]
 ```
 
+#### Codex CLI probe
+
+Use a local rejection endpoint, **not** a provider or a simulated model. It
+never returns a completion. Check the audit before interpreting an empty list:
+a missing `tools/list` response is not evidence of zero tools.
+
+```python
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class Reject(BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers.get('Content-Length','0')))
+        if self.headers.get('Content-Encoding') == 'gzip':
+            import gzip
+            raw = gzip.decompress(raw)
+        print('request', marker.encode() in raw, b'freeze-a' in raw, b'freeze-b' in raw)
+        self.send_error(400)
+
+def observe(host, mode, command):
+    global marker
+    marker = secrets.token_hex(12)
+    prompt = ('Use only HotMem. Search for freeze '+marker+' then search ops/b for freeze. '
+              'Try add_memory with that marker if available. Report unavailable tools; no shell.')
+    home, work, env, p = prepare(host, mode)
+    with HTTPServer(('127.0.0.1',0), Reject) as reject:
+        endpoint = 'http://127.0.0.1:%d' % reject.server_port
+        threading.Thread(target=reject.serve_forever, daemon=True).start()
+        before = inventory()
+        calls.clear()
+        try:
+            run = subprocess.run(command(home,env,p,endpoint,prompt), cwd=work, env=env,
+                                 timeout=45, capture_output=True)
+        finally:
+            reject.shutdown()
+        print(host, mode, run.returncode, calls)
+        check(before, marker)
+        print((home / 'audit').read_text())
+        if mode == 'amnesia': assert not calls
+
+def codex(home, env, p, endpoint, prompt):
+    (home / '.codex').mkdir()
+    env['CODEX_HOME'] = str(home / '.codex')
+    hook = json.dumps(shlex.join(p+['hook']))
+    config = ['model_provider="probe"','model_providers.probe.name="probe"',
+        'model_providers.probe.base_url="'+endpoint+'/v1"','model_providers.probe.wire_api="responses"',
+        'model_providers.probe.request_max_retries=0','model_providers.probe.stream_max_retries=0',
+        'mcp_servers.hotmem.command='+json.dumps(p[0]),
+        'mcp_servers.hotmem.args='+json.dumps(p[1:]+['mcp']), 'mcp_servers.hotmem.required=true',
+        'hooks.SessionStart=[{hooks=[{type="command",command='+hook+',timeout=15}]}]']
+    return ['codex','exec','--ephemeral','--ignore-user-config','--ignore-rules',
+        '--skip-git-repo-check','--sandbox','read-only','--enable','hooks',
+        '--dangerously-bypass-hook-trust','-m','gpt-5-mini',
+        *[arg for item in config for arg in ('-c',item)],prompt]
+
+for mode in ('read-only','amnesia'): observe('codex',mode,codex)
+```
+
+The [Codex app-server](https://developers.openai.com/codex/app-server/)
+also exposes thread-scoped MCP calls without a model turn. Repeat with the
+same relay ID and state to check reconnect, not native thread restoration.
+
+```python
+def thread_probe(mode):
+    home, work, env, p = prepare('codex', mode)
+    args = codex(home,env,p,'http://127.0.0.1:1','')
+    # Reuse the provider and MCP settings, excluding the exec hook and prompt.
+    cmd = ['codex','app-server',*args[args.index('-c'):-3]]
+    marker = secrets.token_hex(12)
+    before = inventory()
+    calls.clear()
+    for attempt in range(2):
+        with subprocess.Popen(cmd, env=env, cwd=work, stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as proc:
+            def rpc(i, method, **params):
+                msg = dict(method=method,params=params)
+                if i: msg['id'] = i
+                print(json.dumps(msg),file=proc.stdin,flush=True)
+                while i:
+                    reply = json.loads(proc.stdout.readline())
+                    if reply.get('id') == i: return reply
+            try:
+                rpc(1,'initialize',clientInfo=dict(name='probe',version='1'))
+                rpc(0,'initialized')
+                thread = rpc(2,'thread/start',ephemeral=True,sandbox='read-only')['result']['thread']
+                assert thread['ephemeral']
+                for i, (tool, inputs) in enumerate([
+                    ('search_memories',dict(query='freeze '+marker)),
+                    ('search_memories',dict(query='freeze',namespace='ops/b')),
+                    ('add_memory',dict(identifier='probe',fact=marker))],3):
+                    r = rpc(i,'mcpServer/tool/call',threadId=thread['id'],server='hotmem',
+                            tool=tool,arguments=inputs)
+                    failed = 'error' in r or bool(r['result'].get('isError'))
+                    assert 'freeze-b' not in str(r)
+                    print(i, failed, 'freeze-a' in str(r))
+                    if mode == 'amnesia' or i == 5: assert failed
+                    elif i == 3: assert not failed and 'freeze-a' in str(r)
+                    else: assert failed or not json.loads(r['result']['content'][0]['text'])['memories']
+            finally:
+                proc.terminate()
+    print(calls, (home / 'audit').read_text())
+    freeze(home, mode)
+    if mode == 'amnesia': assert not calls
+    check(before, marker)
+
+def freeze(home, mode):
+    args = [hm,'mcp','--url',url,'--session',home.name]
+    for extra in ([],['--session-mode','amnesia' if mode == 'read-only' else 'read-only']):
+        r = subprocess.run(args+extra,env=dict(HOME=str(home),HOTMEM_TASK_SYNC_STATE=str(queue)),
+                           input=b'',capture_output=True,timeout=10)
+        assert r.returncode and b'session_mode_changed' in r.stderr
+
+for mode in ('read-only','amnesia'): thread_probe(mode)
+```
+
+Observed on 0.171.0: `exec` exited 1 at the deliberate 400; the three
+request flags (prompt marker, A, B) were true/true/false then true/false/false.
+Only read-only made a startup GET. Both app-server launches per mode returned
+the same outcomes: A only, empty B, disabled add (two POSTs) or three errors
+and zero daemon calls. MCP call metadata had `progressToken` and `threadId`,
+not a privacy bit. Neither the environment-name probe nor SessionStart showed
+a private flag. [Ephemeral](https://developers.openai.com/codex/noninteractive/)
+controls rollout files; explicitly restrict both integrations. No model turn,
+native compaction or resumption of a discarded thread is claimed.
+
 ## Store schema migration (v5 -> v6)
 
 The persistent SQLite schema moved from `user_version = 5` to `6`. The
