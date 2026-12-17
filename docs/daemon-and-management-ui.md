@@ -610,29 +610,48 @@ daemon authentication and disclosure policy must apply. Embedded MCP does not
 apply the daemon policy; `--namespace` scopes its local list and search.
 
 **Host signals.** These modes describe HotMem's data handling only; they do
-not change what the host application retains. Recorded on 2026-12-13 for the
-versions installed on the qualification machine (macOS arm64):
+not change what the host or model provider retains. CLI observations are from
+2026-12-17 on macOS 27.2.1 arm64; desktop inventory is from 2026-12-13.
 
 | Host | Version | Temporary/private signal found in `--help` | Reaches HotMem? | HotMem handling |
 | --- | --- | --- | --- | --- |
-| Codex CLI | `codex-cli 0.171.0` | `codex exec --ephemeral` ("Run without persisting session files to disk") | No documented hook or MCP field; not verified in a live session | Explicit `--session-mode` required; not automatic |
-| Claude Code CLI | `2.1.292` | `--no-session-persistence` (`--print` only) | No documented hook or MCP field; not verified in a live session | Explicit `--session-mode` required; not automatic |
+| Codex CLI | `codex-cli 0.171.0` | `codex exec --ephemeral` | No documented field observed in startup hook or MCP; app-server `thread.ephemeral` is not MCP metadata | Explicit mode required |
+| Claude Code CLI | `2.1.292` | `--no-session-persistence` (`--print` only) | No documented field observed in startup hook or MCP discovery; tool-call metadata not tested | Explicit mode required |
 | Claude Desktop | `19.9903.1` | Not qualified | Not qualified | Explicit relay `--session-mode`; automatic handling unsupported |
 | ChatGPT desktop (Codex app surface) | `26.1209.22210` | Not qualified | Not qualified | Explicit relay `--session-mode`; automatic handling unsupported |
 
-Until a live run shows a host passing a private-session signal to MCP servers
-or hooks, HotMem supports no automatic private-mode mapping. Configure a
-restricted relay or hook command for private sessions. The live per-host runs
-that #160 requires are tracked in `docs/release-acceptance-v028-review.md`.
+Automatic mapping is unsupported. Set the same explicit mode on **every**
+relay and hook, including flush, before startup. Do not attach an unrestricted
+connection alongside it. A no-contact amnesia relay cannot register its ID
+with the daemon: an independent HTTP client must also carry the restriction.
+Changing caller, ID or sidecar is not a supported reconnect. See the
+[sanitized results](release-acceptance-v028-review.md#private-host-output).
 
 ### Disposable private-session check
 
-On macOS, run `uv sync --frozen --extra dev --extra mcp` and use the resulting
-Python in a fresh interpreter. Run the Python blocks in order. This uses a
+On macOS, verify `codex --version`, `codex exec --help`, `claude --version`
+and `claude --help`. Review the five Python blocks below before executing them.
+Run only in a trusted checkout with the indicated versions. This uses a
 fresh loopback port, hash retrieval, synthetic credentials and an empty HOME.
 Keep host profiles outside `data`; never dump environment values or raw host
-streams. Stop on a failed assertion. In a `finally` block call `stop()` (or
-exit the interpreter) to stop the server and remove the temporary directory.
+streams. Stop on a failed assertion or missing audit event. From the repo root:
+
+```sh
+uv sync --frozen --extra dev --extra mcp
+.venv/bin/python -I -c 'from pathlib import Path
+guide = Path("docs/daemon-and-management-ui.md").read_text(encoding="utf-8")
+section = guide.split("### Disposable private-session check\n", 1)[1].split("\n## Store schema migration", 1)[0]
+blocks = section.split("```python\n")[1:]
+assert len(blocks) == 5
+try:
+    for block in blocks: exec(block.split("```", 1)[0])
+finally:
+    if "stop" in globals(): stop()'
+```
+
+The runner stops the server and deletes the temporary profiles and data.
+If interrupted, remove only that invocation's temporary directory. The probe
+is development tooling, not a host plugin. Never use real data with it.
 
 ```python
 import contextlib, hashlib, json, os, secrets, socket, sqlite3, subprocess, sys

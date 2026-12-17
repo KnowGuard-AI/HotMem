@@ -26,7 +26,7 @@ follow-up fixes and current disposition supersede earlier closure guidance:
 | #165 | `test_credential_boundaries.py`, MCP validation, and handoff prepare/verify tests cover exported tombstones, denial of raw attachments under restrictive policy, credential-bearing keys, traces, consent truncation, and validation diagnostics. | Locally verified for covered credential shapes and tested boundaries; CI passed at code head `611acce`; keep open pending review. Direct `allow` is unchanged. |
 | #166 | Correction, delta and memory-view tests cover archive updates, restore with a matching predecessor tombstone, scoped ranking, withheld lineage, and caller-selected IDs that collide with inaccessible rows. | The scoped ID fix is locally verified; CI passed at code head `611acce`; keep open pending review. Other restore formats may require the matching tombstone in the receiver. |
 | #168 | Hygiene regression proves scoped callers cannot see management bundle diagnostics and hygiene does not initialize a session sidecar. | Locally verified; CI passed at code head `611acce`; keep open pending review. |
-| #160 | Session and CLI tests cover stable IDs across restart, hook preflight, retry migration, namespace filtering and route-template logs. | Live Claude/Codex hosts remain unverified. File-backed deployments must retain their mode sidecars; in-memory deployments cannot persist bindings across restart. |
+| #160 | See [private host output](#private-host-output) for real CLI sessions and separate boundary tests. | Partial: Claude startup and discovery, not provider-selected tool calls. Preserve file-backed mode sidecars; in-memory bindings do not survive restart. |
 | #113–#117 | Contract suite exercises a daemon and stdio relay; it compares revocation, failure diagnostics, durable state and per-hit provenance. Handoff verifies the bytes it consumes and exposes recorded consent, not vendor approval. | Shared contract only; no new third-party platform qualified. |
 
 After the #166 scoped-ID fix, 82 tests across memory views, corrections, session modes, platform contracts and credential boundaries passed; Ruff and whitespace checks passed. The Windows portability follow-up then passed 5 focused tests, Ruff, and the complete Windows 3.11–3.14 CI matrix at `611acce`.
@@ -100,12 +100,65 @@ noise for this machine (single runs; not a stable estimate).
 
 | # | Acceptance bullet | Evidence | Status |
 |---|---|---|---|
-| 160-1 | Actual Codex and Claude app versions tested; signal and path recorded | Installed versions and `--help`-documented flags recorded in `daemon-and-management-ui.md#private-session-modes-160` (Codex CLI 0.171.0 `--ephemeral`; Claude Code 2.1.292 `--no-session-persistence`; Claude Desktop 19.9903.1; ChatGPT 26.1209.22210) | **Not verified**: no live session run |
+| 160-1 | Versioned host signal and path | [CLI observations](#private-host-output) and [explicit fallback](daemon-and-management-ui.md#private-session-modes-160) | Real startup and discovery; no documented output signal observed. Claude call metadata outstanding. |
 | 160-2 | Amnesia: no recall or session-derived writes via MCP, HTTP/SDK, hooks, compaction, reconnect or retry queue | `test_session_modes_160.py`: every read and mutation route returns 403 with an unchanged durable capture; relay lists no tools and never contacts the daemon; embedded MCP opens and creates nothing (also observed with the installed wheel); task-sync makes no daemon call and creates no retry queue across startup, write and compaction hooks and flush | Verified (code) |
 | 160-3 | Read-only: authorized recall works, every mutation rejected, nothing of the session persisted in events, logs or queues | Same file: 15 mutation routes rejected before routing; durable capture and logs unchanged; relay hides write tools; task-sync recall on startup, compact and resume with no queue and no rows | Verified (code) |
 | 160-4 | Unauthorized namespace unreadable in read-only mode | `test_read_only_keeps_unauthorized_namespaces_unreadable` | Verified |
 | 160-5 | Mode cannot change silently; hosts without a signal need explicit mode or are documented unsupported | `test_mode_is_frozen_for_the_session` (409 on change or drop; reconnect allowed); the hook mode comes from config, never the payload; the docs state that no host signal is mapped | Verified (code and docs) |
-| 160-6 | Reproducible setup and observed app/version evidence | Commands are documented | **Not verified**: needs live host runs |
+| 160-6 | Reproducible setup and observed app/version evidence | [Runbook](daemon-and-management-ui.md#disposable-private-session-check) and below | Partial; no successful Claude model turn |
+
+#### Private host output
+
+2026-12-17, macOS 27.2.1 (26B131), arm64. Base [#171](https://github.com/KnowGuard-AI/HotMem/pull/171)
+`448a30e`; final code `63a4fc1`, Python 3.11.9, installed 0.2.7 development
+wheel with MCP 1.30.0, SHA-256
+`fd1031e8234fb062732c7f08724e50dca835fe9dff9aaa66781680ede51508cc`.
+This section is the sanitized transcript. No provider or inference was used:
+the actual CLIs sent synthetic prompts to a loopback HTTP 400 endpoint (exit
+1 by design). Model names are request settings, not successful inference.
+Codex app-server additionally ran actual thread-scoped tool calls without a turn.
+
+| Host / mode | Provider / model / cost | Startup and relay | Scope, attempts and reconnect |
+| --- | --- | --- | --- |
+| Codex CLI 0.171.0 read-only | None / `gpt-5-mini` / $0 | GET 200, A only in outgoing request, five read tools | Two ephemeral app-server threads, same relay ID: search A only, B empty (both 200), hidden add explicitly called and rejected each time |
+| Codex CLI 0.171.0 amnesia | None / `gpt-5-mini` / $0 | Empty context and tool list, zero daemon calls | Same three calls rejected twice; no daemon traffic |
+| Claude Code 2.1.292 read-only | None / `claude-haiku-4-5` / $0 | Five read tools; add hidden, not invoked | Two launches with one UUID: allowed hook GET 200, outside hook GET 403, A only in outgoing request |
+| Claude Code 2.1.292 amnesia | None / `claude-haiku-4-5` / $0 | Empty tool list, both hooks silent | Both launches: neither seed in outgoing request, zero daemon calls |
+
+```text
+SessionStart common keys: cwd hook_event_name session_id source transcript_path
+Codex extra keys: model permission_mode; tools/call _meta: progressToken threadId
+Claude server/discover _meta: protocolVersion clientCapabilities clientInfo (MCP namespaced)
+initialize: capabilities clientInfo protocolVersion; candidate privacy env names: []
+read-only: search_memories list_memories memory_health handoff_inspect handoff_verify
+amnesia: []
+store dump SHA-256 before and after every probe:
+9c19ba1fe84ed778af9c8afd132b6cb3e1fbdb5ff83574e2bc5532e404e5cb9e
+daemon sidecar: 2 unrestricted seeds -> also 4 read-only including smoke
+host sidecar: absent -> 4 read-only and 4 amnesia bindings
+```
+
+Hashes vary with fresh seeds. Rows and events unchanged; no queue created,
+no session marker or token in scanned data, no recalled seed in adapter or
+daemon logs or mode sidecars. Omitted and changed modes failed with
+`session_mode_changed` on relay restart. The selected native Claude binary
+launched directly; no loader repair or library replacement was needed.
+No desktop GUI, native compaction, resumed private transcript or provider
+retention guarantee. The absence of a field on these paths is not a promise
+about future hosts. See [Codex hooks](https://developers.openai.com/codex/hooks/),
+[MCP](https://developers.openai.com/codex/mcp/), [Claude hooks](https://code.claude.com/docs/en/hooks)
+and [Claude environment](https://code.claude.com/docs/en/env-vars).
+
+For 160-2 through 160-5, `tests/test_session_modes_160.py` separately covers
+synthetic compact/resume events, PostToolUse, flush, offline preflight and
+replay, restart, embedded scope, HTTP and SDK. Not native lifecycle events.
+Malformed private inputs initially echoed via HTTP 422 and both MCP servers;
+unknown tool names reached SDK warnings. Five new cases failed then passed.
+Focused pytest (session modes, MCP, platform contract, credential boundaries,
+API, client, CLI): 165 passed. `uv run --frozen --extra dev --extra mcp --extra okf --extra docs pytest -q --tb=short --show-capture=no`:
+1659 passed, one skipped. Ruff check and format check passed for `src/ tests/`.
+For artifact reproduction, `uv build --wheel`, install the wheel with `[mcp]`
+in a fresh `uv venv`, and use that interpreter for the runbook.
 
 ### #113 roadmap
 
@@ -148,10 +201,19 @@ cases) is in place; #116 bullet 7 is also blocked on #70–#72.
 
 ## Not verified / known limits
 
-- **#160 live host evidence (160-1, 160-6):** no Codex or Claude session has
-  been run in either mode. This needs provider authentication and spending
-  approval. Host `--help` text was recorded; whether any host forwards a
-  private-session flag to MCP servers or hooks was not tested live.
+- **#160 (160-1, 160-6):** Claude print mode has no direct `mcp` tool-call
+  subcommand. A successful model-selected search and examination of its call
+  metadata still require a project Anthropic API credential and confirmed hard
+  provider cap. Neither was available. Do not equate the real startup checks
+  with this missing evidence. For the bounded follow-up only, use `prepare`
+  and `claude` from the runbook once per mode with the same synthetic prompt,
+  remove the loopback URL and placeholder, and supply only the capped project
+  `ANTHROPIC_API_KEY` in the child environment. Do not use the reconnect loop.
+  Keep `--max-budget-usd 0.10`, `claude-haiku-4-5`, 45 seconds, no reruns,
+  search only, $0.20 combined hard limit. CLI checks alone are not a hard cap.
+  Add `--output-format json`, extract only `total_cost_usd` from captured
+  stdout, verify `tools/call` metadata and result flags against the matrix,
+  then `check(before, marker)` and `stop()`. Never retain raw streams.
 - **#160 freeze durability:** file-backed stores persist only mode bindings
   and session fingerprints. Reconnect must use a stable ID and keep the
   sidecar. In-memory stores cannot retain bindings after restart.
