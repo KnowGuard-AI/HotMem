@@ -74,8 +74,20 @@ _trace = get_tracer("mcp_server")
 
 
 class _CredentialSafeServer(Server):
+    session_mode: str | None = None
+
+    async def _get_cached_tool_definition(self, tool_name: str) -> Tool | None:
+        # The SDK logs cache misses with the caller-supplied name before dispatch.
+        if self.session_mode and tool_name not in _TOOL_SCHEMAS:
+            raise ValueError("unknown tool")
+        return await super()._get_cached_tool_definition(tool_name)
+
     def _make_error_result(self, error_message: str):
         # SDK input validation runs before our handlers and can echo values.
+        if self.session_mode == "amnesia":
+            return super()._make_error_result(_AMNESIA_ERROR)
+        if self.session_mode:
+            return super()._make_error_result("Private tool request failed; check the tool schema")
         return super()._make_error_result(scrub(error_message))
 
 
@@ -279,6 +291,7 @@ def create_server(
         active_state.namespace = namespace
 
     server = _CredentialSafeServer("hotmem")
+    server.session_mode = session_mode
 
     @server.list_tools()
     async def list_tools() -> list[Tool]:
@@ -432,6 +445,7 @@ async def _serve_stdio(server: Server) -> None:
 def _amnesia_server() -> Server:
     """An MCP server with no tools whose every call fails (#160)."""
     server = _CredentialSafeServer("hotmem")
+    server.session_mode = "amnesia"
 
     @server.list_tools()
     async def list_tools() -> list[Tool]:
@@ -596,6 +610,7 @@ def create_relay_server(
     if session_mode == "amnesia":
         return _amnesia_server(), owned_client
     server = _CredentialSafeServer("hotmem")
+    server.session_mode = session_mode
 
     @server.list_tools()
     async def list_tools() -> list[Tool]:

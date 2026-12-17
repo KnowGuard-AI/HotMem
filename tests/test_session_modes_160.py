@@ -358,6 +358,39 @@ def _relay(app, mode: str, seen: list[str]):
     return server
 
 
+def test_read_only_http_validation_omits_rejected_content(store):
+    response = store.post("/v1/search", headers=_hdr("read-only"), json={"query": [QUERY]})
+    assert response.status_code == 422
+    assert QUERY not in response.text
+    assert "query" in response.text
+
+
+@pytest.mark.parametrize("relay", [True, False])
+def test_read_only_mcp_validation_omits_rejected_content(store, relay):
+    pytest.importorskip("mcp")
+    from hotmem.mcp_server import create_server
+
+    server = (
+        _relay(store.app_ref, "read-only", [])
+        if relay
+        else create_server(store.db_path, session_mode="read-only")
+    )
+    result = _mcp_call(server, "search_memories", {"query": [QUERY]})
+    assert result.isError
+    assert QUERY not in result.content[0].text
+
+
+@pytest.mark.parametrize("mode", SESSION_MODES)
+def test_private_unknown_tool_does_not_echo_name(store, mode, caplog):
+    seen = []
+    server = _relay(store.app_ref, mode, seen)
+    name = "unknown-tool-canary"
+    result = _mcp_call(server, name, {})
+    assert result.isError and not seen
+    assert name not in caplog.text
+    assert name not in result.content[0].text
+
+
 def test_relay_read_only_hides_writes_and_recalls_through_the_daemon(store):
     seen: list[str] = []
     server = _relay(store.app_ref, "read-only", seen)

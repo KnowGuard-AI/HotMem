@@ -438,6 +438,18 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, exc: RequestValidationError):
+        caller = getattr(request.state, "session_caller", None)
+        if caller is not None and caller.session_mode is not None:
+            # Values, messages and nested map keys can all contain session text.
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "detail": [
+                        {"type": e["type"], "loc": e["loc"][:2], "msg": "Invalid request field"}
+                        for e in exc.errors()
+                    ]
+                },
+            )
         # Pydantic's error input/context can carry rejected credential values.
         from hotmem.handoff.redact import DEFAULT_ENGINE
 
