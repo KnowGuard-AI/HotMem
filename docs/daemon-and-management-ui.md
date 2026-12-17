@@ -661,8 +661,9 @@ app = create_app(db_path=db, base_dir=data, policy=policy, embedder=HashEmbedder
 calls = []
 @app.middleware('http')
 async def count(request, next_handler):
-    calls.append(request.method)
-    return await next_handler(request)
+    response = await next_handler(request)
+    calls.append((request.method,response.status_code))
+    return response
 
 sock = socket.socket()
 sock.bind(('127.0.0.1', 0))
@@ -754,12 +755,13 @@ record(kind=kind, candidates=[k for k in os.environ if any(x in k.upper()
 env = dict(HOME=str(base), HOTMEM_TASK_SYNC_STATE=state, HOTMEM_TOKEN=token)
 args = ['--url',url,'--store-id','store-160','--session-mode',mode]
 with (Path(state).parent / 'adapter.log').open('ab') as log:
-    if kind == 'hook':
+    if kind in ('hook','outside'):
+        if kind == 'outside': args += ['--namespace','ops/b']
         raw = sys.stdin.buffer.read()
         payload = json.loads(raw)
         r = subprocess.run([hm,'task-sync','--client',host,'--task-list-id','probe',*args],
             env=env, input=raw, stdout=subprocess.PIPE, stderr=log)
-        record(event=payload.get('hook_event_name'), keys=sorted(payload), status=r.returncode,
+        record(kind=kind, event=payload.get('hook_event_name'), keys=sorted(payload), status=r.returncode,
                allowed=b'freeze-a' in r.stdout, denied_leak=b'freeze-b' in r.stdout, empty=not r.stdout)
         sys.stdout.buffer.write(r.stdout)
         sys.exit(r.returncode)
@@ -815,17 +817,19 @@ def observe(host, mode, command):
     with HTTPServer(('127.0.0.1',0), Reject) as reject:
         endpoint = 'http://127.0.0.1:%d' % reject.server_port
         threading.Thread(target=reject.serve_forever, daemon=True).start()
-        before = inventory()
-        calls.clear()
+        args = command(home,env,p,endpoint,prompt)
         try:
-            run = subprocess.run(command(home,env,p,endpoint,prompt), cwd=work, env=env,
-                                 timeout=45, capture_output=True)
+            for attempt in range(2 if host == 'claude' else 1):
+                before = inventory()
+                calls.clear()
+                run = subprocess.run(args,cwd=work,env=env,timeout=45,capture_output=True)
+                print(host,mode,attempt,run.returncode,calls,(home / 'audit').read_text())
+                (home / 'audit').unlink()
+                if host == 'claude': freeze(home, mode)
+                check(before,marker)
+                if mode == 'amnesia': assert not calls
         finally:
             reject.shutdown()
-        print(host, mode, run.returncode, calls)
-        check(before, marker)
-        print((home / 'audit').read_text())
-        if mode == 'amnesia': assert not calls
 
 def codex(home, env, p, endpoint, prompt):
     (home / '.codex').mkdir()
@@ -911,6 +915,36 @@ not a privacy bit. Neither the environment-name probe nor SessionStart showed
 a private flag. [Ephemeral](https://developers.openai.com/codex/noninteractive/)
 controls rollout files; explicitly restrict both integrations. No model turn,
 native compaction or resumption of a discarded thread is claimed.
+
+#### Claude Code probe
+
+Use the same rejection endpoint. The synthetic API placeholder below is only
+for loopback. Do not inherit a login, provider variables or project settings.
+
+```python
+def claude(home, env, p, endpoint, prompt):
+    env.update(CLAUDE_CONFIG_DIR=str(home / '.claude'),ANTHROPIC_BASE_URL=endpoint,
+        ANTHROPIC_API_KEY='loopback-only', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',
+        DISABLE_AUTOUPDATER='1')
+    settings = dict(hooks=dict(SessionStart=[dict(hooks=[dict(type='command',
+        command=shlex.join(p+[kind]),timeout=15) for kind in ('hook','outside')])]))
+    servers = dict(mcpServers=dict(hotmem=dict(command=p[0],args=p[1:]+['mcp'])))
+    return ['claude','-p','--no-session-persistence','--session-id',home.name,
+        '--model','claude-haiku-4-5','--max-budget-usd','0.10','--setting-sources','',
+        '--settings',json.dumps(settings),'--strict-mcp-config','--mcp-config',json.dumps(servers),
+        '--tools','','--allowedTools','mcp__hotmem__search_memories','--',prompt]
+
+for mode in ('read-only','amnesia'): observe('claude',mode,claude)
+```
+
+On 2.1.292 the [print-only flag](https://code.claude.com/docs/en/cli-reference)
+did not set `CLAUDE_CODE_SKIP_PROMPT_HISTORY` in these children. That variable
+is a documented host input, not evidence of an output contract. No privacy
+field appeared in SessionStart, discovery or initialization. Both launches
+per UUID reached the deliberate 400 (exit 1); request flags were true/true/false
+in read-only, true/false/false in amnesia. The second hook deliberately requests
+`ops/b`; expect no context from it. This checks startup, not model-selected MCP
+calls, and reopens a restricted connection rather than resuming a transcript.
 
 ## Store schema migration (v5 -> v6)
 
