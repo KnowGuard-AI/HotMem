@@ -586,6 +586,9 @@ session ID gets `400 session_id_required`, and an unknown value gets `400
 invalid_session_mode`. A single empty mode header means omission, not privacy.
 Repeat neither the mode nor the session ID header: duplicates return `400
 invalid_session_context` before binding, regardless of order.
+Ordinary `/v1/hygiene` checks existing bindings without starting a session.
+An explicit restriction binds even on that first diagnostic request, including
+when amnesia denies it. Only the binding sidecar changes, not memory or events.
 
 Use the same stable ID when reconnecting to the same session. For MCP, supply
 `--session` or `HOTMEM_SESSION_ID` per conversation if the binding must survive a

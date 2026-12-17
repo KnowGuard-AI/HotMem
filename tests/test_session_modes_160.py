@@ -145,6 +145,16 @@ def test_amnesia_performs_no_memory_operation(store, durable_state, hotmem_logs)
     assert RECALLED not in hotmem_logs.text
 
 
+@pytest.mark.parametrize("mode", SESSION_MODES)
+def test_explicit_mode_is_frozen_even_when_hygiene_is_first(store, mode, durable_state):
+    before = durable_state(store.db_path)
+    first = store.get("/v1/hygiene", headers=_hdr(mode))
+    assert first.status_code == (403 if mode == "amnesia" else 200)
+    dropped = store.post("/v1/add", headers=_hdr(None), json={"identifier": "x", "fact": QUERY})
+    assert dropped.status_code == 409 and dropped.json()["error"] == "session_mode_changed"
+    assert durable_state(store.db_path) == before
+
+
 def test_mode_is_frozen_for_the_session(store):
     ok = store.post("/v1/search", headers=_hdr("read-only", "s1"), json={"query": QUERY})
     assert ok.status_code == 200
