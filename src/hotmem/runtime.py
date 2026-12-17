@@ -687,13 +687,12 @@ class HotMemRuntime:
                 "a session mode needs X-HotMem-Session-Id so it can stay fixed for the session",
             )
         if ctx.session_id:
-            bound = self._session_modes.bind(
-                (ctx.store_id, ctx.caller_id, ctx.session_id), mode, create=bind_session
+            # A diagnostic-only request may skip registration, never an explicit restriction.
+            self._session_modes.bind(
+                (ctx.store_id, ctx.caller_id, ctx.session_id),
+                mode,
+                create=bind_session or mode is not None,
             )
-            if not bound and mode == "read-only":
-                raise PolicyError(
-                    409, "session_mode_unbound", "initialize the session before reading hygiene"
-                )
         if mode == "amnesia":
             ctx.require_operation("read")  # raises session_amnesia
         return ctx

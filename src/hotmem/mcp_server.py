@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import time
 import uuid
 from pathlib import Path
@@ -74,8 +75,20 @@ _trace = get_tracer("mcp_server")
 
 
 class _CredentialSafeServer(Server):
+    session_mode: str | None = None
+
+    async def _get_cached_tool_definition(self, tool_name: str) -> Tool | None:
+        # The SDK logs cache misses with the caller-supplied name before dispatch.
+        if self.session_mode and tool_name not in _TOOL_SCHEMAS:
+            raise ValueError("unknown tool")
+        return await super()._get_cached_tool_definition(tool_name)
+
     def _make_error_result(self, error_message: str):
         # SDK input validation runs before our handlers and can echo values.
+        if self.session_mode == "amnesia":
+            return super()._make_error_result(_AMNESIA_ERROR)
+        if self.session_mode:
+            return super()._make_error_result("Private tool request failed; check the tool schema")
         return super()._make_error_result(scrub(error_message))
 
 
@@ -279,6 +292,7 @@ def create_server(
         active_state.namespace = namespace
 
     server = _CredentialSafeServer("hotmem")
+    server.session_mode = session_mode
 
     @server.list_tools()
     async def list_tools() -> list[Tool]:
@@ -424,14 +438,37 @@ async def run(
         )
 
 
+def _private_sdk_log(record: logging.LogRecord) -> bool:
+    # MCP 1.x logs raw frames and Pydantic errors before tool dispatch, including
+    # via the root logger. Preserve the level and source, never the payload.
+    if record.name.startswith("mcp.") or "mcp" in Path(record.pathname).parts:
+        record.msg = "Private MCP session: SDK diagnostic withheld"
+        record.args = ()
+        record.exc_info = record.exc_text = record.stack_info = None
+    return True
+
+
 async def _serve_stdio(server: Server) -> None:
-    async with stdio_server() as (read_stream, write_stream):
-        await server.run(read_stream, write_stream, server.create_initialization_options())
+    loggers = []
+    if isinstance(server, _CredentialSafeServer) and server.session_mode:
+        loggers = [
+            logging.getLogger(name)
+            for name in (None, Server.__module__, "mcp.shared.session", "mcp.server.session")
+        ]
+        for logger in loggers:
+            logger.addFilter(_private_sdk_log)
+    try:
+        async with stdio_server() as (read_stream, write_stream):
+            await server.run(read_stream, write_stream, server.create_initialization_options())
+    finally:
+        for logger in loggers:
+            logger.removeFilter(_private_sdk_log)
 
 
 def _amnesia_server() -> Server:
     """An MCP server with no tools whose every call fails (#160)."""
     server = _CredentialSafeServer("hotmem")
+    server.session_mode = "amnesia"
 
     @server.list_tools()
     async def list_tools() -> list[Tool]:
@@ -596,6 +633,7 @@ def create_relay_server(
     if session_mode == "amnesia":
         return _amnesia_server(), owned_client
     server = _CredentialSafeServer("hotmem")
+    server.session_mode = session_mode
 
     @server.list_tools()
     async def list_tools() -> list[Tool]:

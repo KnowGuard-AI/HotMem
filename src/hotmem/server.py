@@ -438,6 +438,18 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, exc: RequestValidationError):
+        caller = getattr(request.state, "session_caller", None)
+        if caller is not None and caller.session_mode is not None:
+            # Values, messages and nested map keys can all contain session text.
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "detail": [
+                        {"type": e["type"], "loc": e["loc"][:2], "msg": "Invalid request field"}
+                        for e in exc.errors()
+                    ]
+                },
+            )
         # Pydantic's error input/context can carry rejected credential values.
         from hotmem.handoff.redact import DEFAULT_ENGINE
 
@@ -493,10 +505,14 @@ def create_app(
         # cannot be probed through validation errors, and a changed mode is
         # refused even for malformed requests.
         if request.url.path.startswith("/v1/") and (
-            request.headers.get("x-hotmem-session-mode")
-            or request.headers.get("x-hotmem-session-id")
+            "x-hotmem-session-mode" in request.headers or "x-hotmem-session-id" in request.headers
         ):
             try:
+                for name in ("x-hotmem-session-mode", "x-hotmem-session-id"):
+                    if len(request.headers.getlist(name)) > 1:
+                        raise PolicyError(
+                            400, "invalid_session_context", f"duplicate {name} header"
+                        )
                 ctx = await asyncio.to_thread(_resolve_caller, owned_runtime, request)
                 if (
                     ctx.session_mode == "read-only"

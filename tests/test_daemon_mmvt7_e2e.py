@@ -738,6 +738,7 @@ def test_mmvt7_two_harness_mcp_incident_decision_and_full_route_isolation(tmp_pa
     ):
         params = StdioServerParameters(
             command=executable,
+            env={"HOTMEM_TASK_SYNC_STATE": str(tmp_path / "tasks")},
             args=[
                 "mcp",
                 "--url",

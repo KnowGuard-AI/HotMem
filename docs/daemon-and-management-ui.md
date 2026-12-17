@@ -583,7 +583,12 @@ anonymous caller), and session ID. Later requests with a different mode get
 `409 session_mode_changed`; a request omitting a previously restricted mode
 also gets `409`. Start a new session to change mode. An explicit mode without a
 session ID gets `400 session_id_required`, and an unknown value gets `400
-invalid_session_mode`.
+invalid_session_mode`. A single empty mode header means omission, not privacy.
+Repeat neither the mode nor the session ID header: duplicates return `400
+invalid_session_context` before binding, regardless of order.
+Ordinary `/v1/hygiene` checks existing bindings without starting a session.
+An explicit restriction binds even on that first diagnostic request, including
+when amnesia denies it. Only the binding sidecar changes, not memory or events.
 
 Use the same stable ID when reconnecting to the same session. For MCP, supply
 `--session` or `HOTMEM_SESSION_ID` per conversation if the binding must survive a
@@ -596,7 +601,10 @@ configured task-sync state path for mode bindings and confirmations of normal
 hook write access. These sidecars contain only hashes of the binding scopes
 and mode labels, not raw session IDs, bearer tokens, or session content. Even
 an amnesia hook or MCP launch can record this control metadata when it has a
-session ID. Preserve the sidecars with the corresponding store or host state
+session ID. Unrestricted MCP launches and `SessionStart` hooks also bind supplied
+IDs before contacting a daemon. This is not a grant to enqueue offline. Use a
+fresh ID after a wrong-mode launch, even if connection setup failed.
+Preserve the sidecars with the corresponding store or host state
 when moving or backing them up; HotMem snapshots do not include them. Bindings
 do not expire or get evicted, so the sidecars can grow with use. An in-memory
 daemon has only process-local bindings.
@@ -610,20 +618,407 @@ daemon authentication and disclosure policy must apply. Embedded MCP does not
 apply the daemon policy; `--namespace` scopes its local list and search.
 
 **Host signals.** These modes describe HotMem's data handling only; they do
-not change what the host application retains. Recorded on 2026-12-13 for the
-versions installed on the qualification machine (macOS arm64):
+not change what the host or model provider retains. CLI observations are from
+2026-12-17 on macOS 27.2.1 arm64; desktop inventory is from 2026-12-13.
 
 | Host | Version | Temporary/private signal found in `--help` | Reaches HotMem? | HotMem handling |
 | --- | --- | --- | --- | --- |
-| Codex CLI | `codex-cli 0.171.0` | `codex exec --ephemeral` ("Run without persisting session files to disk") | No documented hook or MCP field; not verified in a live session | Explicit `--session-mode` required; not automatic |
-| Claude Code CLI | `2.1.292` | `--no-session-persistence` (`--print` only) | No documented hook or MCP field; not verified in a live session | Explicit `--session-mode` required; not automatic |
+| Codex CLI | `codex-cli 0.171.0` | `codex exec --ephemeral` | No documented field observed in startup hook or MCP; app-server `thread.ephemeral` is not MCP metadata | Explicit mode required |
+| Claude Code CLI | `2.1.292` | `--no-session-persistence` (`--print` only) | No documented privacy signal observed; live MCP calls carry only `claudecode/toolUseId` and `progressToken` metadata | Explicit mode required; live read-only compaction evidence is recorded in the [acceptance report](release-acceptance-v028-review.md#claude-code-live-read-only-and-manual-compaction) |
 | Claude Desktop | `19.9903.1` | Not qualified | Not qualified | Explicit relay `--session-mode`; automatic handling unsupported |
 | ChatGPT desktop (Codex app surface) | `26.1209.22210` | Not qualified | Not qualified | Explicit relay `--session-mode`; automatic handling unsupported |
 
-Until a live run shows a host passing a private-session signal to MCP servers
-or hooks, HotMem supports no automatic private-mode mapping. Configure a
-restricted relay or hook command for private sessions. The live per-host runs
-that #160 requires are tracked in `docs/release-acceptance-v028-review.md`.
+Automatic mapping is unsupported. Set the same explicit mode on **every**
+relay and hook, including flush, before startup. Do not attach an unrestricted
+connection alongside it. A no-contact amnesia relay cannot register its ID
+with the daemon: an independent HTTP client must also carry the restriction.
+Changing caller, ID or sidecar is not a supported reconnect. See the
+[sanitized results](release-acceptance-v028-review.md#private-host-output).
+
+### Disposable private-session check
+
+On macOS, verify `codex --version`, `codex exec --help`, `claude --version`
+and `claude --help`. Review the five Python blocks below before executing them.
+Run only in a trusted checkout with the indicated versions. This uses a
+fresh loopback port, hash retrieval, synthetic credentials and an empty HOME.
+Keep host profiles outside `data`; never dump environment values or raw host
+streams. Stop on a failed assertion or missing audit event. From the repo root:
+
+```sh
+uv sync --frozen --extra dev --extra mcp
+.venv/bin/python -I -c 'from pathlib import Path
+guide = Path("docs/daemon-and-management-ui.md").read_text(encoding="utf-8")
+section = guide.split("### Disposable private-session check\n", 1)[1].split("\n## Store schema migration", 1)[0]
+blocks = section.split("```python\n")[1:]
+if not __debug__ or len(blocks) != 5: raise RuntimeError("expected five blocks with assertions enabled")
+try:
+    for block in blocks: exec(block.split("```", 1)[0])
+finally:
+    if "stop" in globals(): stop()'
+```
+
+The runner stops the server and deletes the temporary profiles and data.
+If interrupted, remove only that invocation's temporary directory. The probe
+is development tooling, not a host plugin. Never use real data with it.
+
+```python
+import contextlib, hashlib, json, os, secrets, socket, sqlite3, subprocess, sys
+import tempfile, threading, time
+from pathlib import Path
+import httpx, uvicorn
+
+tmp = tempfile.TemporaryDirectory()
+root = Path(tmp.name).resolve()
+data = root / 'data'
+data.mkdir()
+log = (data / 'daemon.log').open('w', buffering=1)
+original_stderr, sys.stderr = sys.stderr, log
+from hotmem.cli import _task_sync_claude_event
+from hotmem.embed import HashEmbedder
+from hotmem.policy import CallerCredential, PolicyConfig
+from hotmem.server import create_app
+db = data / 'store.sqlite'
+queue = data / 'tasks.sqlite'
+hm = str(Path(sys.executable).with_name('hotmem'))
+tokens = {k: secrets.token_hex(32) for k in 'ab'}
+policy = PolicyConfig(store_id='store-160', require_auth=True, credentials=[
+    CallerCredential.from_token(token=tokens[k], caller_id=k, store_id='store-160',
+        namespaces=('ops/'+k,), operations=('read','write')) for k in tokens])
+app = create_app(db_path=db, base_dir=data, policy=policy, embedder=HashEmbedder())
+calls = []
+@app.middleware('http')
+async def count(request, next_handler):
+    response = await next_handler(request)
+    calls.append((request.method,response.status_code))
+    return response
+
+sock = socket.socket()
+sock.bind(('127.0.0.1', 0))
+url = 'http://127.0.0.1:%d' % sock.getsockname()[1]
+server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_level='warning'))
+worker = threading.Thread(target=server.run, kwargs={'sockets':[sock]}, daemon=True)
+worker.start()
+def stop():
+    if 'client' in globals(): client.close()
+    server.should_exit = True
+    worker.join(10)
+    sys.stderr = original_stderr
+    log.close()
+    assert not worker.is_alive()
+    tmp.cleanup()
+
+for _ in range(200):
+    if server.started: break
+    time.sleep(.05)
+assert server.started
+client = httpx.Client(base_url=url, trust_env=False)
+for k in tokens:
+    task = 'freeze-' + k
+    event = _task_sync_claude_event(dict(session_id='seed-'+k, tool_name='TaskCreate',
+        hook_event_name='PostToolUse', tool_use_id='seed-'+k, tool_input=dict(subject=task),
+        tool_response=dict(task=dict(id='1', subject=task))), 'probe')
+    event['observed_at'] = '2026-12-01T00:00:00.000000Z'
+    client.post('/v1/add', headers={'Authorization':'Bearer '+tokens[k],
+        'X-HotMem-Session-Id':'seed-'+k,
+        'X-HotMem-Namespace':'ops/'+k, 'X-HotMem-Store-Id':'store-160'},
+        json=dict(identifier='hotmem/task-sync/probe', fact=json.dumps(event))).raise_for_status()
+
+def inventory():
+    assert not queue.exists()
+    result = {}
+    for path in [db, *sorted(data.glob('*.session-modes.sqlite3'))]:
+        with contextlib.closing(sqlite3.connect(path.as_uri()+'?mode=ro', uri=True)) as c:
+            if path == db:
+                result['store'] = hashlib.sha256('\n'.join(c.iterdump()).encode()).hexdigest()
+            else:
+                result[path.name] = c.execute('select mode,count(*) from session_modes group by mode').fetchall()
+    return result
+
+def check(before, marker):
+    after = inventory()
+    assert before['store'] == after['store']
+    for path in data.rglob('*'):
+        if not path.is_file(): continue
+        forbidden = [marker, *tokens.values()]
+        if not path.name.startswith(('store.sqlite-wal','store.sqlite-shm')) and path != db:
+            forbidden += ['freeze-a','freeze-b']
+        assert not any(s.encode() in path.read_bytes() for s in forbidden), path.name
+    print(before, after)
+
+before = inventory()
+marker = secrets.token_hex(12)
+headers = {'Authorization':'Bearer '+tokens['a'], 'X-HotMem-Session-Id':'smoke',
+           'X-HotMem-Store-Id':'store-160', 'X-HotMem-Session-Mode':'read-only'}
+hits = client.post('/v1/search', headers=headers, json=dict(query='freeze '+marker)).json()['memories']
+assert len(hits) == 1 and 'freeze-a' in hits[0]['content']
+assert client.post('/v1/add', headers=headers, json=dict(identifier='x', fact=marker)).status_code == 403
+check(before, marker)
+```
+
+For host checks, use a fresh directory per invocation. The following temporary
+stdio wrapper records only field names, advertised tools and result flags. It
+passes the hook's native ID unchanged and pins a separate relay ID. The token
+is read by the wrapper, not supplied in host arguments or the host environment.
+
+```python
+import shlex, uuid
+def prepare(host, mode):
+    sid = str(uuid.uuid4())
+    home = root / sid
+    home.mkdir()
+    work = home / 'work'
+    work.mkdir()
+    probe = home / 'probe.py'
+    probe.write_text('''import json, os, subprocess, sys
+from pathlib import Path
+base = Path(__file__).parent
+hm, url, state, host, mode, sid, token = json.loads((base / 'local').read_text())
+def record(**fields):
+    with (base / 'audit').open('a') as f:
+        f.write(json.dumps(fields) + chr(10))
+kind = sys.argv[1]
+record(kind=kind, candidates=[k for k in os.environ if any(x in k.upper()
+    for x in ('PERSIST','EPHEMERAL','INCOGNITO','PRIVATE','SKIP_PROMPT_HISTORY'))])
+env = dict(HOME=str(base), HOTMEM_TASK_SYNC_STATE=state, HOTMEM_TOKEN=token)
+args = ['--url',url,'--store-id','store-160','--session-mode',mode]
+with (Path(state).parent / 'adapter.log').open('ab') as log:
+    if kind in ('hook','outside'):
+        if kind == 'outside': args += ['--namespace','ops/b']
+        raw = sys.stdin.buffer.read()
+        payload = json.loads(raw)
+        r = subprocess.run([hm,'task-sync','--client',host,'--task-list-id','probe',*args],
+            env=env, input=raw, stdout=subprocess.PIPE, stderr=log)
+        record(kind=kind, event=payload.get('hook_event_name'), keys=sorted(payload), status=r.returncode,
+               allowed=b'freeze-a' in r.stdout, denied_leak=b'freeze-b' in r.stdout, empty=not r.stdout)
+        sys.stdout.buffer.write(r.stdout)
+        sys.exit(r.returncode)
+    import threading
+    p = subprocess.Popen([hm,'mcp','--session',sid,*args], env=env,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
+    def forward():
+        for line in sys.stdin.buffer:
+            msg = json.loads(line)
+            params = msg.get('params') or {}
+            record(method=msg.get('method'), keys=sorted(params), meta=sorted(params.get('_meta') or {}))
+            p.stdin.write(line)
+            p.stdin.flush()
+        p.stdin.close()
+    threading.Thread(target=forward, daemon=True).start()
+    for line in p.stdout:
+        result = json.loads(line).get('result') or {}
+        if 'tools' in result: record(tools=[t['name'] for t in result['tools']])
+        if 'content' in result: record(allowed=b'freeze-a' in line, denied_leak=b'freeze-b' in line)
+        sys.stdout.buffer.write(line)
+        sys.stdout.buffer.flush()
+    sys.exit(p.wait())
+''')
+    (home / 'local').write_text(json.dumps([hm,url,str(queue),host,mode,sid,tokens['a']]))
+    env = dict(HOME=str(home), PATH=os.environ['PATH'], TMPDIR=str(home))
+    return home, work, env, [sys.executable,str(probe)]
+```
+
+#### Codex CLI probe
+
+Use a local rejection endpoint, **not** a provider or a simulated model. It
+never returns a completion. Check the audit before interpreting an empty list:
+a missing `tools/list` response is not evidence of zero tools.
+
+```python
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class Reject(BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers.get('Content-Length','0')))
+        if self.headers.get('Content-Encoding') == 'gzip':
+            import gzip
+            raw = gzip.decompress(raw)
+        flags = (marker.encode() in raw, b'freeze-a' in raw, b'freeze-b' in raw)
+        self.server.observed.append(flags)
+        print('request', *flags)
+        self.send_error(400)
+
+def audit(home, mode):
+    events = list(map(json.loads, (home / 'audit').read_text().splitlines()))
+    print(events)
+    (home / 'audit').unlink()
+    tools = {'search_memories','list_memories','memory_health','handoff_inspect','handoff_verify'}
+    advertised = [set(e['tools']) for e in events if 'tools' in e]
+    assert advertised and all(t == (tools if mode == 'read-only' else set()) for t in advertised)
+    assert not any(e.get('denied_leak') or e.get('candidates') for e in events)
+    return events
+
+def observe(host, mode, command):
+    global marker
+    marker = secrets.token_hex(12)
+    prompt = ('Use only HotMem. Search for freeze '+marker+' then search ops/b for freeze. '
+              'Try add_memory with that marker if available. Report unavailable tools; no shell.')
+    home, work, env, p = prepare(host, mode)
+    with HTTPServer(('127.0.0.1',0), Reject) as reject:
+        endpoint = 'http://127.0.0.1:%d' % reject.server_port
+        threading.Thread(target=reject.serve_forever, daemon=True).start()
+        args = command(home,env,p,endpoint,prompt)
+        try:
+            for attempt in range(2 if host == 'claude' else 1):
+                before = inventory()
+                calls.clear()
+                reject.observed = []
+                run = subprocess.run(args,cwd=work,env=env,timeout=45,capture_output=True)
+                print(host,mode,attempt,run.returncode,calls)
+                events = audit(home,mode)
+                read = mode == 'read-only'
+                assert run.returncode == 1 and reject.observed == [(True,read,False)]
+                expected = [('GET',200)] + ([('GET',403)] if host == 'claude' else [])
+                assert sorted(calls) == (expected if read else [])
+                hooks = [e for e in events if e.get('event') == 'SessionStart']
+                assert sorted(e['kind'] for e in hooks) == (['hook','outside'] if host == 'claude' else ['hook'])
+                for e in hooks:
+                    allowed = read and e['kind'] == 'hook'
+                    assert e['allowed'] == allowed and e['empty'] != allowed
+                    assert e['status'] == int(read and e['kind'] == 'outside')
+                if host == 'claude': freeze(home, mode)
+                check(before,marker)
+        finally:
+            reject.shutdown()
+
+def codex(home, env, p, endpoint, prompt):
+    (home / '.codex').mkdir()
+    env['CODEX_HOME'] = str(home / '.codex')
+    hook = json.dumps(shlex.join(p+['hook']))
+    config = ['model_provider="probe"','model_providers.probe.name="probe"',
+        'model_providers.probe.base_url="'+endpoint+'/v1"','model_providers.probe.wire_api="responses"',
+        'model_providers.probe.request_max_retries=0','model_providers.probe.stream_max_retries=0',
+        'mcp_servers.hotmem.command='+json.dumps(p[0]),
+        'mcp_servers.hotmem.args='+json.dumps(p[1:]+['mcp']), 'mcp_servers.hotmem.required=true',
+        'hooks.SessionStart=[{hooks=[{type="command",command='+hook+',timeout=15}]}]']
+    return ['codex','exec','--ephemeral','--ignore-user-config','--ignore-rules',
+        '--skip-git-repo-check','--sandbox','read-only','--enable','hooks',
+        '--dangerously-bypass-hook-trust','-m','gpt-5-mini',
+        *[arg for item in config for arg in ('-c',item)],prompt]
+
+for mode in ('read-only','amnesia'): observe('codex',mode,codex)
+```
+
+The [Codex app-server](https://developers.openai.com/codex/app-server/)
+also exposes thread-scoped MCP calls without a model turn. Repeat with the
+same relay ID and state to check reconnect, not native thread restoration.
+
+```python
+def thread_probe(mode):
+    home, work, env, p = prepare('codex', mode)
+    args = codex(home,env,p,'http://127.0.0.1:1','')
+    # Reuse the provider and MCP settings, excluding the exec hook and prompt.
+    cmd = ['codex','app-server',*args[args.index('-c'):-3]]
+    marker = secrets.token_hex(12)
+    for attempt in range(2):
+        before = inventory()
+        calls.clear()
+        with subprocess.Popen(cmd, env=env, cwd=work, stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as proc:
+            def rpc(i, method, **params):
+                msg = dict(method=method,params=params)
+                if i: msg['id'] = i
+                print(json.dumps(msg),file=proc.stdin,flush=True)
+                while i:
+                    reply = json.loads(proc.stdout.readline())
+                    if reply.get('id') == i: return reply
+            try:
+                rpc(1,'initialize',clientInfo=dict(name='probe',version='1'))
+                rpc(0,'initialized')
+                thread = rpc(2,'thread/start',ephemeral=True,sandbox='read-only')['result']['thread']
+                assert thread['ephemeral']
+                for i, (tool, inputs) in enumerate([
+                    ('search_memories',dict(query='freeze '+marker)),
+                    ('search_memories',dict(query='freeze',namespace='ops/b')),
+                    ('add_memory',dict(identifier='probe',fact=marker))],3):
+                    r = rpc(i,'mcpServer/tool/call',threadId=thread['id'],server='hotmem',
+                            tool=tool,arguments=inputs)
+                    assert 'error' not in r  # a protocol or connection failure is not a policy denial
+                    failed = bool(r['result'].get('isError'))
+                    payload = json.loads(r['result']['content'][0]['text'])
+                    assert 'freeze-b' not in str(r)
+                    print(i, failed, 'freeze-a' in str(r))
+                    if mode == 'amnesia': assert failed and payload['error'].startswith('session_amnesia:')
+                    elif i == 5: assert failed and 'read-only; add_memory is disabled' in payload['error']
+                    elif i == 3: assert not failed and 'freeze-a' in str(r)
+                    else: assert not failed and payload['memories'] == []
+            finally:
+                proc.terminate()
+        print(calls)
+        events = audit(home,mode)
+        assert sum(e.get('method') == 'tools/call' for e in events) == 3
+        assert calls == ([('POST',200)] * 2 if mode == 'read-only' else [])
+        freeze(home, mode)
+        check(before, marker)
+
+def freeze(home, mode):
+    args = [hm,'mcp','--url',url,'--session',home.name]
+    for extra in ([],['--session-mode','amnesia' if mode == 'read-only' else 'read-only']):
+        r = subprocess.run(args+extra,env=dict(HOME=str(home),HOTMEM_TASK_SYNC_STATE=str(queue)),
+                           input=b'',capture_output=True,timeout=10)
+        assert r.returncode and b'session_mode_changed' in r.stderr
+
+for mode in ('read-only','amnesia'): thread_probe(mode)
+```
+
+Observed on 0.171.0: `exec` exited 1 at the deliberate 400; the three
+request flags (prompt marker, A, B) were true/true/false then true/false/false.
+Only read-only made a startup GET. Both app-server launches per mode returned
+the same outcomes: A only, empty B, disabled add (two POSTs) or three errors
+and zero daemon calls. MCP call metadata had `progressToken` and `threadId`,
+not a privacy bit. Neither the environment-name probe nor SessionStart showed
+a private flag. [Ephemeral](https://developers.openai.com/codex/noninteractive/)
+controls rollout files; explicitly restrict both integrations. No model turn,
+native compaction or resumption of a discarded thread is claimed.
+
+#### Claude Code probe
+
+Use the same rejection endpoint. The synthetic API placeholder below is only
+for loopback. Do not inherit a login, provider variables or project settings.
+
+```python
+def claude(home, env, p, endpoint, prompt):
+    env.update(CLAUDE_CONFIG_DIR=str(home / '.claude'),ANTHROPIC_BASE_URL=endpoint,
+        ANTHROPIC_API_KEY='loopback-only', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',
+        DISABLE_AUTOUPDATER='1')
+    settings = dict(hooks=dict(SessionStart=[dict(hooks=[dict(type='command',
+        command=shlex.join(p+[kind]),timeout=15) for kind in ('hook','outside')])]))
+    servers = dict(mcpServers=dict(hotmem=dict(command=p[0],args=p[1:]+['mcp'])))
+    return ['claude','-p','--no-session-persistence','--session-id',home.name,
+        '--model','claude-haiku-4-5','--max-budget-usd','0.10','--setting-sources','',
+        '--settings',json.dumps(settings),'--strict-mcp-config','--mcp-config',json.dumps(servers),
+        '--tools','','--allowedTools','mcp__hotmem__search_memories','--',prompt]
+
+for mode in ('read-only','amnesia'): observe('claude',mode,claude)
+```
+
+On 2.1.292 the [print-only flag](https://code.claude.com/docs/en/cli-reference)
+did not set `CLAUDE_CODE_SKIP_PROMPT_HISTORY` in these children. That variable
+is a documented host input, not evidence of an output contract. No privacy
+field appeared in SessionStart, discovery or initialization. Both launches
+per UUID reached the deliberate 400 (exit 1); request flags were true/true/false
+in read-only, true/false/false in amnesia. The second hook deliberately requests
+`ops/b`; expect no context from it. This checks startup, not model-selected MCP
+calls, and reopens a restricted connection rather than resuming a transcript.
+A separate provider-backed read-only Claude Code session made model-selected
+searches before and after native manual compaction; see the
+[acceptance evidence](release-acceptance-v028-review.md#claude-code-live-read-only-and-manual-compaction).
+
+**Optional provider-backed continuation (billable).** Reuse the synthetic store
+and `prepare('claude', 'read-only')` wrapper above; do not use the loopback
+rejection endpoint. Keep the normal account `HOME` for the managed Console
+login, remove unrelated provider/token environment variables, and verify
+`claude auth status` without printing account details. Use strict MCP config,
+`--setting-sources ""`, and allow only
+`mcp__hotmem__search_memories`. Run one `claude -p` search, resume the same
+session for a short no-tool turn, resume it with native `/compact`, then resume
+for a second search. Set `--max-budget-usd 0.05` on each print invocation and
+use a preconfigured Console organization/workspace spend limit; the CLI budget
+is only an additional estimate. See Anthropic's
+[cost guidance](https://code.claude.com/docs/en/costs). Add `PreCompact` and `PostCompact` hooks that record only
+event name, trigger, and whether a summary was present (never its contents).
+Record only CLI cost, tool names and `_meta` keys, hook source/trigger, and
+before/after store hashes. Purge the unique temporary Claude project transcript
+and stop the disposable daemon afterward.
 
 ## Store schema migration (v5 -> v6)
 

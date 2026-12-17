@@ -18,7 +18,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 
 import httpx
@@ -142,6 +145,16 @@ def test_amnesia_performs_no_memory_operation(store, durable_state, hotmem_logs)
     assert RECALLED not in hotmem_logs.text
 
 
+@pytest.mark.parametrize("mode", SESSION_MODES)
+def test_explicit_mode_is_frozen_even_when_hygiene_is_first(store, mode, durable_state):
+    before = durable_state(store.db_path)
+    first = store.get("/v1/hygiene", headers=_hdr(mode))
+    assert first.status_code == (403 if mode == "amnesia" else 200)
+    dropped = store.post("/v1/add", headers=_hdr(None), json={"identifier": "x", "fact": QUERY})
+    assert dropped.status_code == 409 and dropped.json()["error"] == "session_mode_changed"
+    assert durable_state(store.db_path) == before
+
+
 def test_mode_is_frozen_for_the_session(store):
     ok = store.post("/v1/search", headers=_hdr("read-only", "s1"), json={"query": QUERY})
     assert ok.status_code == 200
@@ -204,6 +217,23 @@ def test_http_trace_never_contains_raw_path_or_query(store, hotmem_logs):
         for canary in ("raw-path-canary", "raw-query-canary", "raw-unknown-canary")
     )
     assert "/v1/memory/{memory_id}" in hotmem_logs.text
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        [("X-HotMem-Session-Mode", ""), ("x-hotmem-session-mode", "amnesia")],
+        [("X-HotMem-Session-Mode", "read-only"), ("x-hotmem-session-mode", "amnesia")],
+        [("x-hotmem-session-id", "other")],
+    ],
+)
+def test_ambiguous_session_headers_never_bind_or_write(store, extra):
+    headers = [("X-HotMem-Session-Id", "ambiguous"), *extra]
+    for path in ("/v1/add", "/v1/search"):
+        response = store.post(path, headers=headers, json={"identifier": "probe", "fact": QUERY})
+        assert response.status_code == 400
+        assert QUERY not in response.text
+    assert store.get("/v1/health", headers=_hdr("amnesia", "ambiguous")).status_code == 403
 
 
 def test_mode_requires_a_session_and_a_known_value(store):
@@ -356,6 +386,84 @@ def _relay(app, mode: str, seen: list[str]):
     )
     server, _ = create_relay_server(client=client, session_mode=mode)
     return server
+
+
+def test_read_only_http_validation_omits_rejected_content(store):
+    response = store.post("/v1/search", headers=_hdr("read-only"), json={"query": [QUERY]})
+    assert response.status_code == 422
+    assert QUERY not in response.text
+    assert "query" in response.text
+
+
+@pytest.mark.parametrize("relay", [True, False])
+def test_read_only_mcp_validation_omits_rejected_content(store, relay):
+    pytest.importorskip("mcp")
+    from hotmem.mcp_server import create_server
+
+    server = (
+        _relay(store.app_ref, "read-only", [])
+        if relay
+        else create_server(store.db_path, session_mode="read-only")
+    )
+    result = _mcp_call(server, "search_memories", {"query": [QUERY]})
+    assert result.isError
+    assert QUERY not in result.content[0].text
+
+
+@pytest.mark.parametrize("mode", SESSION_MODES)
+def test_private_stdio_rejects_malformed_envelopes_without_logging_inputs(tmp_path, mode):
+    pytest.importorskip("mcp")
+    messages = [
+        {
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "probe", "version": "1"},
+            },
+        },
+        {"method": "notifications/initialized"},
+        {
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "search_memories", "arguments": QUERY},
+        },
+    ]
+    run = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from hotmem.cli import main; main()",
+            "mcp",
+            "--url",
+            "http://127.0.0.1:1",
+            "--session-mode",
+            mode,
+            "--session",
+            "probe",
+        ],
+        env={**os.environ, "HOTMEM_TASK_SYNC_STATE": str(tmp_path / "tasks")},
+        input="".join(json.dumps(dict(jsonrpc="2.0", **m)) + "\n" for m in messages),
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=30,
+    )
+    assert QUERY not in run.stderr + run.stdout
+    replies = {m["id"]: m for m in map(json.loads, run.stdout.splitlines()) if "id" in m}
+    assert replies[2]["error"]["code"] == -32602
+
+
+@pytest.mark.parametrize("mode", SESSION_MODES)
+def test_private_unknown_tool_does_not_echo_name(store, mode, caplog):
+    seen = []
+    server = _relay(store.app_ref, mode, seen)
+    name = "unknown-tool-canary"
+    result = _mcp_call(server, name, {})
+    assert result.isError and not seen
+    assert name not in caplog.text
+    assert name not in result.content[0].text
 
 
 def test_relay_read_only_hides_writes_and_recalls_through_the_daemon(store):
@@ -512,6 +620,37 @@ def _daemon_factory(app, seen: list[dict], observe=None):
         return real
 
     return factory
+
+
+@pytest.mark.parametrize("surface", ["relay", "embedded", "hook"])
+def test_local_start_freezes_unrestricted_mode(store, tmp_path, monkeypatch, surface):
+    import hotmem.cli as cli
+
+    monkeypatch.setenv("HOTMEM_TASK_SYNC_STATE", str(tmp_path / "tasks"))
+    monkeypatch.delenv("HOTMEM_SESSION_MODE", raising=False)
+    runner = CliRunner()
+    payload = json.dumps({"session_id": "first", "hook_event_name": "SessionStart"})
+    if surface == "hook":
+        monkeypatch.setattr(cli, "_make_daemon_client", _daemon_factory(store.app_ref, []))
+        args = _task_sync_args("amnesia")[:-2]
+    else:
+        mcp = pytest.importorskip("hotmem.mcp_server")
+
+        async def started(**kwargs):
+            pass
+
+        monkeypatch.setattr(mcp, "run_relay" if surface == "relay" else "run", started)
+        target = (
+            ["--url", "http://localhost"]
+            if surface == "relay"
+            else ["--db", str(tmp_path / "local.db")]
+        )
+        args = ["mcp", "--session", "first", *target]
+    initial = runner.invoke(main, args, input=payload)
+    assert initial.exit_code == 0, initial.output
+    for mode in SESSION_MODES:
+        changed = runner.invoke(main, [*args, "--session-mode", mode], input=payload)
+        assert changed.exit_code == 1 and "session_mode_changed" in changed.output
 
 
 def test_task_sync_amnesia_touches_nothing(tmp_path: Path, monkeypatch):

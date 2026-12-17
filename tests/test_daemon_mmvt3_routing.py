@@ -206,7 +206,9 @@ def test_mmvt3_cross_adapter_routing_and_stdio_relay_disconnect(
             args.extend(["--harness", harness_id])
         if namespace is not None:
             args.extend(["--namespace", namespace])
-        params = StdioServerParameters(command=executable, args=args)
+        params = StdioServerParameters(
+            command=executable, args=args, env={"HOTMEM_TASK_SYNC_STATE": str(tmp_path / "tasks")}
+        )
         err_log_path = tmp_path / f"mcp_{session_id}.err"
         with err_log_path.open("w", encoding="utf-8") as errlog:
             async with (

@@ -2,7 +2,7 @@
 
 This page maps each acceptance bullet to the tests or observed runs that support it,
 and lists what was **not** verified. It is evidence for review readiness only.
-The completed full CI matrix passed on code head `611acce`, including Windows 3.11–3.14. Later documentation-only commits trigger their own required checks; consult PR #171 for the live head status.
+The completed full CI matrix passed on code head `611acce`, including Windows 3.11–3.14. Later documentation-only commits trigger their own required checks; consult PR #172 for the live head status. The Claude live-session evidence below was captured at code head `78b5bc5` on PR #172's `codex/160-private-hosts` branch, based on `main` at `448a30e`.
 
 - Branch `codex/hotmem-v028-review`, base `edbafd4` (merge of PR #170, #162/#163).
 - Dates of all runs: 2026-12-12 and 2026-12-13 (UTC).
@@ -25,8 +25,8 @@ follow-up fixes and current disposition supersede earlier closure guidance:
 | #164 | `test_recall_rolling_upgrade.py`, TypeScript client tests, the real Pydantic AI `TestModel` tool round trip, and LangChain foreign-history tests cover the review findings. Search now has a typed OpenAPI response. **Compatibility decision for 0.2.8:** typed untrusted `memory` results are the new default as an intentional pre-1.0 breaking change; `message` is opt-in and deprecated, with removal deferred to a later minor release. Upgrade the daemon before clients. | Locally verified; CI passed at code head `611acce`; keep open pending review and rollout. |
 | #165 | `test_credential_boundaries.py`, MCP validation, and handoff prepare/verify tests cover exported tombstones, denial of raw attachments under restrictive policy, credential-bearing keys, traces, consent truncation, and validation diagnostics. | Locally verified for covered credential shapes and tested boundaries; CI passed at code head `611acce`; keep open pending review. Direct `allow` is unchanged. |
 | #166 | Correction, delta and memory-view tests cover archive updates, restore with a matching predecessor tombstone, scoped ranking, withheld lineage, and caller-selected IDs that collide with inaccessible rows. | The scoped ID fix is locally verified; CI passed at code head `611acce`; keep open pending review. Other restore formats may require the matching tombstone in the receiver. |
-| #168 | Hygiene regression proves scoped callers cannot see management bundle diagnostics and hygiene does not initialize a session sidecar. | Locally verified; CI passed at code head `611acce`; keep open pending review. |
-| #160 | Session and CLI tests cover stable IDs across restart, hook preflight, retry migration, namespace filtering and route-template logs. | Live Claude/Codex hosts remain unverified. File-backed deployments must retain their mode sidecars; in-memory deployments cannot persist bindings across restart. |
+| #168 | Scoped callers cannot see management bundle diagnostics. Ordinary hygiene does not initialize a sidecar; explicit private modes bind control metadata only (#160). | See `test_hygiene.py` and `test_explicit_mode_is_frozen_even_when_hygiene_is_first`. |
+| #160 | See [private host output](#private-host-output) for real CLI sessions and separate boundary tests. | Partial: Claude startup and discovery, not provider-selected tool calls. Preserve file-backed mode sidecars; in-memory bindings do not survive restart. |
 | #113–#117 | Contract suite exercises a daemon and stdio relay; it compares revocation, failure diagnostics, durable state and per-hit provenance. Handoff verifies the bytes it consumes and exposes recorded consent, not vendor approval. | Shared contract only; no new third-party platform qualified. |
 
 After the #166 scoped-ID fix, 82 tests across memory views, corrections, session modes, platform contracts and credential boundaries passed; Ruff and whitespace checks passed. The Windows portability follow-up then passed 5 focused tests, Ruff, and the complete Windows 3.11–3.14 CI matrix at `611acce`.
@@ -100,12 +100,101 @@ noise for this machine (single runs; not a stable estimate).
 
 | # | Acceptance bullet | Evidence | Status |
 |---|---|---|---|
-| 160-1 | Actual Codex and Claude app versions tested; signal and path recorded | Installed versions and `--help`-documented flags recorded in `daemon-and-management-ui.md#private-session-modes-160` (Codex CLI 0.171.0 `--ephemeral`; Claude Code 2.1.292 `--no-session-persistence`; Claude Desktop 19.9903.1; ChatGPT 26.1209.22210) | **Not verified**: no live session run |
+| 160-1 | Versioned host signal and path | [CLI observations](#private-host-output) and [explicit fallback](daemon-and-management-ui.md#private-session-modes-160) | Codex CLI 0.171.0 and Claude Code 2.1.292 were observed. Neither exposed a documented privacy signal to HotMem; explicit mode is required. Claude call metadata is recorded below. |
 | 160-2 | Amnesia: no recall or session-derived writes via MCP, HTTP/SDK, hooks, compaction, reconnect or retry queue | `test_session_modes_160.py`: every read and mutation route returns 403 with an unchanged durable capture; relay lists no tools and never contacts the daemon; embedded MCP opens and creates nothing (also observed with the installed wheel); task-sync makes no daemon call and creates no retry queue across startup, write and compaction hooks and flush | Verified (code) |
-| 160-3 | Read-only: authorized recall works, every mutation rejected, nothing of the session persisted in events, logs or queues | Same file: 15 mutation routes rejected before routing; durable capture and logs unchanged; relay hides write tools; task-sync recall on startup, compact and resume with no queue and no rows | Verified (code) |
+| 160-3 | Read-only: authorized recall works, every mutation rejected, nothing of the session persisted in events, logs or queues | Same file: 15 mutation routes rejected before routing; durable capture and logs unchanged; relay hides write tools; task-sync recall on startup, compact and resume with no queue and no rows. Live Claude searches before and after compaction preserved the same durable state. | Verified (code and live read-only path) |
 | 160-4 | Unauthorized namespace unreadable in read-only mode | `test_read_only_keeps_unauthorized_namespaces_unreadable` | Verified |
 | 160-5 | Mode cannot change silently; hosts without a signal need explicit mode or are documented unsupported | `test_mode_is_frozen_for_the_session` (409 on change or drop; reconnect allowed); the hook mode comes from config, never the payload; the docs state that no host signal is mapped | Verified (code and docs) |
-| 160-6 | Reproducible setup and observed app/version evidence | Commands are documented | **Not verified**: needs live host runs |
+| 160-6 | Reproducible setup and observed app/version evidence | [Runbook](daemon-and-management-ui.md#disposable-private-session-check) and below | Verified for Codex CLI and Claude Code CLI, including a live Claude read-only tool call and manual compaction. |
+
+#### Private host output
+
+2026-12-17, macOS 27.2.1 (26B131), arm64. Base [#171](https://github.com/KnowGuard-AI/HotMem/pull/171)
+`448a30e`; review rerun at code `5d446f4`, Python 3.11.9, installed 0.2.7 development
+wheel with MCP 1.30.0, SHA-256
+`ef0a88a0efe4d6ef2ea67c89faeb1917ec9f5446ba3d8e22165560387744eda2`.
+The [previous run at 63a4fc1](https://github.com/KnowGuard-AI/HotMem/blob/3b729bd/docs/release-acceptance-v028-review.md#private-host-output)
+is retained for comparison.
+This section is the sanitized transcript. No provider or inference was used:
+the actual CLIs sent synthetic prompts to a loopback HTTP 400 endpoint (exit
+1 by design). Model names are request settings, not successful inference.
+Codex app-server additionally ran actual thread-scoped tool calls without a turn.
+
+| Host / mode | Provider / model / cost | Startup and relay | Scope, attempts and reconnect |
+| --- | --- | --- | --- |
+| Codex CLI 0.171.0 read-only | None / `gpt-5-mini` / $0 | GET 200, A only in outgoing request, five read tools | Two ephemeral app-server threads, same relay ID: search A only, B empty (both 200), hidden add explicitly called and rejected each time |
+| Codex CLI 0.171.0 amnesia | None / `gpt-5-mini` / $0 | Empty context and tool list, zero daemon calls | Same three calls rejected twice; no daemon traffic |
+| Claude Code 2.1.292 read-only | None / `claude-haiku-4-5` / $0 | Five read tools; add hidden, not invoked | Two launches with one UUID: allowed hook GET 200, outside hook GET 403, A only in outgoing request |
+| Claude Code 2.1.292 amnesia | None / `claude-haiku-4-5` / $0 | Empty tool list, both hooks silent | Both launches: neither seed in outgoing request, zero daemon calls |
+
+```text
+SessionStart common keys: cwd hook_event_name session_id source transcript_path
+Codex extra keys: model permission_mode; tools/call _meta: progressToken threadId
+Claude server/discover _meta: protocolVersion clientCapabilities clientInfo (MCP namespaced)
+initialize: capabilities clientInfo protocolVersion; candidate privacy env names: []
+read-only: search_memories list_memories memory_health handoff_inspect handoff_verify
+amnesia: []
+store dump SHA-256 before and after every probe:
+eb6e453c4d02f506e51320713863098b97f78ce7bc8b4cc42f3cc7900e63b436
+daemon sidecar: 2 unrestricted seeds -> also 4 read-only including smoke
+host sidecar: absent -> 4 read-only and 4 amnesia bindings
+```
+
+Hashes vary with fresh seeds. Rows and events unchanged; no queue created,
+no session marker or token in scanned data, no recalled seed in adapter or
+daemon logs or mode sidecars. Omitted and changed modes failed with
+`session_mode_changed` on relay restart. The selected native Claude binary
+launched directly; no loader repair or library replacement was needed.
+No desktop GUI or provider-retention guarantee is claimed. The absence of a
+privacy field on these paths is not a promise
+about future hosts. See [Codex hooks](https://developers.openai.com/codex/hooks/),
+[MCP](https://developers.openai.com/codex/mcp/), [Claude hooks](https://code.claude.com/docs/en/hooks)
+and [Claude environment](https://code.claude.com/docs/en/env-vars).
+
+#### Claude Code live read-only and manual compaction
+
+On 2026-12-17, Claude Code `2.1.292` ran on macOS 27.2.1 (26B131) arm64 with
+Python 3.11.9 against the disposable loopback HotMem store, using the Console
+API login and model `claude-haiku-4-5`, strict MCP
+configuration, explicit `read-only` mode, and only `search_memories` allowed.
+Two model-selected search
+calls returned the synthetic authorized record: one before and one after a
+native `/compact`. Each MCP `tools/call` carried `_meta` keys
+`claudecode/toolUseId` and `progressToken`; five read-only tools were advertised
+and no write tool was available. `PreCompact` and `PostCompact` both fired with
+`trigger=manual`; `PostCompact` received a 4,052-character summary, and
+`SessionStart source=compact` reran the read-only hook successfully.
+
+Both searches and lifecycle hooks returned successfully. The main store dump
+SHA-256 stayed
+`8e7c9231aae40f50ccafbaa6bda6e089908e308cfd50b85ec135b49781825bdf`; the
+isolated session-mode sidecar gained only its `read-only` control binding. The
+durable-state scan passed, with no retry queue and no session payload or token
+in scanned logs/state. Claude Code's cumulative `total_cost_usd` estimate was
+`$0.05762965`; each print invocation used a `$0.05` CLI budget estimate, and
+the configured Console cap was `$0.20`. The temporary project
+transcript was purged after the run, so no raw transcript is retained here.
+This verifies HotMem's read-only handling through a real CLI model turn and
+native compaction; it does not qualify Claude Desktop or make a claim about
+Claude's own retention behavior.
+
+For 160-2 through 160-5, `tests/test_session_modes_160.py` separately covers
+synthetic compact/resume events, PostToolUse, flush, offline preflight and
+replay, restart, embedded scope, HTTP and SDK. The live Claude run above adds
+native lifecycle evidence for the read-only mode; the synthetic tests cover
+amnesia and the broader rejection surface.
+Malformed private inputs initially echoed via HTTP 422 and both MCP servers;
+unknown tool names reached SDK warnings. Five new cases failed then passed.
+Review added ten regressions: real stdio malformed envelopes (SDK root logger),
+duplicate privacy headers, explicit restrictions on a first hygiene request,
+and unrestricted startup bindings for embedded, relay and hook IDs. The probe
+now requires actual discovery, exact hook outcomes and tool-level denials;
+protocol errors do not count. `pytest -q tests/test_session_modes_160.py tests/test_cli.py tests/test_mcp.py`:
+139 passed; MMVT3 and MMVT7: 7 passed.
+`uv run --frozen --extra dev --extra mcp --extra okf --extra docs pytest -q --tb=short --show-capture=no -rs`:
+1669 passed, one optional semantic model skipped. Ruff check and format check passed for `src/ tests/`.
+For artifact reproduction, `uv build --wheel`, install the wheel with `[mcp]`
+in a fresh `uv venv`, and use that interpreter for the runbook.
 
 ### #113 roadmap
 
@@ -132,7 +221,7 @@ cases) is in place; #116 bullet 7 is also blocked on #70–#72.
 |---|---|---|
 | Required suite | `uv run pytest -q -ra` (3.11) | 1577 passed, 1 skipped (`HOTMEM_TEST_SEMANTIC_MODEL` unset); base 1456 passed, 5 skipped |
 | 3.14 | Isolated 3.14: the six new acceptance files plus `tests/golden` | 172 passed |
-| Windows | CI `windows-core` | Passed on code head `611acce` (3.11–3.14); check PR #171 for the live head status |
+| Windows | CI `windows-core` | Passed on code head `611acce` (3.11–3.14); check PR #172 for the live head status |
 | Lint / format / lock | `ruff check src tests examples scripts adapters`; `ruff format --check`; `uv lock --check` | Clean |
 | Types | `cd ts && npm run typecheck` | Clean (no Python type checker exists) |
 | TS | `npm test`; `npm run build` | 14 passed; ESM 6.90 KB, CJS 7.82 KB, d.ts 4.72 KB |
@@ -148,10 +237,19 @@ cases) is in place; #116 bullet 7 is also blocked on #70–#72.
 
 ## Not verified / known limits
 
-- **#160 live host evidence (160-1, 160-6):** no Codex or Claude session has
-  been run in either mode. This needs provider authentication and spending
-  approval. Host `--help` text was recorded; whether any host forwards a
-  private-session flag to MCP servers or hooks was not tested live.
+- **#160 (160-1, 160-6):** Claude print mode has no direct `mcp` tool-call
+  subcommand. A successful model-selected search and examination of its call
+  metadata still require a project Anthropic API credential and confirmed hard
+  provider cap. Neither was available. Do not equate the real startup checks
+  with this missing evidence. For the bounded follow-up only, use `prepare`
+  and `claude` from the runbook once per mode with the same synthetic prompt,
+  remove the loopback URL and placeholder, and supply only the capped project
+  `ANTHROPIC_API_KEY` in the child environment. Do not use the reconnect loop.
+  Keep `--max-budget-usd 0.10`, `claude-haiku-4-5`, 45 seconds, no reruns,
+  search only, $0.20 combined hard limit. CLI checks alone are not a hard cap.
+  Add `--output-format json`, extract only `total_cost_usd` from captured
+  stdout, verify `tools/call` metadata and result flags against the matrix,
+  then `check(before, marker)` and `stop()`. Never retain raw streams.
 - **#160 freeze durability:** file-backed stores persist only mode bindings
   and session fingerprints. Reconnect must use a stable ID and keep the
   sidecar. In-memory stores cannot retain bindings after restart.
@@ -170,7 +268,7 @@ cases) is in place; #116 bullet 7 is also blocked on #70–#72.
   scope, which blocks closing #113 and #116.
 - **Event log growth:** after #168 the log is unbounded until #167.
 - **Windows 3.11–3.14 and adapters on 3.13:** covered by the completed CI
-  matrix on code head `611acce`; consult PR #171 for the latest head's checks.
+  matrix on code head `611acce`; consult PR #172 for the latest head's checks.
 - **Carried from #170:** Linux rootless/SELinux and power loss are not tested.
 
 ## Suggested closure
