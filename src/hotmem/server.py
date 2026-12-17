@@ -510,7 +510,9 @@ def create_app(
             try:
                 for name in ("x-hotmem-session-mode", "x-hotmem-session-id"):
                     if len(request.headers.getlist(name)) > 1:
-                        raise PolicyError(400, "invalid_session_context", f"duplicate {name} header")
+                        raise PolicyError(
+                            400, "invalid_session_context", f"duplicate {name} header"
+                        )
                 ctx = await asyncio.to_thread(_resolve_caller, owned_runtime, request)
                 if (
                     ctx.session_mode == "read-only"
