@@ -18,7 +18,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 
 import httpx
@@ -378,6 +381,51 @@ def test_read_only_mcp_validation_omits_rejected_content(store, relay):
     result = _mcp_call(server, "search_memories", {"query": [QUERY]})
     assert result.isError
     assert QUERY not in result.content[0].text
+
+
+@pytest.mark.parametrize("mode", SESSION_MODES)
+def test_private_stdio_rejects_malformed_envelopes_without_logging_inputs(tmp_path, mode):
+    pytest.importorskip("mcp")
+    messages = [
+        {
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "probe", "version": "1"},
+            },
+        },
+        {"method": "notifications/initialized"},
+        {
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "search_memories", "arguments": QUERY},
+        },
+    ]
+    run = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from hotmem.cli import main; main()",
+            "mcp",
+            "--url",
+            "http://127.0.0.1:1",
+            "--session-mode",
+            mode,
+            "--session",
+            "probe",
+        ],
+        env={**os.environ, "HOTMEM_TASK_SYNC_STATE": str(tmp_path / "tasks")},
+        input="".join(json.dumps(dict(jsonrpc="2.0", **m)) + "\n" for m in messages),
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=30,
+    )
+    assert QUERY not in run.stderr + run.stdout
+    replies = {m["id"]: m for m in map(json.loads, run.stdout.splitlines()) if "id" in m}
+    assert replies[2]["error"]["code"] == -32602
 
 
 @pytest.mark.parametrize("mode", SESSION_MODES)
