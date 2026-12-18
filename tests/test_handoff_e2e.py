@@ -16,6 +16,11 @@ committed verbatim; the manifest masks handoff_id/created_at/consent.at).
 from __future__ import annotations
 
 import json
+import os
+import runpy
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -32,6 +37,8 @@ from hotmem.search import search_memories
 
 FIXTURE = Path(__file__).parent / "fixtures" / "codex_export"
 GOLDEN = Path(__file__).parent / "golden" / "fixtures" / "handoff"
+SHOWCASE = Path(__file__).resolve().parents[1] / "examples" / "handoff_showcase"
+CHECKER = SHOWCASE / "check_claude_continuation.py"
 CONSENT = "I consent to capturing this session for the handoff showcase."
 SECRET_VALUE = "hotmem_sk_9f3d2c8b7a6e5f4d"
 
@@ -227,3 +234,148 @@ def test_inspect_json_is_script_friendly(tmp_path, mode):
     assert json.loads(json.dumps(report)) == report
     assert report["valid"] is True
     assert report["mode"] == mode
+
+
+@pytest.fixture()
+def continuation(tmp_path):
+    """Public CLI envelope shapes (#14308, #4496); all values are local fixture data."""
+    root = tmp_path / "pkg"
+    prepare_handoff(SHOWCASE / "codex_export", root, mode="resume", consent=CONSENT)
+    package = verify_handoff(root)
+    db = MemoryDB(str(tmp_path / "target.sqlite"))
+    try:
+        hydrate_handoff(db, str(root))
+        items = search_memories(db, "resume brief handoff showcase")
+    finally:
+        db.close()
+    assert SECRET_VALUE not in json.dumps(items)
+    call = {"type": "tool_use", "id": "a", "name": "mcp__hotmem__search_memories"}
+    reply = {
+        "type": "tool_result",
+        "tool_use_id": "a",
+        "content": [{"type": "text", "text": json.dumps({"memories": items})}],
+    }
+    answer = {
+        "goal": (
+            "Prepare the end-to-end session handoff showcase for HotMem issue #101: "
+            "Codex session to HotMem handoff package to Claude resume."
+        ),
+        "next_action": "Wire the hotmem handoff CLI group after hydration and verification land.",
+        "source_entry_id": "cx-006",
+        "memory_identifier": "showcase/handoff-package-contract",
+    }
+    events = [
+        {"type": "assistant", "message": {"content": [call]}},
+        {"type": "user", "message": {"content": [reply]}},
+        {"type": "result", "subtype": "success", "is_error": False, "result": json.dumps(answer)},
+    ]
+    return package, events
+
+
+@pytest.mark.parametrize("shape", ["blocks", "string"])
+def test_continuation_accepts_grounded_recall(continuation, shape):
+    package, events = continuation
+    reply = events[1]["message"]["content"][0]
+    if shape == "string":
+        reply["content"] = reply["content"][0]["text"]
+    assert (
+        runpy.run_path(str(CHECKER))["check_stream"](map(json.dumps, events), package) == events[-1]
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "empty",
+        "claim",
+        "missing",
+        "order",
+        "duplicate",
+        "other_tool",
+        "wrong_id",
+        "error",
+        "wrong_brief",
+        "wrong_package",
+        "budget",
+        "denied",
+        "truncated",
+        "extra_result",
+        "goal",
+        "next_action",
+        "source_entry_id",
+        "memory_identifier",
+    ],
+)
+def test_continuation_rejects_false_proof(continuation, case):
+    package, events = continuation
+    call = events[0]["message"]["content"][0]
+    reply = events[1]["message"]["content"][0]
+    result = events[-1]
+    if case == "empty":
+        events.clear()
+    elif case == "claim":
+        events = [result]
+    elif case == "missing":
+        del events[1]
+    elif case == "order":
+        events[0], events[1] = events[1], events[0]
+    elif case == "duplicate":
+        events.insert(0, events[0])
+    elif case == "other_tool":
+        call["name"] = "add_memory"
+    elif case == "wrong_id":
+        reply["tool_use_id"] = "b"
+    elif case == "error":
+        reply["is_error"] = True
+    elif case in ("wrong_brief", "wrong_package"):
+        block = reply["content"][0]
+        data = json.loads(block["text"])
+        brief = next(i for i in data["memories"] if i["source"] == "handoff")
+        if case == "wrong_brief":
+            brief["content"] = brief["identifier"]
+        else:
+            brief["provenance"]["handoff"]["package_id"] = "other"
+        block["text"] = json.dumps(data)
+    elif case == "budget":
+        result["subtype"] = "error_max_budget_usd"
+    elif case == "denied":
+        result["permission_denials"] = [{}]
+    elif case == "truncated":
+        events.pop()
+    elif case == "extra_result":
+        events.append(result)
+    else:
+        result["result"] = json.dumps({**json.loads(result["result"]), case: "invented"})
+    with pytest.raises(ValueError):
+        runpy.run_path(str(CHECKER))["check_stream"](map(json.dumps, events), package)
+
+
+def test_continuation_malformed_input_is_not_echoed():
+    result = subprocess.run(
+        [sys.executable, str(CHECKER), "-", str(GOLDEN)],
+        input="not-json-private-canary",
+        text=True,
+        capture_output=True,
+        timeout=30,
+    )
+    assert result.returncode != 0 and "Continuation check failed" in result.stderr
+    assert "private-canary" not in result.stdout + result.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("uv"), reason="Bash/uv demo")
+def test_continuation_local_only(tmp_path):
+    pytest.importorskip("mcp")
+    runner = SHOWCASE / "run_claude_continuation.sh"
+    env = {"HOME": str(Path.home()), "PATH": os.environ["PATH"]}
+    for flag in ("--invalid", "--live"):
+        rejected = subprocess.run([runner, flag], env=env, capture_output=True, timeout=10)
+        assert rejected.returncode == 2
+    result = subprocess.run(
+        [runner, "--local-only"], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Read-only MCP: verified" in result.stdout
+    assert "Claude was not invoked" in result.stdout
+    assert SECRET_VALUE not in result.stdout + result.stderr
+    work = Path(result.stdout.split("work dir: ", 1)[1].splitlines()[0])
+    assert not work.exists()
