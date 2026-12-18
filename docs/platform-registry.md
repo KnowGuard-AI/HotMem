@@ -32,7 +32,7 @@ A row may move up a tier only when every #113 layer for it has passed:
 | Claude Desktop | Anthropic Claude desktop app | Installed `19.9903.1`, not run | Local | MCP relay (documented config) | Not yet qualified | — | — | Relay config documented only; observed [two-harness proof](daemon-and-management-ui.md#2-explicit-two-harness-incident-scenario-row-9) used Claude Code |
 | ChatGPT / Codex app | OpenAI ChatGPT desktop | Installed `26.1209.22210`, not run | Local | — | Not yet qualified | — | — | — |
 | Hermes | NousResearch Hermes Agent | v1.0.7 `364f658`, 2026-12-18 | macOS arm64, Python 3.11, local HTTP | Installed memory provider (#70), Snapshot v2 | Native integration (MemoryManager only) | Isolated profile, ops read/write/export/hydrate | [DEMO-17](../adapters/hermes/README.md#reproduce-demo-17-70), `adapters/hermes/tests/test_hermes.py` | Prefetch 8/10 ms before/after restore in one run. Recheck entry point and sync callback signatures on upgrade. No inference, interactive UI or file replacement tested. |
-| OpenClaw | openclaw/openclaw | 2026.12.15, 2026-12-18 | macOS arm64, Node 24.16.0 | [Workspace import decision](#openclaw-boundary-71) | Qualification only (#71) | Explicit isolated memory file read | DEMO-17 | No agent turn, gateway, active memory slot or wiki access |
+| OpenClaw | openclaw/openclaw | 2026.12.15, 2026-12-18 | macOS arm64, Node 24.16.0 | [Workspace import decision](#openclaw-boundary-71) | API sidecar via explicit SDK import | Synthetic file read, scoped HTTP read/write/export/hydrate | [DEMO-17](#openclaw-run-72) | No agent turn, gateway, active memory slot or wiki access |
 | OpenCode | OpenCode coding agent | — | — | Documented local MCP config → `hotmem mcp --url` | Not yet qualified | — | — | A raw REST endpoint is not an MCP endpoint |
 | Pi | Pi coding agent (earendil-works/pi, historical badlogic/pi-mono) | — | — | CLI custom tool or extension first | Not yet qualified | — | — | Pi core bundles no MCP; Pi session JSONL ≠ HotMem JSONL until a tested translation exists |
 | Goose | Goose (aaif-goose/goose, historical block/goose) | Desktop `1.56.0` installed, not run | — | Documented extension/MCP | Not yet qualified | — | — | Goose keeps its own memory and session state; no native-memory replacement implied |
@@ -82,6 +82,41 @@ unexpected or partial input before writing. Carry path, line, source and
 stable ID through authenticated HTTP to a verified local snapshot. Search the
 copy from a new process after fresh restore; assert duplicate suppression,
 private denial, revocation and unchanged original. Remove disposable state.
+
+## OpenClaw run (#72)
+
+Use a clean checkout with Python 3.11, uv, npm and Node 24.16.0 on PATH.
+The command explicitly approves **only** the generated DEMO-17 workspace.
+
+```sh
+demo=$(mktemp -d)
+npm install --prefix "$demo" --ignore-scripts --no-audit openclaw@2026.12.15
+uv sync --locked --extra dev --extra mcp --extra okf
+OPENCLAW_ROOT="$demo" uv run --no-sync pytest -qs tests/test_platform_contract_113.py --basetemp="$demo/run"
+```
+
+`test_openclaw_workspace` runs the public OpenClaw reader in a fresh Node
+process. The example (not a gateway plugin) sends that one approved line to
+`/v1/add`, searches via `/v1/search` and checks scoped direct-ID denial.
+The Python operator verifies Snapshot v2 before loading it on a new loopback
+daemon. A second Node process recalls from HotMem, without rereading the
+workspace. No embedding service, user profile or remote credential is used.
+
+Observed 11 passed, including the shared failure contracts. Same ID
+`44ec01a049124222bf344fababfd11be` and source `openclaw:main/MEMORY.md#L1`
+before and after restore; IDs vary between runs. Search plus private-ID check
+11/35 ms in this run, not a performance guarantee. One loaded, one duplicate
+skipped, zero private rows exported. Unauthorized private ID returned 404,
+revoked search 403. Inspect `run/test_openclaw_workspace0/snapshot` and the
+unchanged workspace under `$demo`. These are local plaintext; after review
+remove only the disposable directory with `rm -rf -- "${demo:?}"`.
+
+An absent SDK, changed path/line, truncated content or unsupported version
+is not permission to import more data. Check Node and the pinned exports;
+do not substitute arbitrary Markdown or follow links (an outside symlink was
+rejected in the spike). On a digest failure re-export; on denied access check
+scope rather than retrying unscoped. No scheduling, file mutation, tool replay
+or silent synchronization. Re-run both process checks on dependency changes.
 
 ## Shared contract every row reuses
 

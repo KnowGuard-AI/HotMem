@@ -14,8 +14,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import secrets
 import shutil
+import socket
 import sqlite3
+import subprocess
+import threading
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -29,6 +35,7 @@ from hotmem.client import AsyncHotMemClient, HotMemClient
 from hotmem.embed import HashEmbedder
 from hotmem.policy import CallerCredential, PolicyConfig
 from hotmem.server import create_app
+from hotmem.snapshot import verify
 
 FIXTURE = Path(__file__).parent / "fixtures" / "codex_export"
 CONSENT = "I consent to this synthetic qualification handoff."
@@ -51,6 +58,134 @@ HYDRATE_FIELDS = (
     "embedding_missing",
     "embedding_failed",
 )
+
+
+@pytest.mark.skipif(not os.environ.get("OPENCLAW_ROOT"), reason="requires pinned OpenClaw SDK")
+def test_openclaw_workspace(tmp_path):
+    import uvicorn
+
+    root = Path(os.environ["OPENCLAW_ROOT"]).resolve()
+    assert (
+        json.loads((root / "node_modules/openclaw/package.json").read_text())["version"]
+        == "2026.12.15"
+    )
+    decision = "Incident DEMO-17: roll back worker release v2.4.1 before resuming the queue."
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = workspace / "MEMORY.md"
+    tokens = {name: secrets.token_hex(24) for name in ("ops", "private", "revoked")}
+    policy = PolicyConfig(
+        store_id=STORE_ID,
+        require_auth=True,
+        credentials=[
+            CallerCredential.from_token(
+                token=value,
+                caller_id=name,
+                store_id=STORE_ID,
+                namespaces=(name,),
+                operations=("read", "write", "export", "hydrate"),
+                revoked=name == "revoked",
+            )
+            for name, value in tokens.items()
+        ],
+    )
+    snapshot = tmp_path / "snapshot"
+    memory_id = ""
+    for phase in ("capture", "restore"):
+        app = create_app(
+            db_path=tmp_path / f"{phase}.sqlite",
+            base_dir=tmp_path,
+            policy=policy,
+            embedder=HashEmbedder(),
+        )
+        server = uvicorn.Server(uvicorn.Config(app, log_level="error"))
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            url = f"http://127.0.0.1:{sock.getsockname()[1]}"
+            worker = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+            worker.start()
+            try:
+                deadline = time.monotonic() + 10
+                while not server.started:
+                    assert worker.is_alive() and time.monotonic() < deadline
+                    time.sleep(0.01)
+                with HotMemClient(
+                    url, token=tokens["private"], namespace="private", session_id="p"
+                ) as private:
+                    hidden = private.add("private", "DEMO-17 PRIVATE-CANARY")["memory_id"]
+                with HotMemClient(url, token=tokens["revoked"]) as revoked:
+                    with pytest.raises(httpx.HTTPStatusError) as denial:
+                        revoked.search("DEMO-17")
+                    assert denial.value.response.status_code == 403
+                with HotMemClient(url, token=tokens["ops"], namespace="ops") as client:
+                    if phase == "restore":
+                        verify(snapshot)
+                        assert client.hydrate(str(snapshot))["loaded"] == 1
+                        assert client.hydrate(str(snapshot))["skipped_dupes"] == 1
+                    else:
+                        source.write_text(decision + "\n")
+                    node = subprocess.run(
+                        ["node", "--input-type=module", "-e", OPENCLAW_PROBE],
+                        cwd=root,
+                        env={
+                            "HOME": str(tmp_path),
+                            "PATH": os.environ["PATH"],
+                            "WORKSPACE": str(workspace),
+                            "URL": url,
+                            "EXPECTED": decision,
+                            "DEMO_TOKEN": tokens["ops"],
+                            "PREVIOUS": memory_id,
+                            "HIDDEN": hidden,
+                        },
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                    )
+                    assert node.returncode == 0, "OpenClaw read, scoped import or recall failed"
+                    hit = json.loads(node.stdout)
+                    print(phase, hit)
+                    memory_id = hit["id"]
+                    assert source.read_text() == decision + "\n"
+                    if phase == "capture":
+                        client.snapshot(str(snapshot))
+            finally:
+                server.should_exit = True
+                worker.join(timeout=10)
+                assert not worker.is_alive()
+
+
+OPENCLAW_PROBE = """
+import assert from 'node:assert/strict';
+import {readAgentMemoryFile} from 'openclaw/plugin-sdk/memory-core-host-runtime-files';
+import {memoryImportSourceForPath} from 'openclaw/plugin-sdk/memory-host-markdown';
+const {WORKSPACE, URL, EXPECTED, DEMO_TOKEN, PREVIOUS, HIDDEN} = process.env;
+const headers = {authorization:`Bearer ${DEMO_TOKEN}`, 'content-type':'application/json',
+    'X-HotMem-Namespace':'ops', 'X-HotMem-Session-Id':'demo-17'};
+async function post(path, body) {
+    const response = await fetch(URL + path, {headers, method:'POST', body:JSON.stringify(body)});
+    assert.equal(response.status, 200);
+    return response.json();
+}
+const source = 'openclaw:main/MEMORY.md#L1';
+let id = PREVIOUS;
+if (!id) {
+    const relPath = 'MEMORY.md';
+    assert.equal(memoryImportSourceForPath(relPath), 'memory-md');
+    const cfg = {agents:{defaults:{workspace:WORKSPACE}}};
+    const item = await readAgentMemoryFile({cfg, agentId:'main', relPath});
+    assert.deepEqual([item.status,item.path,item.from,item.lines,item.text],
+                     ['ok',relPath,1,1,EXPECTED]);
+    id = (await post('/v1/add', {identifier:'ops/demo-17',fact:item.text,source})).memory_id;
+}
+assert.ok(id);
+const start = performance.now();
+const {memories} = await post('/v1/search', {query:'DEMO-17'});
+assert.equal(memories.length,1);
+const m = memories[0];
+assert.deepEqual([m.memory_id,m.source,m.content,m.trust],[id,source,EXPECTED,'untrusted']);
+assert.equal((await fetch(URL+'/v1/memory/'+HIDDEN,{headers})).status,404);
+console.log(JSON.stringify({id,source,ms:Math.round(performance.now()-start)}));
+"""
 
 
 def _prepare(out: Path, *, mode: str = "resume") -> Path:
