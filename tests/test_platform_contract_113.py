@@ -243,6 +243,50 @@ def _prepare(out: Path, *, mode: str = "resume") -> Path:
     return out
 
 
+def test_verified_package_boundary(tmp_path):
+    from hotmem.handoff.verify import verify_handoff
+
+    source = Path(__file__).resolve().parents[1] / "examples/handoff_showcase/incident"
+    pkg = tmp_path / "incident"
+    runner = CliRunner()
+    result = runner.invoke(
+        main,
+        [
+            "handoff",
+            "prepare",
+            "--source",
+            str(source),
+            "--out",
+            str(pkg),
+            "--session",
+            "DEMO-17",
+            "--consent",
+            "Synthetic DEMO-17 only",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    package = verify_handoff(pkg)
+    assert package.manifest["coverage"]["redacted_count"] == 1
+    assert any(o["field"] == "priority" for o in package.manifest["coverage"]["omitted"])
+    assert all(b"DEMO_CANARY_17" not in p.read_bytes() for p in pkg.rglob("*") if p.is_file())
+    assert package.brief()["sections"]["next_actions"][0]["source_entry_id"] == "ops-3"
+    print(package.manifest["package_id"])
+    db = tmp_path / "target.sqlite"
+    for count in (2, 0):
+        start = time.monotonic()
+        with TestClient(
+            create_app(db_path=db, base_dir=tmp_path, embedder=HashEmbedder())
+        ) as client:
+            result = _via_http(client, pkg)
+            assert result["hydrate"]["loaded"] == count
+            assert result["hydrate"]["already_applied"] == (count == 0)
+            assert all(
+                h["provenance"]["handoff"]["session_id"] == "DEMO-17" for h in result["hits"]
+            )
+            assert "queue depth" in json.dumps(result["hits"])
+            print("startup + receive + recall ms", round((time.monotonic() - start) * 1000))
+
+
 @pytest.fixture
 def package(tmp_path: Path) -> Path:
     return _prepare(tmp_path / "pkg")

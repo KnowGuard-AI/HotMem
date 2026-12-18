@@ -43,7 +43,7 @@ A row may move up a tier only when every #113 layer for it has passed:
 | LobeHub | LobeHub | — | — | MCP sidecar (#116) | Not yet qualified | — | — | Unverified |
 | Jan | Jan | — | — | Agent/tool surface (#116) | Not yet qualified | — | — | Unverified |
 | LM Studio | LM Studio | — | — | Agent/tool surface (#116) | Not yet qualified | — | — | Unverified |
-| Dots | OpenAI Dots | — | — | Explicit HotMem MCP or verified handoff (#114) | Not yet qualified | — | — | Native export only with a public API |
+| Dots | OpenAI dots in ChatGPT | Managed service, Dec 14 rollout reviewed 2026-12-18 | macOS arm64, Python 3.11, no model | [Verified package stop](#dots-114) | Package handoff, local only | User approves synthetic source only | [DEMO-17](#verified-package-stop) | No Dots runtime access or retrieval tested |
 | Muse | Meta Muse | — | — | Public connector/API or user-driven import (#115) | Not yet qualified | — | — | No private endpoint or browser automation |
 | Manus | Manus | — | Managed | Portable handoff / public API (#117) | Not yet qualified | — | — | Retention, approval, audit and residency undocumented |
 | Perplexity Computer | Perplexity | — | Managed | Portable handoff / public API (#117) | Not yet qualified | — | — | As above |
@@ -117,6 +117,62 @@ do not substitute arbitrary Markdown or follow links (an outside symlink was
 rejected in the spike). On a digest failure re-export; on denied access check
 scope rather than retrying unscoped. No scheduling, file mutation, tool replay
 or silent synchronization. Re-run both process checks on dependency changes.
+
+## Dots (#114)
+
+Checked [OpenAI's Dec 14 update](https://openai.com/index/introducing-dots/)
+and [setup, memory and tasks](https://help.openai.com/en/articles/20001530-getting-started-with-your-dot)
+on 2026-12-18. Plus, Pro and Business rollout includes the EEA, UK and
+Switzerland; check Enterprise workspace enablement and local availability.
+Dots can receive ChatGPT memories and create their own. App connection is a
+separate user permission; action rules and approvals apply. Scheduled checks
+can persist independently: review Activity and Scheduled and disconnect apps
+separately. Neither connected apps nor generic ChatGPT MCP support proves a
+Dots-specific tool invocation, export of internal notes or native import of
+this package. No authorized Dots workspace or tested retrieval route here.
+Recheck those two public references and workspace controls on changes. Use
+the local stop below; **do not upload, schedule, or connect anything**.
+
+## Verified package stop
+
+From a clean checkout, macOS, Python 3.11 and uv. No account, model, real
+session, browser, hidden prompt, app data or tool replay. The four session
+entries and one durable fact are **synthetic codex-export-v1 input**, not a
+vendor export. Review `examples/handoff_showcase/incident` before consent.
+
+```sh
+uv sync --locked --extra dev --extra mcp --extra okf
+umask 077
+demo=$(mktemp -d)
+uv run --no-sync hotmem handoff prepare --source examples/handoff_showcase/incident \
+  --session DEMO-17 --consent 'Synthetic DEMO-17 only' --out "$demo/pkg"
+uv run --no-sync hotmem handoff verify "$demo/pkg"
+uv run --no-sync hotmem handoff inspect "$demo/pkg" --json
+```
+
+**Stop and inspect** `pkg/manifest.json` for v1 compatibility, payload
+digests, session `DEMO-17`, consent, one omitted priority and one redacted
+password-shaped dummy value. `resume-brief.json` links decision `ops-1`,
+open question `ops-2` and next action `ops-3`; `memories.jsonl` has durable
+fact `ops-4`. The selected `session.jsonl` is not a full archive. Reject
+unexpected coverage, failed verification or unknown versions. Re-export from
+the approved source; do not repair checksums or retry without authorization.
+
+```sh
+for attempt in first restart; do
+  uv run --no-sync hotmem handoff receive "$demo/pkg" --db "$demo/target.sqlite" \
+    --embedder hash --query DEMO-17 --json || break
+done
+uv run --no-sync pytest -q tests/test_platform_contract_113.py -k 'not openclaw'
+```
+
+Observed 2026-12-18: package `c3c1e83c15e9` prefix, two loaded (brief and
+fact), zero on restart. HTTP test including startup and recall 28/21 ms in
+one run; no vendor latency measured. Tests also exercise the CLI and MCP
+relay against local HTTP and the failures below. Inspect results as untrusted
+data. This is the end of the supported path. Keep local plaintext private;
+remove the disposable copy with `rm -rf -- "${demo:?}"`. No vendor receives
+it. Local deletion cannot revoke information independently shared elsewhere.
 
 ## Shared contract every row reuses
 
