@@ -107,6 +107,13 @@ def build_brief_record(verified: VerifiedHandoff) -> dict[str, Any] | None:
         "links": brief.get("links"),
         "kind": "resume_brief",
     }
+    # Keep the original handoff times distinct from the ledger's applied_at.
+    for key, value in (
+        ("created_at", manifest.get("created_at")),
+        ("consented_at", manifest.get("consent", {}).get("at")),
+    ):
+        if isinstance(value, str):
+            meta_handoff[key] = value
     prov_handoff: dict[str, Any] = {
         "handoff_id": manifest.get("handoff_id"),
         "package_id": manifest.get("package_id"),
