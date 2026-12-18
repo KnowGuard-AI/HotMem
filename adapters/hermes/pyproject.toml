@@ -11,6 +11,9 @@ dependencies = [
     "hotmem>=0.1.8",
 ]
 
+[project.entry-points."hermes_agent.memory_providers"]
+hotmem = "hotmem_hermes.provider:register"
+
 [project.optional-dependencies]
 dev = [
     "pytest>=9,<10",

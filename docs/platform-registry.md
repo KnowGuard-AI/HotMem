@@ -5,7 +5,7 @@ platform. It is versioned with the repository: a row changes only when a dated,
 reproducible run changes it. Every name below is a qualification target, not a
 claim of support, until its row says otherwise.
 
-**Registry version:** 2026-12-13 (v0.2.8 development, branch `codex/hotmem-v028-review`).
+**Registry version:** 2026-12-18 (v0.2.8 development, HotMem 0.2.7 base `ee35231`).
 
 ## Support tiers
 
@@ -31,7 +31,7 @@ A row may move up a tier only when every #113 layer for it has passed:
 | Codex CLI → Claude Code | OpenAI Codex CLI; Anthropic Claude Code CLI | Codex CLI `0.164.0-alpha.11.1`, Claude Code `2.1.292` (v0.2.7 evidence, #101/#112/#125) | Local, macOS | Portable handoff (#101); MCP relay; task-sync hooks | **Portable handoff** and **MCP/API sidecar** | HotMem token scoped to the incident namespace | `tests/fixtures/codex_export`, `examples/handoff_showcase` | Claude Desktop, IDE, web and mobile not covered; host private-session signals not mapped (#160) |
 | Claude Desktop | Anthropic Claude desktop app | Installed `19.9903.1`, not run | Local | MCP relay (documented config) | Not yet qualified | — | — | Relay config documented only; observed [two-harness proof](daemon-and-management-ui.md#2-explicit-two-harness-incident-scenario-row-9) used Claude Code |
 | ChatGPT / Codex app | OpenAI ChatGPT desktop | Installed `26.1209.22210`, not run | Local | — | Not yet qualified | — | — | — |
-| Hermes | Hermes Agent | — | — | Native memory provider (#70) | Not yet qualified | — | — | Blocked on #70 (outside this delivery) |
+| Hermes | NousResearch Hermes Agent | v1.0.7 `364f658`, 2026-12-18 | macOS arm64, Python 3.11, local HTTP | Installed memory provider (#70), Snapshot v2 | Native integration (MemoryManager only) | Isolated profile, ops read/write/export/hydrate | [DEMO-17](../adapters/hermes/README.md#reproduce-demo-17-70), `adapters/hermes/tests/test_hermes.py` | Prefetch 8/10 ms before/after restore in one run. Recheck entry point and sync callback signatures on upgrade. No inference, interactive UI or file replacement tested. |
 | OpenClaw | OpenClaw | — | — | Workspace boundary (#71/#72) | Not yet qualified | — | — | Blocked on #71/#72 (outside this delivery) |
 | OpenCode | OpenCode coding agent | — | — | Documented local MCP config → `hotmem mcp --url` | Not yet qualified | — | — | A raw REST endpoint is not an MCP endpoint |
 | Pi | Pi coding agent (earendil-works/pi, historical badlogic/pi-mono) | — | — | CLI custom tool or extension first | Not yet qualified | — | — | Pi core bundles no MCP; Pi session JSONL ≠ HotMem JSONL until a tested translation exists |

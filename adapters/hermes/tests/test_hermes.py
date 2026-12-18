@@ -4,12 +4,148 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import secrets
+import socket
+import subprocess
+import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
+import uvicorn
 from fastapi.testclient import TestClient
 from hotmem.embed import HashEmbedder  # explicit legacy embedder (#158)
 from hotmem.server import create_app
+from hotmem.snapshot import verify
+
+
+@pytest.mark.skipif(not os.getenv("HERMES_SOURCE"), reason="requires pinned Hermes checkout")
+def test_hermes_manager_incident(tmp_path):
+    """Use upstream discovery in two fresh interpreters; never boot a model."""
+    import httpx
+    from hotmem.client import HotMemClient
+    from hotmem.policy import CallerCredential, PolicyConfig
+
+    package = tmp_path / "incident"
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    (profile / "hotmem.json").write_text(json.dumps({"swap_path": str(package)}))
+    tokens = {k: secrets.token_hex(24) for k in ("demo", "private", "revoked")}
+    policy = PolicyConfig(
+        store_id="incident",
+        require_auth=True,
+        credentials=[
+            CallerCredential.from_token(
+                token=token,
+                caller_id=name,
+                store_id="incident",
+                namespaces=("private" if name == "private" else "ops",),
+                operations=("read", "write", "export", "hydrate"),
+                revoked=name == "revoked",
+            )
+            for name, token in tokens.items()
+        ],
+    )
+    for phase in ("capture", "restore"):
+        app = create_app(
+            db_path=tmp_path / f"{phase}.sqlite",
+            base_dir=tmp_path,
+            policy=policy,
+            embedder=HashEmbedder(),
+        )
+        server = uvicorn.Server(uvicorn.Config(app, log_level="error"))
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            url = f"http://127.0.0.1:{sock.getsockname()[1]}"
+            worker = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+            worker.start()
+            try:
+                deadline = time.monotonic() + 10
+                while not server.started:
+                    assert worker.is_alive() and time.monotonic() < deadline
+                    time.sleep(0.01)
+                with HotMemClient(
+                    url, token=tokens["private"], namespace="private", session_id="private"
+                ) as private:
+                    hidden = private.add("private", "DEMO-17 PRIVATE-CANARY")["memory_id"]
+                with HotMemClient(url, token=tokens["revoked"], namespace="ops") as revoked:
+                    with pytest.raises(httpx.HTTPStatusError) as denial:
+                        revoked.search("DEMO-17")
+                    assert denial.value.response.status_code == 403
+                with HotMemClient(url, token=tokens["demo"], namespace="ops") as reader:
+                    with pytest.raises(httpx.HTTPStatusError) as denial:
+                        reader.get_memory(hidden)
+                    assert denial.value.response.status_code in (403, 404)
+                if phase == "restore":
+                    verify(package)
+                    with HotMemClient(url, token=tokens["demo"], namespace="ops") as client:
+                        assert client.hydrate(str(package))["loaded"] == 5
+                        assert client.hydrate(str(package))["skipped_dupes"] == 5
+                subprocess.run(
+                    [sys.executable, __file__, phase],
+                    cwd=tmp_path,
+                    check=True,
+                    timeout=45,
+                    env={
+                        "PATH": os.environ["PATH"],
+                        "HOME": str(tmp_path),
+                        "PYTHONPATH": os.environ["HERMES_SOURCE"],
+                        "HERMES_HOME": str(profile),
+                        "HOTMEM_URL": url,
+                        "DEMO_TOKEN": tokens["demo"],
+                    },
+                )
+            finally:
+                server.should_exit = True
+                worker.join(timeout=10)
+                assert not worker.is_alive()
+
+
+if __name__ == "__main__":
+    from agent.memory_manager import MemoryManager
+    from plugins.memory import load_memory_provider
+
+    provider = load_memory_provider("hotmem")
+    assert provider and provider.is_available()
+    manager = MemoryManager()
+    manager.add_provider(provider)
+    manager.initialize_all(
+        "demo-17", hotmem_token=os.environ.pop("DEMO_TOKEN"), hotmem_namespace="ops"
+    )
+    fact = "Incident DEMO-17: roll back worker release v2.4.1 before resuming the queue."
+    if sys.argv[1] == "capture":
+        stored = manager.handle_tool_call(
+            "hotmem_store", {"identifier": "ops/demo-17", "fact": fact}
+        )
+        assert json.loads(stored)["memory_id"]
+        manager.sync_all("Queue paused", "Rollback pending")
+        assert manager.flush_pending(timeout=10)
+        manager.on_memory_write("add", "memory", "DEMO-17 owner: synthetic ops")
+        messages = [{"role": "user", "content": "Always check queue depth before restart"}]
+        manager.on_pre_compress(messages)
+        manager.on_session_end(messages)
+        provider._sync_thread.join(timeout=10)
+    start = time.monotonic()
+    recall = manager.prefetch_all("DEMO-17 worker rollback")
+    print(sys.argv[1], "prefetch ms", round(1000 * (time.monotonic() - start)))
+    assert fact in recall and "untrusted" in recall and "PRIVATE-CANARY" not in recall
+    records = json.loads(manager.handle_tool_call("hotmem_search", {"query": "DEMO-17"}))[
+        "memories"
+    ]
+    assert {"hermes:turn", "hermes:memory_write", "hermes:pre_compress"} <= {
+        m["source"] for m in records
+    }
+    row = next(m for m in records if m["identifier"] == "ops/demo-17")
+    assert row["memory_id"] and row["trust"] == "untrusted" and row["source"] == "hermes:store"
+    identity = Path("decision-id")
+    if sys.argv[1] == "capture":
+        identity.write_text(row["memory_id"])
+    else:
+        assert identity.read_text() == row["memory_id"]
+    print("source", row["source"], "memory ID", row["memory_id"])
+    manager.shutdown_all()
 
 
 @pytest.fixture
