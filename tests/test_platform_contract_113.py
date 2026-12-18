@@ -179,10 +179,13 @@ if (!id) {
 }
 assert.ok(id);
 const start = performance.now();
-const {memories} = await post('/v1/search', {query:'DEMO-17'});
+const {memories} = await post('/v1/search', {query:'DEMO-17',result_format:'preview',max_chars:24});
 assert.equal(memories.length,1);
 const m = memories[0];
-assert.deepEqual([m.memory_id,m.source,m.content,m.trust],[id,source,EXPECTED,'untrusted']);
+assert.deepEqual([m.memory_id,m.source,m.content,m.trust,m.truncated],
+                 [id,source,EXPECTED.slice(0,24),'untrusted',true]);
+const selected = await (await fetch(URL+'/v1/memory/'+m.memory_id,{headers})).json();
+assert.deepEqual([selected.id,selected.source,selected.fact_text],[id,source,EXPECTED]);
 assert.equal((await fetch(URL+'/v1/memory/'+HIDDEN,{headers})).status,404);
 console.log(JSON.stringify({id,source,ms:Math.round(performance.now()-start)}));
 """

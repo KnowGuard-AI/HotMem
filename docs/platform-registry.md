@@ -97,7 +97,8 @@ OPENCLAW_ROOT="$demo" uv run --no-sync pytest -qs tests/test_platform_contract_1
 
 `test_openclaw_workspace` runs the public OpenClaw reader in a fresh Node
 process. The example (not a gateway plugin) sends that one approved line to
-`/v1/add`, searches via `/v1/search` and checks scoped direct-ID denial.
+`/v1/add`, requests a 24-character preview via `/v1/search`, fetches the
+selected ID via `/v1/memory/{id}` and checks scoped direct-ID denial (#154).
 The Python operator verifies Snapshot v2 before loading it on a new loopback
 daemon. A second Node process recalls from HotMem, without rereading the
 workspace. No embedding service, user profile or remote credential is used.
@@ -105,7 +106,7 @@ workspace. No embedding service, user profile or remote credential is used.
 Observed 11 passed, including the shared failure contracts. Same ID
 `44ec01a049124222bf344fababfd11be` and source `openclaw:main/MEMORY.md#L1`
 before and after restore; IDs vary between runs. Search plus private-ID check
-11/35 ms in this run, not a performance guarantee. One loaded, one duplicate
+11/35 ms before the preview variant, not a performance guarantee. One loaded, one duplicate
 skipped, zero private rows exported. Unauthorized private ID returned 404,
 revoked search 403. Inspect `run/test_openclaw_workspace0/snapshot` and the
 unchanged workspace under `$demo`. These are local plaintext; after review
