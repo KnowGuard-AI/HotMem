@@ -14,6 +14,7 @@ claim of support, until its row says otherwise.
 | **Native integration** | The platform's own public lifecycle seam (memory provider, hook, extension) calls HotMem, tested against a pinned version. |
 | **MCP/API sidecar** | The platform calls HotMem tools over its documented MCP or HTTP tool boundary; the platform keeps its own memory and session state. |
 | **Portable handoff** | The platform produces or consumes a verified `hotmem-handoff-v1` package; no live connection. |
+| **Package stop** | Only HotMem's local package boundary is tested. No vendor consumption, tool invocation or session restore is claimed. |
 | **Qualification only** | The public seams were examined and the precise missing capability is recorded; no showcase is claimed. |
 | **Not yet qualified** | No dated run exists. Nothing is claimed. |
 
@@ -28,10 +29,10 @@ A row may move up a tier only when every #113 layer for it has passed:
 
 | Target | Upstream identity | Tested version / date | Deployment | Boundary | Tier | Permissions | Fixture | Known omissions / limits |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Codex CLI → Claude Code | OpenAI Codex CLI; Anthropic Claude Code CLI | Codex CLI `0.164.0-alpha.11.1`, Claude Code `2.1.292` (v0.2.7 evidence, #101/#112/#125) | Local, macOS | Portable handoff (#101); MCP relay; task-sync hooks | **Portable handoff** and **MCP/API sidecar** | HotMem token scoped to the incident namespace | `tests/fixtures/codex_export`, `examples/handoff_showcase` | Claude Desktop, IDE, web and mobile not covered; host private-session signals not mapped (#160) |
+| Codex CLI to Claude Code | OpenAI Codex CLI; Anthropic Claude Code CLI | Codex CLI `0.164.0-alpha.11.1`, Claude Code `2.1.292` (historical v0.2.7 daemon evidence only) | Local, macOS | Verified handoff and read-only MCP probe (#173) | WP02 package stop, distinct from earlier live sidecar | Explicit synthetic selection | `examples/handoff_showcase` | [Owner accepted offline WP02](https://github.com/KnowGuard-AI/HotMem/pull/173#issuecomment-7848376297). Live invocation not run and waived for v0.2.8 only. Live provider compatibility unqualified. |
 | Claude Desktop | Anthropic Claude desktop app | Installed `19.9903.1`, not run | Local | MCP relay (documented config) | Not yet qualified | — | — | Relay config documented only; observed [two-harness proof](daemon-and-management-ui.md#2-explicit-two-harness-incident-scenario-row-9) used Claude Code |
 | ChatGPT / Codex app | OpenAI ChatGPT desktop | Installed `26.1209.22210`, not run | Local | — | Not yet qualified | — | — | — |
-| Hermes | NousResearch Hermes Agent | v1.0.7 `364f658`, 2026-12-18 | macOS arm64, Python 3.11, local HTTP | Installed memory provider (#70), Snapshot v2 | Native integration (MemoryManager only) | Isolated profile, ops read/write/export/hydrate | [DEMO-17](../adapters/hermes/README.md#reproduce-demo-17-70), `adapters/hermes/tests/test_hermes.py` | Prefetch 8/10 ms before/after restore in one run. Recheck entry point and sync callback signatures on upgrade. No inference, interactive UI or file replacement tested. |
+| Hermes | NousResearch Hermes Agent | v1.0.7 `364f658`, 2026-12-18 | macOS arm64, Python 3.11, local HTTP | Installed memory provider (#70), Snapshot v2 | Native integration (MemoryManager only) | Isolated profile, ops read/write/export/hydrate | [DEMO-17](https://github.com/KnowGuard-AI/HotMem/blob/03afea2/adapters/hermes/README.md#reproduce-demo-17-70), `adapters/hermes/tests/test_hermes.py` | Prefetch 8/10 ms before/after restore in one run. Recheck entry point and sync callback signatures on upgrade. No inference, interactive UI or file replacement tested. |
 | OpenClaw | openclaw/openclaw | 2026.12.15, 2026-12-18 | macOS arm64, Node 24.16.0 | [Workspace import decision](#openclaw-boundary-71) | API sidecar via explicit SDK import | Synthetic file read, scoped HTTP read/write/export/hydrate | [DEMO-17](#openclaw-run-72) | No agent turn, gateway, active memory slot or wiki access |
 | OpenCode | OpenCode coding agent | — | — | Documented local MCP config → `hotmem mcp --url` | Not yet qualified | — | — | A raw REST endpoint is not an MCP endpoint |
 | Pi | Pi coding agent (earendil-works/pi, historical badlogic/pi-mono) | — | — | CLI custom tool or extension first | Not yet qualified | — | — | Pi core bundles no MCP; Pi session JSONL ≠ HotMem JSONL until a tested translation exists |
@@ -45,11 +46,11 @@ A row may move up a tier only when every #113 layer for it has passed:
 | LM Studio | LM Studio | — | — | Agent/tool surface (#116) | Not yet qualified | — | — | Unverified |
 | Dots | OpenAI dots in ChatGPT | Managed service, Dec 14 rollout reviewed 2026-12-18 | macOS arm64, Python 3.11, no model | [Verified package stop](#dots-114) | Package handoff, local only | User approves synthetic source only | [DEMO-17](#verified-package-stop) | No Dots runtime access or retrieval tested |
 | Muse | Meta Muse personal agent | Managed service, 2026-12-18 | macOS arm64, Python 3.11, no vendor runtime | [Explicit package stop](#muse-115) | Package handoff, local only | No cloud permissions | DEMO-17 | No VM access, connector, model API or native memory claim |
-| Manus | Manus | — | Managed | Portable handoff / public API (#117) | Not yet qualified | — | — | Retention, approval, audit and residency undocumented |
-| Perplexity Computer | Perplexity | — | Managed | Portable handoff / public API (#117) | Not yet qualified | — | — | As above |
-| Gemini agent surfaces | Google Gemini | — | Managed | Portable handoff / public API (#117) | Not yet qualified | — | — | As above |
-| Microsoft Copilot Autopilot | Microsoft Copilot | — | Managed | Portable handoff / public API (#117) | Not yet qualified | — | — | As above |
-| Apple Siri AI | Apple Siri | — | Managed | Portable handoff / public API (#117) | Not yet qualified | — | — | As above |
+| Manus | Manus API v2 | Docs 2026-12-18 | Managed | Tasks, file attachments | Qualification only | API key/OAuth, connector grants | DEMO-17 local only | No authenticated project, attachment is not restore |
+| Perplexity Computer / Personal Computer | Perplexity | Docs 2026-12-18 | Cloud / Mac mini plus cloud | Sandbox, local app grants | Qualification only | Account and device | DEMO-17 local only | Neither device nor approved connector available |
+| Gemini agent surfaces | Google Gemini 3.5 direction and Computer Use API | Docs 2026-12-18 | Client plus hosted model | Client executes actions | Qualification only | Project, approved screen/app access | DEMO-17 local only | No consented client environment or cloud inference |
+| Microsoft Copilot Autopilot | Microsoft Autopilot (Frontier) | Preview docs 2026-12-18 | Managed tenant | Agent/delegated workspace rights | Qualification only | Admin activation and consumption billing | DEMO-17 local only | No licensed test tenant or delegated grant |
+| Apple Siri AI | Apple Intelligence, Siri AI | Docs 2026-12-18 | Device and possible cloud | App Intents | Qualification only | Eligible device, language and app | DEMO-17 local only | No signed intent app, device invocation or export |
 
 Grok is intentionally excluded. HotMem does not build, document, test or imply a
 Grok adapter or showcase.
@@ -199,9 +200,36 @@ data. This is the end of the supported path. Keep local plaintext private;
 remove the disposable copy with `rm -rf -- "${demo:?}"`. No vendor receives
 it. Local deletion cannot revoke information independently shared elsewhere.
 
+## Managed qualification (#117)
+
+Checked first-party documentation in the order below on 2026-12-18. No
+vendor build, paid tier, device, tenant, account permission or model call
+was tested. No transfer to these services. For each target the reproducible
+operator exercise is [verified package stop](#verified-package-stop): inspect
+digests, consent, omission, redaction and provenance, receive in a fresh
+store, restart, recall and repeat locally, then clean up. Stop before upload
+or tool execution. These are qualification results, **not** five positive
+showcases. The package is canonical locally; service history cannot replace
+it. No private APIs, implicit sync, action replay or browser automation.
+
+| Target and public evidence | Candidate interface and explicit stop | Approval, audit, retention and residency checks before any change |
+| --- | --- | --- |
+| [Manus API v2](https://open.manus.ai/docs/v2/introduction), [MCP connectors](https://manus.im/docs/integrations/mcp-connectors) | Files can attach to tasks; task results and webhooks are not an export of managed agent state. No verified package parser. | Approve each task, attachment and connector separately. Record task IDs and webhook access; neither proves deletion. Require project storage region and retention/deletion terms for files, logs and downstream connectors. |
+| [Computer and Personal Computer](https://www.perplexity.ai/en-GB/hub/blog/everything-is-computer) | Cloud sandbox versus always-on Mac mini with local apps and cloud access. Neither a mounted file nor a general search API proves import/export of a Computer session. | Review device, app and domain grants and sensitive-action approvals. Check session audit trail and revoke access. Local file origin does not constrain query, log or sandbox retention or processing region; verify the actual plan. |
+| [Gemini direction](https://blog.google/innovation-and-ai/models-and-research/gemini-models/gemini-3-5/), [Computer Use](https://ai.google.dev/gemini-api/docs/computer-use) | A developer supplies a client execution loop. Screenshots and function calls are not Gemini app memory import/export. No workspace or screen disclosure. | Require explicit confirmation at client safety decisions and log only reviewed action metadata. Check API project rather than consumer app terms for screen retention, log access and processing location. |
+| [Autopilot requirements](https://learn.microsoft.com/en-us/copilot/autopilot/requirements), [FAQ](https://learn.microsoft.com/en-us/copilot/autopilot/faq) | Frontier service, not Windows provisioning. Agent identity or delegated resource access is not a tenant-wide file grant or a session export. | Verify accountable user's Microsoft 365 Copilot license, billing, admin activation, actual acting account and recurring approvals. Check Microsoft 365 audit coverage/retention, tenant geography and connector egress independently. |
+| [Apple Siri AI](https://www.apple.com/apple-intelligence/), [App Intents](https://developer.apple.com/documentation/appintents) | A declared app action can expose selected data, not arbitrary private files or portable Siri session history. No approved HotMem intent. | Require user action and review app permissions and device logs. Apple's stated Private Cloud Compute no-storage boundary does not cover app logs, backups or third parties. Confirm device eligibility, language, territory and processing route separately. |
+
+For all five, unresolved retention periods, audit visibility or residency
+requirements block disclosure, not a reason to assume zero retention. Record
+the tenant tier, region, product version and granted scopes before testing any
+change. Requalify after API, terms, preview or device eligibility changes.
+Keep service-specific runbooks unpublished until actual access and results
+exist. Local revocation cannot recall copies already supplied to others.
+
 ## Shared contract every row reuses
 
-Every platform reaches HotMem through HTTP, the CLI against a daemon, or the MCP
+The shared baseline uses HTTP, the CLI against a daemon and the MCP
 relay. `tests/test_platform_contract_113.py` runs one synthetic incident package
 through all three and asserts that they agree on mode, counts, recalled content,
 trust labels, lineage and provenance. It also checks that restart, recall and
