@@ -44,7 +44,7 @@ A row may move up a tier only when every #113 layer for it has passed:
 | Jan | Jan | — | — | Agent/tool surface (#116) | Not yet qualified | — | — | Unverified |
 | LM Studio | LM Studio | — | — | Agent/tool surface (#116) | Not yet qualified | — | — | Unverified |
 | Dots | OpenAI dots in ChatGPT | Managed service, Dec 14 rollout reviewed 2026-12-18 | macOS arm64, Python 3.11, no model | [Verified package stop](#dots-114) | Package handoff, local only | User approves synthetic source only | [DEMO-17](#verified-package-stop) | No Dots runtime access or retrieval tested |
-| Muse | Meta Muse | — | — | Public connector/API or user-driven import (#115) | Not yet qualified | — | — | No private endpoint or browser automation |
+| Muse | Meta Muse personal agent | Managed service, 2026-12-18 | macOS arm64, Python 3.11, no vendor runtime | [Explicit package stop](#muse-115) | Package handoff, local only | No cloud permissions | DEMO-17 | No VM access, connector, model API or native memory claim |
 | Manus | Manus | — | Managed | Portable handoff / public API (#117) | Not yet qualified | — | — | Retention, approval, audit and residency undocumented |
 | Perplexity Computer | Perplexity | — | Managed | Portable handoff / public API (#117) | Not yet qualified | — | — | As above |
 | Gemini agent surfaces | Google Gemini | — | Managed | Portable handoff / public API (#117) | Not yet qualified | — | — | As above |
@@ -132,6 +132,30 @@ Dots-specific tool invocation, export of internal notes or native import of
 this package. No authorized Dots workspace or tested retrieval route here.
 Recheck those two public references and workspace controls on changes. Use
 the local stop below; **do not upload, schedule, or connect anything**.
+
+## Muse (#115)
+
+Reviewed Meta's [personal agent announcement](https://about.fb.com/news/2026/09/introducing-muse-personal-ai-agent/)
+and [UK rollout](https://about.fb.com/news/2026/11/introducing-muse-in-the-uk-a-personal-ai-agent-you-control/)
+2026-12-18. This is the managed agent, not the Muse model API. UK availability
+includes free usage and optional subscriptions; check local eligibility,
+connector availability and limits rather than assuming parity across regions.
+Muse can keep working in its cloud VM after app exit. Connected services and
+browser tasks are not file-export APIs. Meta describes Sentinel controls and
+user approval for consequential actions such as sending email or purchasing.
+Do not delegate approval, inspect VM internals or automate the browser.
+
+Neither reference establishes a public HotMem MCP tool surface, general
+session export, package reader or write access to private Muse memories. No
+managed account was used. **Stop at the verified package**, not a claimed
+round trip. Run [the same local DEMO-17 commands](#verified-package-stop)
+from this [compatibility matrix](#registry) with no Muse connection. The
+user selects the fixture and separately approves local restore after
+inspection. Only the durable queue fact and bounded resume brief become
+searchable; the stream remains historical. No task, connected-account
+authorization, VM file or prior conversation transfers. If a public bridge
+appears, requalify its access, data retention, approval, revocation and
+restart behavior before sharing even this synthetic package.
 
 ## Verified package stop
 
