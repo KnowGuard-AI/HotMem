@@ -372,6 +372,23 @@ def test_mcp_add_memory_forwards_metadata_tags_and_context(tmp_path: Path):
                 search_res = await relay_srv.request_handlers[CallToolRequest](search_req)
                 assert not search_res.root.isError, search_res.root.content[0].text
                 assert [m["memory_id"] for m in _text(search_res.root)["memories"]] == [mid]
+                search_req.params.arguments["result_format"] = "preview"
+                preview = await relay_srv.request_handlers[CallToolRequest](search_req)
+                item = _text(preview.root)["memories"][0]
+                assert item["memory_id"] == mid and item["truncated"] is False
+                for requested in (mid, "missing", "../health"):
+                    fetch = CallToolRequest(
+                        method="tools/call",
+                        params=CallToolRequestParams(
+                            name="get_memory", arguments={"memory_id": requested}
+                        ),
+                    )
+                    detail = (await relay_srv.request_handlers[CallToolRequest](fetch)).root
+                    if requested == mid:
+                        assert _text(detail)["content"] == item["content"]
+                        assert _text(detail)["trust"] == "untrusted"
+                    else:
+                        assert detail.isError
 
                 mismatch_req = CallToolRequest(
                     method="tools/call",
@@ -656,6 +673,7 @@ def test_list_tools_wiring():
     assert names == {
         "add_memory",
         "search_memories",
+        "get_memory",
         "list_memories",
         "memory_health",
         "snapshot",

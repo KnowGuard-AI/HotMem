@@ -185,11 +185,12 @@ class SearchRequest(BaseModel):
         max_length=32,
         description="Memories carrying any of these tags take the first result slots.",
     )
-    result_format: Literal["memory", "message"] = Field(
+    result_format: Literal["memory", "message", "preview"] = Field(
         default="memory",
         description=(
             "Result item shape (#164). 'memory' (default) returns typed untrusted "
-            "data with no chat role. 'message' is deprecated: it adds the historical "
+            "data with no chat role. 'preview' caps text at 160 characters per item. "
+            "'message' is deprecated: it adds the historical "
             "role 'system' for older consumers and sets a Deprecation header."
         ),
     )
@@ -213,6 +214,7 @@ class RecallItem(BaseModel):
     valid_until: str | None = None
     recorded_at: str | None = None
     reserved: bool | None = None
+    truncated: bool | None = None
     supersedes: str | None = None
     superseded_by: list[str] | None = None
 
@@ -222,7 +224,7 @@ class LegacyRecallItem(RecallItem):
 
 
 class SearchResponse(BaseModel):
-    result_format: Literal["memory", "message"]
+    result_format: Literal["memory", "message", "preview"]
     view: Literal["current", "history"]
     memories: list[LegacyRecallItem | RecallItem]
     count: int

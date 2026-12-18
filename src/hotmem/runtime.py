@@ -2079,6 +2079,8 @@ class HotMemRuntime:
             record = get_memory_metadata(db, memory_id)
             if record is None:
                 return None
+            if ctx.namespace is not None and (record.get("namespace") or "") != ctx.namespace:
+                return None
             if not ctx.can_access_row(record, operation="read"):
                 # Out-of-scope rows are reported as missing (no existence oracle).
                 return None
@@ -2106,6 +2108,7 @@ class HotMemRuntime:
         out = {
             "id": record["id"],
             "identifier": record["identifier"],
+            "namespace": record.get("namespace") or "",
             "memory_type": record["memory_type"],
             "fact_text": record["fact_text"],
             "fact_summary": record.get("fact_summary"),

@@ -50,7 +50,7 @@ export interface AddResponse {
 }
 
 /** Result item shape (#164). "message" is deprecated and adds role "system". */
-export type ResultFormat = "memory" | "message";
+export type ResultFormat = "memory" | "message" | "preview";
 
 /** Claim view (#166). "current" (default) hides superseded versions. */
 export type MemoryView = "current" | "history";
@@ -98,6 +98,8 @@ export interface Memory {
   tags: string[];
   provenance: Record<string, unknown> | null;
   reserved?: boolean;
+  /** Preview only: more disclosed text is available via getMemory(memory_id). */
+  truncated?: boolean;
   /** False when a correction the caller can see supersedes this version (#166). */
   current: boolean;
   /** The visible version this one corrects. */

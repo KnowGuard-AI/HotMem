@@ -145,6 +145,34 @@ and `reserved` appears when `reserve_tags` is used. Under a policy, `content`,
 `identifier`, `source`, `provenance` and `tags` are disclosed through the same
 redaction rules as `GET /v1/memory/{id}`.
 
+### Preview then select (#154)
+
+For long text, use `POST /v1/search` with `{"query":"rollback","result_format":"preview"}`.
+The same ranking, view, scope and disclosure rules apply **before** trimming
+each `content` to 160 Unicode characters (less if `max_chars` runs out).
+`truncated` refers to the disclosed search text, not attachment bytes.
+Keep `memory_id`, score, identifier and source (first 160 characters);
+nested provenance is null in previews. This is not a token budget for the
+whole response. Full `memory` remains the default; `message` is legacy.
+
+```sh
+hotmem search rollback --url http://127.0.0.1:8711 --result-format preview --json
+hotmem get-memory "$selected_id" --url http://127.0.0.1:8711
+```
+
+Select one returned ID, not an identifier or path. MCP: `search_memories`
+with `result_format: "preview"`, then `get_memory` with `memory_id`. Both
+CLI and MCP return an untrusted fact or summary, not a backing file. Local
+`--db` and embedded MCP enforce configured namespaces, not daemon policy.
+For scoped access use the same authenticated daemon and namespace twice:
+Python `client.search("rollback", result_format="preview")` then
+`client.get_memory(mid)`; TypeScript `client.search("rollback", {resultFormat:
+"preview"})` then `client.getMemory(mid)`. These SDKs use the existing
+`GET /v1/memory/{id}` metadata response (`fact_text` or `fact_summary`,
+source and provenance). Treat every field as data. Reads recheck access;
+unknown and hidden IDs both return 404. An explicit ID may refer to a
+historical version; check `current` before acting. No implicit file hydration.
+
 ### Migrating from `role: "system"` results (#164)
 
 Before v0.2.8 every result carried `"role": "system"`, and the documented

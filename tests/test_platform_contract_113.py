@@ -188,6 +188,41 @@ console.log(JSON.stringify({id,source,ms:Math.round(performance.now()-start)}));
 """
 
 
+def test_preview_and_exact_id(tmp_path):
+    path = tmp_path / "preview.sqlite"
+    fact = "DEMO-17 " + "rollback " * 400 + "end-marker"
+    with TestClient(create_app(db_path=path, embedder=HashEmbedder())) as client:
+        mid = client.post("/v1/add", json={"identifier": "ops", "fact": fact}).json()["memory_id"]
+
+        def search(**options):
+            return client.post("/v1/search", json={"query": "rollback", **options}).json()[
+                "memories"
+            ]
+
+        full = search()
+        preview = search(result_format="preview")
+        assert full == search(result_format="memory") and full[0]["content"] == fact
+        assert preview[0]["content"] == fact[:160] and preview[0]["truncated"]
+        assert preview[0]["memory_id"] == mid and preview[0]["score"] == full[0]["score"]
+        assert "end-marker" not in json.dumps(preview)
+        assert len(json.dumps(preview)) < len(json.dumps(full)) / 2
+        assert client.get(f"/v1/memory/{mid}").json()["fact_text"] == fact
+        assert (
+            client.get(f"/v1/memory/{mid}", headers={"X-HotMem-Namespace": "private"}).status_code
+            == 404
+        )
+        assert client.get("/v1/memory/missing").status_code == 404
+    runner = CliRunner()
+    args = ["--db", str(path)]
+    result = runner.invoke(
+        main,
+        ["search", "rollback", *args, "--embedder", "hash", "--result-format", "preview", "--json"],
+    )
+    assert json.loads(result.stdout) == preview
+    assert json.loads(runner.invoke(main, ["get-memory", mid, *args]).stdout)["content"] == fact
+    assert runner.invoke(main, ["get-memory", mid, *args, "--namespace", "private"]).exit_code != 0
+
+
 def _prepare(out: Path, *, mode: str = "resume") -> Path:
     result = CliRunner().invoke(
         main,

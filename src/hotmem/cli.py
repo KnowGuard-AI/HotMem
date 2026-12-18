@@ -2286,9 +2286,9 @@ def add(
 @click.option(
     "--result-format",
     "result_format",
-    type=click.Choice(["memory", "message"]),
+    type=click.Choice(["memory", "message", "preview"]),
     default=None,
-    help="Result item shape: memory (default, untrusted data) or deprecated message.",
+    help="Untrusted memory (default), preview (160 chars per hit), or deprecated message.",
 )
 @click.option(
     "--view",
@@ -2359,7 +2359,57 @@ def search(
         click.echo(json.dumps(rows, indent=2, default=str))
         return
 
+    if result_format == "preview":
+        for row in rows:
+            click.echo(f"{row['memory_id']} [{row['score']}] {row['identifier']}: {row['content']}")
+        return
     get_renderer().search_results(rows)
+
+
+@main.command("get-memory")
+@click.argument("memory_id")
+@click.option("--db", type=click.Path(exists=True, dir_okay=False))
+@click.option("--url")
+@_daemon_client_options
+def get_memory(
+    memory_id,
+    db,
+    url,
+    daemon_token,
+    daemon_session_id,
+    daemon_source,
+    daemon_namespace,
+    expected_store_id,
+):
+    """Read one untrusted fact or file summary by exact memory ID as JSON."""
+    from hotmem.db import MemoryDB
+    from hotmem.memory import checked_memory_id, recall_detail
+
+    if bool(db) == bool(url):
+        raise click.UsageError("choose exactly one of --db or --url")
+    try:
+        mid = checked_memory_id(memory_id)
+        if url:
+            with _make_daemon_client(
+                url,
+                token=daemon_token,
+                session_id=daemon_session_id,
+                source=daemon_source,
+                namespace=daemon_namespace,
+                expected_store_id=expected_store_id,
+            ) as client:
+                record = client.get_memory(mid)
+        else:
+            store = MemoryDB(db, read_only=True)
+            try:
+                record = store.get_memory(mid)
+            finally:
+                store.close()
+        click.echo(json.dumps(recall_detail(record, mid, daemon_namespace)))
+    except ValueError as err:
+        raise click.ClickException(str(err)) from err
+    except Exception as err:
+        _raise_cli_http_error(err)
 
 
 def _run_search(

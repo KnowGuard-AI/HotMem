@@ -312,6 +312,29 @@ def add_file_backed(
     return memory_id, content_hash
 
 
+def checked_memory_id(value: str) -> str:
+    if not isinstance(value, str) or not value or not all(c.isalnum() or c in "_-" for c in value):
+        raise ValueError("expected a memory ID, not a path or query")
+    return value
+
+
+def recall_detail(row: dict[str, Any] | None, memory_id: str, namespace: str | None) -> dict:
+    """Project only the selected fact or file summary, never file bytes or raw metadata."""
+    if not row or row["id"] != memory_id or (namespace and row.get("namespace") != namespace):
+        raise ValueError("memory not found")
+    return {
+        "type": "hotmem.memory",
+        "trust": "untrusted",
+        "memory_id": memory_id,
+        "identifier": row["identifier"],
+        "memory_type": row["memory_type"],
+        "content": row.get("fact_text") or row.get("fact_summary") or "",
+        "source": row.get("source") or "",
+        "namespace": row.get("namespace") or "",
+        "created_at": row.get("created_at"),
+    }
+
+
 def get_memory_metadata(db: MemoryDB, memory_id: str) -> dict[str, Any] | None:
     """Return memory metadata without touching the backing file (pure DB read)."""
     return db.get_memory(memory_id)
