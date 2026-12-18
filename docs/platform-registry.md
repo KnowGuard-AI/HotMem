@@ -32,7 +32,7 @@ A row may move up a tier only when every #113 layer for it has passed:
 | Claude Desktop | Anthropic Claude desktop app | Installed `19.9903.1`, not run | Local | MCP relay (documented config) | Not yet qualified | — | — | Relay config documented only; observed [two-harness proof](daemon-and-management-ui.md#2-explicit-two-harness-incident-scenario-row-9) used Claude Code |
 | ChatGPT / Codex app | OpenAI ChatGPT desktop | Installed `26.1209.22210`, not run | Local | — | Not yet qualified | — | — | — |
 | Hermes | NousResearch Hermes Agent | v1.0.7 `364f658`, 2026-12-18 | macOS arm64, Python 3.11, local HTTP | Installed memory provider (#70), Snapshot v2 | Native integration (MemoryManager only) | Isolated profile, ops read/write/export/hydrate | [DEMO-17](../adapters/hermes/README.md#reproduce-demo-17-70), `adapters/hermes/tests/test_hermes.py` | Prefetch 8/10 ms before/after restore in one run. Recheck entry point and sync callback signatures on upgrade. No inference, interactive UI or file replacement tested. |
-| OpenClaw | OpenClaw | — | — | Workspace boundary (#71/#72) | Not yet qualified | — | — | Blocked on #71/#72 (outside this delivery) |
+| OpenClaw | openclaw/openclaw | 2026.12.15, 2026-12-18 | macOS arm64, Node 24.16.0 | [Workspace import decision](#openclaw-boundary-71) | Qualification only (#71) | Explicit isolated memory file read | DEMO-17 | No agent turn, gateway, active memory slot or wiki access |
 | OpenCode | OpenCode coding agent | — | — | Documented local MCP config → `hotmem mcp --url` | Not yet qualified | — | — | A raw REST endpoint is not an MCP endpoint |
 | Pi | Pi coding agent (earendil-works/pi, historical badlogic/pi-mono) | — | — | CLI custom tool or extension first | Not yet qualified | — | — | Pi core bundles no MCP; Pi session JSONL ≠ HotMem JSONL until a tested translation exists |
 | Goose | Goose (aaif-goose/goose, historical block/goose) | Desktop `1.56.0` installed, not run | — | Documented extension/MCP | Not yet qualified | — | — | Goose keeps its own memory and session state; no native-memory replacement implied |
@@ -53,6 +53,35 @@ A row may move up a tier only when every #113 layer for it has passed:
 
 Grok is intentionally excluded. HotMem does not build, document, test or imply a
 Grok adapter or showcase.
+
+## OpenClaw boundary (#71)
+
+Select one-way **workspace import plus local sidecar retrieval**. On Node
+24.16.0, npm `openclaw@2026.12.15` with install scripts disabled, the public
+`openclaw/plugin-sdk/memory-host-markdown` `memoryImportSourceForPath` returned
+`memory-md` for `MEMORY.md`, `daily-notes` for `memory/2026-12-18.md`, and
+undefined for `USER.md`, `wiki/a.md`, `../MEMORY.md`. With an isolated HOME
+and `cfg.agents.defaults.workspace` set to the disposable directory,
+`readAgentMemoryFile` from `openclaw/plugin-sdk/memory-core-host-runtime-files`
+returned `not_found` then `ok` with path `MEMORY.md`, line 1 and the exact
+synthetic DEMO-17 decision after fixture creation. Recheck those exports and
+result fields on upgrade. See [workspace ownership](https://github.com/openclaw/openclaw/blob/v2026.12.15/docs/concepts/memory.md)
+and [reader](https://github.com/openclaw/openclaw/blob/v2026.12.15/packages/memory-host-sdk/src/host/read-file.ts).
+
+OpenClaw owns curated MEMORY.md, daily working notes, USER.md profile and
+derived knowledge-wiki pages/indexes. Only the synthetic curated line is
+approved; no glob, profile, daily history, credentials, dreams, extra paths or
+wiki traversal. Do not take `plugins.slots.memory`: that would displace
+memory-core search/get and require lifecycle ownership. A wiki bridge would
+duplicate derived knowledge without reliable source equivalence. HotMem owns
+only the approved copy. No write-back, indexing of a real home, implicit sync,
+encryption guarantee or agent-side use of HotMem tools is inferred.
+
+**#72 contract:** generate only this fixture, reject missing, redirected,
+unexpected or partial input before writing. Carry path, line, source and
+stable ID through authenticated HTTP to a verified local snapshot. Search the
+copy from a new process after fresh restore; assert duplicate suppression,
+private denial, revocation and unchanged original. Remove disposable state.
 
 ## Shared contract every row reuses
 
