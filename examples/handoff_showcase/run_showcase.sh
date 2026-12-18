@@ -16,6 +16,7 @@ echo
 echo "== 1/5 prepare (resume) =="
 uv run --project "$HERE/../.." hotmem handoff prepare \
     --source "$HERE/codex_export" \
+    --session sess-7f3a2b \
     --out "$WORK/pkg" \
     --mode resume \
     --consent "$CONSENT"
@@ -38,6 +39,8 @@ assert report["counts"]["memories"] == 2
 assert report["coverage"]["omitted_count"] == 7
 assert report["coverage"]["redacted_count"] == 1
 assert any("hidden prompts" in o["reason"] for o in report["coverage"]["omitted"])
+for omission in report["coverage"]["omitted"]:
+    print("omitted:", omission["field"] or omission["where"], omission["reason"])
 print("inspect: ok — 11 entries, 2 memories, 7 omissions, 1 redaction")
 PY
 

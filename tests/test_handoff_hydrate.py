@@ -81,6 +81,7 @@ def test_hydrate_applies_memories_and_exactly_one_brief(db, pkg):
         assert row["source"] == record["source"]
         assert row["created_at"] == record["created_at"]
         provenance = json.loads(row["provenance_json"])
+        assert provenance["handoff"] == record["provenance"]["handoff"]
         assert provenance["handoff"]["session_id"] == "sess-7f3a2b"
 
 
@@ -98,7 +99,15 @@ def test_brief_record_is_searchable_through_normal_path(db, pkg):
     assert "do not re-run" in brief_row["fact_text"]
     metadata = json.loads(brief_row["metadata_json"])
     assert metadata["handoff"]["kind"] == "resume_brief"
-    assert metadata["handoff"]["package_id"]
+    manifest = json.loads((pkg / "manifest.json").read_text())
+    handoff = metadata["handoff"]
+    assert handoff["package_id"] == manifest["package_id"]
+    assert handoff["handoff_id"] == manifest["handoff_id"]
+    assert handoff["time_range"] == manifest["source"]["time_range"]
+    assert handoff["links"] == json.loads((pkg / "resume-brief.json").read_text())["links"]
+    assert handoff["created_at"] == manifest["created_at"]
+    assert handoff["consented_at"] == manifest["consent"]["at"]
+    assert db.get_handoff(manifest["package_id"])["applied_at"]
     assert "[source: cx-003]" in brief_row["fact_text"]
 
 
