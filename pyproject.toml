@@ -1,7 +1,7 @@
 [project]
 name = "hotmem"
-version = "0.2.7"
-description = "A local-first memory sidecar for agent applications"
+version = "0.2.8"
+description = "Local-first memory sidecar for AI agents with semantic retrieval, portable handoffs, provenance, privacy controls, and scoped integrations."
 readme = "README.md"
 requires-python = ">=3.11"
 
