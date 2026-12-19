@@ -14,16 +14,20 @@ release is tracked in [#130](https://github.com/KnowGuard-AI/HotMem/issues/130).
 | Target | Commitment |
 | --- | --- |
 | `0.2.7` | Deliver the owned-memory core (`#94`, `#96`, `#98`, `#99`, `#100`), shared daemon and scoped disclosure (`#109`, `#110`, `#111`), native Claude/Codex task sync (`#125`), minimal management/detachable interface, and two-harness incident proof in [#112](https://github.com/KnowGuard-AI/HotMem/issues/112) / TECH-18. |
-| `0.2.8` | Planned ecosystem and showcase expansion in [#131](https://github.com/KnowGuard-AI/HotMem/issues/131): Hermes `#70`, OpenClaw `#71`–`#72`, portable clone reconciliation `#95`, public-language audit `#97`, `memory_walk` `#105`, `memory_map` `#106`, and personal-agent platform qualification `#113`–`#117`. |
+| `0.2.8` | Retained showcase and adoption scope in [#131](https://github.com/KnowGuard-AI/HotMem/issues/131): Hermes `#70`, OpenClaw `#71`–`#72`, Dots/Muse and personal-agent qualification `#113`–`#117`, the v0.2.8 handoff, and accepted privacy, retrieval, lineage, and security improvements. `#95`, `#97`, `#105`, `#106`, and `#116` were transferred to v0.2.9 with their full acceptance. |
 | `0.3.0` | Next planned desktop feature release ([#130](https://github.com/KnowGuard-AI/HotMem/issues/130) & [#129](https://github.com/KnowGuard-AI/HotMem/issues/129)): complete Daemonite tray/pop-up integration, common memory operations, safe memory swaps, and supported system relay controls. |
 | `1.0.0` | A deliberate commitment to a documented stable public API and compatibility contract. |
 
-The existing `0.2.7` feature/showcase target is retained as an explicit transition
-exception. After that target, patch increments communicate compatible fixes and
-maintenance; minor increments communicate new capabilities. Before `1.0.0`, an
-incompatible public API change requires a minor increment, migration notes, and
-an explicit compatibility decision. Released artifacts are immutable; corrected
-contents require a new version.
+The `0.2.7`–`0.2.8` feature/showcase sequence and planned `0.3.0` release are
+owner-approved transition targets; `0.2.8` includes new functionality under the
+existing patch number. Beginning with `0.4.0`, planned feature releases advance
+the minor number: `0.3.0` → `0.4.0` → `0.5.0`. Patch
+increments (for example, `0.3.1` or `0.4.1`) are reserved for fixes,
+documentation changes, and essential housekeeping; planned feature work does
+not go into a patch release. Before `1.0.0`, an incompatible public API change
+requires a minor increment, migration notes, and an explicit compatibility
+decision. Released artifacts are immutable; corrected contents require a new
+version.
 
 ## Product versions and compatibility
 
@@ -109,4 +113,25 @@ The core remains headless and independent of the desktop interface.
 
 - Daemon policy enforces caller, namespace, operation, and share-approval isolation across HTTP and MCP relay boundaries; it does not sandbox OS processes running as the same local user with direct filesystem access to the SQLite database, backing files, or `policy.json`.
 - Snapshots, interchange packages, and handoff bundles provide SHA-256 integrity verification and scoped redaction/omission, not encryption or cryptographic signing at rest.
-- Event replay (`hmc1`) targets a single-writer sequential log; automatic multi-writer merge and cross-clone reconciliation remain in `v0.2.8` (`#95` / `#131`).
+- Event replay (`hmc1`) targets a single-writer sequential log; automatic multi-writer merge and cross-clone reconciliation are tracked for `v0.2.9` in [#95](https://github.com/KnowGuard-AI/HotMem/issues/95).
+
+## v0.2.8 Release Compatibility Mapping & Known Limits
+
+| Surface / Contract | Version / Identifier | Notes |
+| --- | --- | --- |
+| Core Python package and runtime (`pyproject.toml`, `hotmem.__version__`, `uv.lock`, CLI/daemon) | `0.2.8` | Authoritative HotMem product version for [#131](https://github.com/KnowGuard-AI/HotMem/issues/131). |
+| Python support | `>=3.11`; CI covers 3.11–3.14 | The v0.2.8 release CI matrix is the qualification source. |
+| TypeScript client | `@hotmem/client@0.2.4` | Independently versioned; exercised against the v0.2.8 HTTP contract in CI. |
+| SQLite store schema | `user_version=7` | Existing stores migrate in place; temporal fields are added compatibly. |
+| Memory Record | `schema_version: 2` | Temporal fields and derivation lineage are preserved; schema v1 remains readable. |
+| Snapshot and semantic identity | Snapshot `format_version: 2`; `snapshot_id_version: 2` | Snapshot v2 remains the portable, integrity-checked format. |
+| Interchange and handoff | `hotmem-interchange-v1`; `hotmem-handoff-v1` | The v0.2.8 handoff uses the existing versioned format; no native-session migration contract is claimed. |
+| Default embedder | `potion-base-8M`; `model2vec==0.10.0` | Model files are pinned and checksum-verified; provision with `hotmem model fetch`. No implicit startup download or fallback. |
+| Platform qualification | See [`docs/platform-registry.md`](platform-registry.md) | Distinguishes tested integrations, local package boundaries, and qualification-only results. No authenticated managed-agent invocation is claimed. |
+
+**Known limits in v0.2.8:**
+
+- The live Claude continuation was not run and is waived for v0.2.8 only by the [release-owner decision](https://github.com/KnowGuard-AI/HotMem/pull/173#issuecomment-7848376297). Live provider compatibility remains unqualified; no provider quota or spend was used.
+- Managed-agent targets have public-surface qualification evidence only; no authenticated managed-agent/cloud invocation or vendor transfer was performed.
+- Native Windows operator use, Linux rootless/SELinux operation, and actual power-loss behavior were not validated in v0.2.8. The supplemental WP25 qualification work is assigned to [#130](https://github.com/KnowGuard-AI/HotMem/issues/130).
+- Snapshots and handoff packages verify integrity and report redactions/omissions; they do not encrypt or cryptographically sign data at rest. The runtime remains local-first and does not provide hosted sync or automatic multi-writer conflict resolution.

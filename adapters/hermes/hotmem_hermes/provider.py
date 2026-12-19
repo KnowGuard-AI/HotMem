@@ -18,6 +18,7 @@ Reference:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import threading
@@ -145,7 +146,13 @@ class HotMemMemoryProvider(MemoryProvider):
         self._swap_path = config.get("swap_path") or (
             str(Path(hermes_home) / "hotmem-swap.jsonl") if hermes_home else None
         )
-        self._client = AsyncHotMemClient(self._base_url)
+        self._client = AsyncHotMemClient(
+            self._base_url,
+            token=kwargs.get("hotmem_token"),
+            namespace=kwargs.get("hotmem_namespace"),
+            session_id=session_id,
+            harness_id="hermes",
+        )
 
     def _load_config(self, hermes_home: str) -> dict[str, Any]:
         if not hermes_home:
@@ -192,6 +199,7 @@ class HotMemMemoryProvider(MemoryProvider):
             result = await self._client.add(
                 args["identifier"],
                 args["fact"],
+                source="hermes:store",
                 importance=args.get("importance", 0.5),
                 ttl_seconds=args.get("ttl_seconds"),
             )
@@ -245,46 +253,72 @@ class HotMemMemoryProvider(MemoryProvider):
         """Persist a turn asynchronously (non-blocking, per threading contract)."""
         sid = session_id or self._session_id or "hermes"
 
-        def _sync() -> None:
-            import asyncio
-
-            async def _go() -> None:
-                assert self._client is not None
+        async def _go() -> None:
+            assert self._client is not None
+            for role, content, weight in (
+                ("user", user_content, 0.4),
+                ("assistant", assistant_content, 0.3),
+            ):
                 await self._client.add(
                     sid,
-                    f"User: {user_content}",
+                    f"{role.title()}: {content}",
                     source="hermes:turn",
-                    importance=0.4,
-                    metadata={"role": "user", "session": sid},
-                )
-                await self._client.add(
-                    sid,
-                    f"Assistant: {assistant_content}",
-                    source="hermes:turn",
-                    importance=0.3,
-                    metadata={"role": "assistant", "session": sid},
+                    importance=weight,
+                    metadata={"role": role, "session": sid},
                 )
 
+        self._background(_go)
+
+    def _run(self, factory):
+        return asyncio.run(factory())
+
+    def _background(self, factory):
+        def work():
             with suppress(Exception):
-                asyncio.run(_go())
+                self._run(factory)
 
-        if self._sync_thread and self._sync_thread.is_alive():
+        if self._sync_thread:
             self._sync_thread.join(timeout=5.0)
-        self._sync_thread = threading.Thread(target=_sync, daemon=True)
+        self._sync_thread = threading.Thread(target=work, daemon=True)
         self._sync_thread.start()
 
     def shutdown(self) -> None:
-        import asyncio
-
+        if self._sync_thread:
+            self._sync_thread.join(timeout=5.0)
         if self._client is not None:
             with suppress(Exception):
-                asyncio.run(self._client.close())
+                self._run(self._client.close)
             self._client = None
+
+
+class _HermesProvider(HotMemMemoryProvider):
+    """Hermes dispatches synchronous callbacks. Keep the HTTP pool on one loop."""
+
+    def __init__(self):
+        super().__init__()
+        self._runner = asyncio.Runner()
+        self._lock = threading.Lock()
+
+    def _run(self, factory):
+        with self._lock:
+            return self._runner.run(factory())
+
+    def prefetch(self, query, *, session_id=""):
+        fetch = super().prefetch
+        return self._run(lambda: fetch(query, session_id=session_id))
+
+    def handle_tool_call(self, tool_name, args, **kwargs):
+        call = super().handle_tool_call
+        return json.dumps(self._run(lambda: call(tool_name, args, **kwargs)))
+
+    def shutdown(self):
+        super().shutdown()
+        self._runner.close()
 
 
 def register(ctx: Any) -> None:
     """Plugin entry point called by Hermes memory plugin discovery."""
-    provider = HotMemMemoryProvider()
+    provider = _HermesProvider()
     from hotmem_hermes.sync import attach_sync
 
     attach_sync(provider)

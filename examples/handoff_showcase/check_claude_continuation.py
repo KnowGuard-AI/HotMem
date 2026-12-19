@@ -50,6 +50,7 @@ async def probe(path, package):
         allowed = {
             "search_memories",
             "list_memories",
+            "get_memory",
             "memory_health",
             "handoff_inspect",
             "handoff_verify",

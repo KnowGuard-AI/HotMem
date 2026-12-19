@@ -1,0 +1,9 @@
+{
+  "format": "codex-export-v1",
+  "exported_at": "2026-12-18T12:05:00Z",
+  "session": {
+    "id": "DEMO-17", "label": "ops-incident", "adapter": "codex-export",
+    "codex_version": "synthetic", "started_at": "2026-12-18T12:00:00Z",
+    "ended_at": "2026-12-18T12:05:00Z"
+  }
+}

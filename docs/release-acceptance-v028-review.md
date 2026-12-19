@@ -271,7 +271,7 @@ cases) is in place; #116 bullet 7 is also blocked on #70–#72.
   matrix on code head `611acce`; consult PR #172 for the latest head's checks.
 - **Carried from #170:** Linux rootless/SELinux and power loss are not tested.
 
-## Suggested closure
+## Historical review-time closure suggestion (superseded)
 
 | Issue | Recommendation |
 |---|---|
@@ -280,3 +280,22 @@ cases) is in place; #116 bullet 7 is also blocked on #70–#72.
 | #160 | `Refs`: close only after the live host runs |
 | #113, #114, #115, #116, #117 | `Refs`: stay open |
 | #131 | Never closed by this branch |
+
+## Current v0.2.8 release disposition — 2026-12-19
+
+The earlier closure suggestions above predate the merged WP02 work and the
+retained-platform qualification PR. Current release evidence and limits are:
+
+- [PR #173](https://github.com/KnowGuard-AI/HotMem/pull/173) is merged. Offline
+  WP02 acceptance is recorded; its live Claude invocation was not run and is
+  waived for v0.2.8 only. Provider compatibility remains unqualified.
+- [PR #174](https://github.com/KnowGuard-AI/HotMem/pull/174) contains the
+  retained Hermes, OpenClaw, Dots, Muse, and managed-platform boundary evidence.
+  Its package entries distinguish tested local behavior from qualification-only
+  status; no authenticated managed-agent invocation was performed.
+- Native Windows operator use, Linux rootless/SELinux operation, and actual
+  power-loss behavior were not validated. The supplemental WP25 work is assigned
+  to #130; CI and simulated interruption are not substitutes.
+- #113 is set to close when PR #174 merges. #131 remains open for the v0.2.8
+  release cut and closes only through the final release PR and its successful
+  merge/publication path.

@@ -362,6 +362,16 @@ def test_disclosure_boundary_redacts_every_vendor_in_search_list_get(tmp_path: P
             "/v1/memories", headers=_READER, params={"identifier": "ops/deploy"}
         ).json()
         got = client.get(f"/v1/memory/{mid}", headers=_READER).json()
+        preview = client.post(
+            "/v1/search",
+            headers=_READER,
+            json={"query": "deploy maps models", "result_format": "preview", "max_chars": 24},
+        )
+        assert preview.status_code == 200
+        item = preview.json()["memories"][0]
+        assert item["memory_id"] == mid and item["content"] == got["fact_text"][:24]
+        assert item["truncated"] and item["trust"] == "untrusted" and "role" not in item
+        assert all(v not in preview.text for v in VENDORS.values())
 
     for body in (search, listing, got):
         dumped = json.dumps(body)

@@ -6,6 +6,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-19
+
 ### Added
 
 - **Private session modes (#160):** `X-HotMem-Session-Mode: read-only|amnesia`
@@ -66,9 +68,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   correction that hash missed, but it drops the pinned anchor from the top
   three in both loops. `reserve_tags` restores the anchor and leaves no
   critical or pinned item missing under either embedder.
+- **Retained platform showcases (#70–#72, #113–#115, #117, #154):** Hermes
+  exercises its public MemoryManager lifecycle; OpenClaw demonstrates scoped
+  preview/select and sidecar recall; Dots and Muse demonstrate verified local
+  package stop boundaries. The compatibility registry marks managed targets as
+  qualification-only where appropriate. No authenticated managed-agent call,
+  vendor transfer, or native Dots/Muse retrieval is claimed.
 
 ### Changed
 
+- **Versioning after v0.3.0:** planned feature releases will advance the minor
+  number (`0.3.0` → `0.4.0` → `0.5.0`). Patch releases such as `0.3.1` are
+  reserved for fixes, documentation, and essential housekeeping. See
+  [release and versioning policy](docs/release-and-versioning.md).
 - **BREAKING: the current claim view is the default (#166):** search and list
   (HTTP, Python and TypeScript clients, embedded and relay MCP, `hotmem
   search`, `handoff receive --query`, task-sync recall) no longer return a

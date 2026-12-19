@@ -21,7 +21,7 @@ Purpose:
 Interface:
       search_memories(db, query, top_k, max_chars?, include_archived?, vector_index?,
                       embedder?, namespace?, min_score?, result_format?)
-      RESULT_FORMATS — ("memory", "message"); "memory" is the default
+      RESULT_FORMATS — ("memory", "message", "preview"); "memory" is the default
 
 Deps: hotmem.db, hotmem.embed, hotmem.trace
 Extension: add reranking, decay weighting, or MMR diversity here.
@@ -54,7 +54,7 @@ W_IMPORTANCE = 0.2
 # the deprecated compatibility shape that adds the historical system role.
 MEMORY_ITEM_TYPE = "hotmem.memory"
 UNTRUSTED = "untrusted"
-RESULT_FORMATS = ("memory", "message")
+RESULT_FORMATS = ("memory", "message", "preview")
 
 
 def _normalize_bm25(rows: list[dict[str, Any]]) -> dict[str, float]:
@@ -467,6 +467,8 @@ def search_memories(
         char_budget = max_chars
         for item in top:
             content = item["_search_text"]
+            if result_format == "preview":
+                content = content[:160]
             if char_budget is not None:
                 if char_budget <= 0:
                     break
@@ -507,6 +509,11 @@ def search_memories(
             if reserved_tags:
                 msg["reserved"] = bool(item.get("_reserved"))
             lineage.annotate(msg, item["id"])
+            if result_format == "preview":
+                # Never duplicate arbitrary payloads through nested provenance.
+                msg["provenance"] = None
+                msg["source"] = msg["source"][:160]
+                msg["truncated"] = len(content) < len(item["_search_text"])
             if result_format == "message":
                 # Deprecated compatibility shape: the historical chat role,
                 # still labelled as untrusted data.

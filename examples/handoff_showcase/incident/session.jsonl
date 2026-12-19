@@ -1,0 +1,5 @@
+{"id":"ops-0","seq":1,"type":"turn","role":"user","text":"Safely resume the DEMO-17 worker queue.","timestamp":"2026-12-18T12:00:00Z"}
+{"id":"ops-1","seq":2,"type":"decision","text":"Roll back worker release v2.4.1 before resuming the queue.","timestamp":"2026-12-18T12:01:00Z","priority":"synthetic"}
+{"id":"ops-2","seq":3,"type":"unresolved_question","text":"Has queue depth stabilized?","timestamp":"2026-12-18T12:02:00Z"}
+{"id":"ops-3","seq":4,"type":"next_action","text":"Ask the incident lead to confirm rollback health.","timestamp":"2026-12-18T12:03:00Z"}
+{"id":"ops-4","seq":5,"type":"memory_item","identifier":"ops/demo-17","fact":"DEMO-17 worker queue is paused. Synthetic marker: password=DEMO_CANARY_17","timestamp":"2026-12-18T12:04:00Z"}

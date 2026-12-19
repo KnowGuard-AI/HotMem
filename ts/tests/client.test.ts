@@ -123,6 +123,19 @@ describe("HotMemClient", () => {
     expect(JSON.parse(calls[0].init.body as string)).not.toHaveProperty("result_format");
   });
 
+  it("requests compact previews and reads only the selected ID", async () => {
+    const calls = mockFetch(() => ({status: 200, body: {
+      result_format: "preview", memories: [{type: "hotmem.memory", trust: "untrusted",
+        memory_id: "m1", content: "prefix", truncated: true}],
+    }}));
+    const c = new HotMemClient();
+    const [hit] = await c.search("ops", {resultFormat: "preview"});
+    expect(JSON.parse(calls[0].init.body as string).result_format).toBe("preview");
+    expect(hit.truncated).toBe(true);
+    await c.getMemory(hit.memory_id);
+    expect(calls[1].url).toMatch(/\/v1\/memory\/m1$/);
+  });
+
   it("search() forwards the history view only on request", async () => {
     const calls = mockFetch(() => ({
       status: 200,

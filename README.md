@@ -36,6 +36,17 @@ places in a user or tool context. It supports Python 3.11,
 > not yet claim hosted sync, encryption, signing, or automatic multi-writer
 > conflict resolution.
 
+## What's new in v0.2.8
+
+HotMem 0.2.8 adds a pinned local semantic embedder with explicit model
+provisioning; temporal and correction-aware retrieval; source lineage; safer
+untrusted recall; durable revocation and broader credential redaction; and
+portable handoff, scoped retrieval, and agent-platform qualification workflows.
+The release also adds read-only/amnesia session modes, tag-reserved retrieval,
+and a one-command verified handoff receive path. Breaking API changes and
+migration guidance are in the [changelog](CHANGELOG.md). Platform entries marked
+qualification-only are not claims of authenticated vendor integration.
+
 ## Why HotMem
 
 - **Move an agent's working brain.** Snapshot project or session memory and

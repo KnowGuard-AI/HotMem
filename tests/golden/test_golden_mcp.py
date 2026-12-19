@@ -28,6 +28,7 @@ from .conftest import mask  # noqa: E402
 LOCKED_TOOLS = {
     "add_memory",
     "search_memories",
+    "get_memory",
     "list_memories",
     "memory_health",
     "snapshot",
@@ -42,6 +43,7 @@ LOCKED_TOOLS = {
 LOCKED_REQUIRED = {
     "add_memory": ["identifier", "fact"],
     "search_memories": ["query"],
+    "get_memory": ["memory_id"],
     "list_memories": ["identifier"],
     "memory_health": [],
     "snapshot": [],
@@ -154,7 +156,7 @@ def test_mcp_search_memory_argument_shape_locked(tmp_path):
         assert props[key]["items"] == {"type": "string", "minLength": 1}
         assert props[key]["maxItems"] == 32
     # Additive in #164: optional explicit result shape.
-    assert props["result_format"] == {"type": "string", "enum": ["memory", "message"]}
+    assert props["result_format"] == {"type": "string", "enum": ["memory", "message", "preview"]}
     # Additive in #166: optional explicit claim view.
     assert props["view"] == {"type": "string", "enum": ["current", "history"]}
     assert tools["search_memories"]["inputSchema"]["required"] == ["query"]

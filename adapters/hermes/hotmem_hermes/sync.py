@@ -12,10 +12,7 @@ All hooks run through the provider's AsyncHotMemClient and are non-blocking.
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import re
-import threading
 from typing import Any
 
 # Importance biasing: user-profile facts surface first in recall.
@@ -34,20 +31,9 @@ class HotMemSync:
 
     def __init__(self, provider: Any) -> None:
         self._provider = provider
-        self._thread: threading.Thread | None = None
 
     def _run(self, coro_factory: Any) -> None:
-        """Run an async coroutine in a daemon thread (non-blocking)."""
-
-        def _work() -> None:
-            with contextlib.suppress(Exception):
-                asyncio.run(coro_factory())
-
-        if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=5.0)
-        self._thread = threading.Thread(target=_work, daemon=True)
-        self._provider._sync_thread = self._thread  # noqa: SLF001
-        self._thread.start()
+        self._provider._background(coro_factory)
 
     def on_memory_write(
         self,
