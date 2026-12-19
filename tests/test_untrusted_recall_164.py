@@ -61,7 +61,7 @@ def _assert_untrusted_item(item: dict, *, provenance_expected: bool = False) -> 
 
 
 def test_result_formats_are_explicit():
-    assert RESULT_FORMATS == ("memory", "message")
+    assert RESULT_FORMATS == ("memory", "message", "preview")
 
 
 # -- library / embedded ------------------------------------------------------
@@ -310,7 +310,7 @@ def test_mcp_tool_schema_and_description_present_untrusted_data():
     assert "LLM-ready message" not in tool.description
     assert tool.inputSchema["properties"]["result_format"] == {
         "type": "string",
-        "enum": ["memory", "message"],
+        "enum": ["memory", "message", "preview"],
     }
 
 
