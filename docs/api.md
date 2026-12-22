@@ -338,7 +338,7 @@ sees the original at a February valid time. A March 1 knowledge cutoff sees
 the example correction. If the correction excludes the requested valid time,
 HotMem returns no result from that branch. Competing visible successors are
 current together: HotMem does not pick a winner, and authority and approval
-remain with the caller or EMOS. Searches exclude archived versions, so an
+remain with the caller's review process. Searches exclude archived versions, so an
 archived correction does not hide its predecessor from search; lists include
 archived versions, so it does there.
 
@@ -400,8 +400,8 @@ the exact version, including a specific #143 correction version. Optional
 An optional `revision` records a producer's external revision label. HotMem
 preserves it verbatim. `operation` and the RFC 3339 derivation `recorded_at`
 are required. The operation version, model ID, and review object are optional.
-The review reference and optional status are opaque producer data. EMOS owns
-decisions about approval and current authority. Reusing an existing memory
+The review reference and optional status are opaque producer data. HotMem does
+not decide approval or current authority. Reusing an existing memory
 identity with a different derivation envelope returns `409 derivation_conflict`.
 
 Use `GET /v1/memory/{memory_id}/lineage?limit=10` to inspect direct source

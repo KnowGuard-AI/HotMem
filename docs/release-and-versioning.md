@@ -115,6 +115,36 @@ Use the [contributor vocabulary](https://github.com/KnowGuard-AI/HotMem/blob/mai
 | Roadmaps and linked docs | Compare #147/#153 with the release sequence, [daemon runbook](daemon-and-management-ui.md) and [vision](vision-and-canon.md). Keep collaboration examples and distinguish design from shipped behavior. Cite public issues and retain measured limits. |
 | Release notes | Screened 15 GitHub releases through v0.2.8. Preserve published credits and tags. In the repository changelog and linked interchange/delta notes, reference public technical contracts rather than planning identifiers. |
 
+### Proposed wording for historical records
+
+These are editorial replacements, not changes to acceptance, quoted output or
+the state of closed issues. Preserve authorship, dates, measured results and
+the original distinction between observations and proposals.
+
+- #67: **Define the HotMem v1 interchange record and portable workspace package**.
+  In the manifest comment: "Proposed fields require contract review; see the
+  [interchange contract](https://github.com/KnowGuard-AI/HotMem/blob/main/docs/okf/interchange-v1.md)."
+  #69: **Verify portable workspace export and clean, repeatable hydration**.
+  Keep the original scope and examples; these titles are alternatives, not
+  a requirement to remove company terminology.
+- #1, #3-#7, #78 and #80: "The original proposal was outside the local runtime
+  scope. Later optional retrieval work has its own evidence requirements."
+  Keep the individual decisions and reasons for closing each proposal.
+- #35, #37, #38, #41-#43 and #51: "HotMem records local state and signals
+  readiness. External callers handle tier movement, replication and analytical
+  execution." Use the applicable clause only. Describe unsupported formats
+  by status and behavior without altering literal historical error output.
+- #131 and #142-#144: "HotMem stores provenance and enforces scoped access.
+  Callers decide which competing claim to approve." See the [API](api.md).
+- #48, #49, #68, #73, #79, #87-#90 and #92: cite the relevant public spike or
+  contract. "A local measurement is not a system-wide latency guarantee."
+  Preserve ingestion, invalidation, annotation and rebuild constraints.
+- #101, #109, #111-#113, #125 and #131: "Cross-runtime continuity is bounded by
+  the handoff report. Client observations are separate from release acceptance."
+  Use #125 and PR #133 for task engineering, #112 for local collaboration and
+  #131 for the showcase. For #125 use "Discover Codex and Claude task syncing
+  through HotMem MCP". Refer to downstream compatibility checks by function.
+
 ## v0.2.7 Release Compatibility Mapping & Known Limits
 
 | Surface / Contract | Version / Identifier | Notes |
