@@ -214,7 +214,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   freshness (`poll_and_event_observed`, `recorded_events`), authorized operations
   (`hygiene`, `search`, `revoke`, `reload`), disconnect/reconnect tracking with
   `runtime_generation` rotation detection, and close/reopen lifecycle independence.
-- **Native Claude Code & Codex CLI task synchronization (#125 / TECH-20):**
+- **Native Claude Code & Codex CLI task synchronization (#125):**
   `hotmem task-sync --adapter claude-code|codex` lifecycle hooks, deterministic
   `list_memories` MCP tool and `GET /v1/memories` exact-identifier recall,
   cross-process `seq` tie-break ordering, and durable hook outbox
@@ -491,7 +491,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - Added `docs/okf/delta-v1.md` — the normative `hotmem-delta-v1` contract:
   verified one-way incremental transfer built on the interchange clone
   format. Compare-and-swap upsert operations with per-record state
-  fingerprints (versioned exclusions per ADR-003), explicit conflict
+  fingerprints ([versioned exclusions](docs/okf/delta-v1.md)), explicit conflict
   taxonomy, no inferred deletion or tombstones in v1, atomic
   checkpoint/receipt commits, and whole-brain clone-and-restore as the
   recovery path.
@@ -582,7 +582,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
   contract: required/optional/forward-compatible record fields, canonical
   JSON serialization, logical vs file digests, gzip transport rules, embedding
   compatibility, and loaded/skipped/invalid hydration semantics. Extension
-  manifest fields are documented as Proposed and are not emitted (ADR-003).
+  manifest fields are [proposed](docs/okf/interchange-v1.md) and are not emitted.
 
 ### Changed — JSONL inspection validation policy (#89)
 - Inspection is **advisory** and now declares its assurance level:

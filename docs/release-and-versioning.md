@@ -13,7 +13,7 @@ release is tracked in [#130](https://github.com/KnowGuard-AI/HotMem/issues/130).
 
 | Target | Commitment |
 | --- | --- |
-| `0.2.7` | Deliver the owned-memory core (`#94`, `#96`, `#98`, `#99`, `#100`), shared daemon and scoped disclosure (`#109`, `#110`, `#111`), native Claude/Codex task sync (`#125`), minimal management/detachable interface, and two-harness incident proof in [#112](https://github.com/KnowGuard-AI/HotMem/issues/112) / TECH-18. |
+| `0.2.7` | Deliver the owned-memory core (`#94`, `#96`, `#98`, `#99`, `#100`), shared daemon and scoped disclosure (`#109`, `#110`, `#111`), native Claude/Codex task sync (`#125`), minimal management/detachable interface, and two-harness incident proof in [#112](https://github.com/KnowGuard-AI/HotMem/issues/112). |
 | `0.2.8` | Retained showcase and adoption scope in [#131](https://github.com/KnowGuard-AI/HotMem/issues/131): Hermes `#70`, OpenClaw `#71`–`#72`, Dots/Muse and personal-agent qualification `#113`–`#117`, the v0.2.8 handoff, and accepted privacy, retrieval, lineage, and security improvements. `#95`, `#97`, `#105`, `#106`, and `#116` were transferred to v0.2.9 with their full acceptance. |
 | `0.3.0` | Next planned desktop feature release ([#130](https://github.com/KnowGuard-AI/HotMem/issues/130) & [#129](https://github.com/KnowGuard-AI/HotMem/issues/129)): complete Daemonite tray/pop-up integration, common memory operations, safe memory swaps, and supported system relay controls. |
 | `1.0.0` | A deliberate commitment to a documented stable public API and compatibility contract. |
@@ -119,7 +119,7 @@ Use the [contributor vocabulary](https://github.com/KnowGuard-AI/HotMem/blob/mai
 
 | Surface / Contract | Version / Identifier | Notes |
 | --- | --- | --- |
-| Core Python package & runtime (`pyproject.toml`, `hotmem.__version__`, `uv.lock`, CLI/daemon) | `0.2.7` | Authoritative product release version for [#112](https://github.com/KnowGuard-AI/HotMem/issues/112) / TECH-18. |
+| Core Python package & runtime (`pyproject.toml`, `hotmem.__version__`, `uv.lock`, CLI/daemon) | `0.2.7` | Authoritative product release version for [#112](https://github.com/KnowGuard-AI/HotMem/issues/112). |
 | TypeScript client (`ts/package.json`) | `@hotmem/client@0.2.4` | Independently versioned; compatible with HotMem `0.2.7` `/v1` HTTP daemon contract. |
 | SQLite store schema | `v7` | Auto-migrates from `v1`–`v6`; adds `store_meta`, `operation_ledger`, namespace-scoped identity (`v6`), and `memory_tombstones` (`v7`). |
 | Memory Record schema | `schema_version: 2` | 27-field inventory (`#99`); reader remains backward-compatible with `schema_version: 1`. |

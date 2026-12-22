@@ -174,7 +174,7 @@ uv run pytest -q tests/test_e2e_clone.py -k 'full_clone_gate or gate_gz_package_
 
 Keep #67 closed as delivered by the written contract and #69 closed as
 delivered by the verified workflow. No remaining requirement above needs a
-split. The proposed extra manifest fields in [section 6.1](interchange-v1.md#61-proposed-fields-not-emitted-pending-contract-review-per-adr-003)
+split. The proposed extra manifest fields in [section 6.1](interchange-v1.md#61-proposed-fields)
 are separately deferred pending contract approval, not required v1 fields.
 
 Use the existing foundation records rather than duplicating acceptance:

@@ -540,8 +540,8 @@ and enabled against a disposable daemon. Capture whole-process wall time and
 model-visible tool names/counts from the client's JSON stream; separately
 record callback invocations, persisted events and HotMem operation timings.
 One paired run is a smoke measurement, not a stable latency estimate: model
-startup, inference and cache variation are included. Keep the recorded product
-results and limits in [TECH-20](https://linear.app/knowguardai/issue/TECH-20).
+startup, inference and cache variation are included. Compare the hook and
+turn observations with the [two-client baseline](#integrated-v027-acceptance-evidence-112).
 For MCP qualification, verify the real tool-call result, not just discovery or
 an attempted invocation; an isolated test may approve only the specific
 read-only tool it exercises.
@@ -1439,7 +1439,7 @@ Begin with these existing code boundaries, inspected on 2026-10-21 at
 Host setup is delivered in [#109](https://github.com/KnowGuard-AI/HotMem/issues/109) ([PR #124](https://github.com/KnowGuard-AI/HotMem/pull/124)),
 scoped runtime disclosure and export privacy in [#110](https://github.com/KnowGuard-AI/HotMem/issues/110) ([PR #126](https://github.com/KnowGuard-AI/HotMem/pull/126)),
 session/harness attribution and canonical `tags` in [#111](https://github.com/KnowGuard-AI/HotMem/issues/111) ([PR #132](https://github.com/KnowGuard-AI/HotMem/pull/132)),
-and Codex/Claude native task synchronization and real-client discovery in [#125](https://github.com/KnowGuard-AI/HotMem/issues/125) / TECH-20 ([PR #133](https://github.com/KnowGuard-AI/HotMem/pull/133)).
+and Codex/Claude native task synchronization and real-client discovery in [#125](https://github.com/KnowGuard-AI/HotMem/issues/125) ([PR #133](https://github.com/KnowGuard-AI/HotMem/pull/133)).
 Portable mount identity and opaque `hmc1` replay cursors are delivered in
 [#94](https://github.com/KnowGuard-AI/HotMem/issues/94) ([PR #136](https://github.com/KnowGuard-AI/HotMem/pull/136)) (`mount_id` logical
 workspace identity vs. `replica_id` runtime SQLite instance vs. `history_id`
@@ -1456,14 +1456,14 @@ and namespace-safe logical identity in [#100](https://github.com/KnowGuard-AI/Ho
 
 **Release milestone boundaries:**
 
-- **v0.2.7 ([#112](https://github.com/KnowGuard-AI/HotMem/issues/112) / Linear TECH-18):** Ships the owned-memory core and local collaboration foundation (#94, #96, #98, #99, #100, #109, #110, #111, #125), the minimal detachable management interface (`hotmem status --url` and `hotmem playground --url`), the two-harness incident decision workflow, and the integrated two-client performance/responsiveness baseline.
+- **v0.2.7 ([#112](https://github.com/KnowGuard-AI/HotMem/issues/112)):** Ships the owned-memory core and local collaboration foundation (#94, #96, #98, #99, #100, #109, #110, #111, #125), the minimal detachable management interface (`hotmem status --url` and `hotmem playground --url`), the two-harness incident decision workflow, and the integrated two-client performance/responsiveness baseline.
 - **v0.2.8 ([#131](https://github.com/KnowGuard-AI/HotMem/issues/131)):** Includes the [Hermes showcase #70](https://github.com/KnowGuard-AI/HotMem/issues/70), [OpenClaw boundary #71](https://github.com/KnowGuard-AI/HotMem/issues/71) and [showcase #72](https://github.com/KnowGuard-AI/HotMem/issues/72), and retained portions of the [platform roadmap #113](https://github.com/KnowGuard-AI/HotMem/issues/113).
 - **v0.2.9 ([#153](https://github.com/KnowGuard-AI/HotMem/issues/153)):** Tracks [portable clone reconciliation #95](https://github.com/KnowGuard-AI/HotMem/issues/95), [public-language audit #97](https://github.com/KnowGuard-AI/HotMem/issues/97), [`memory_walk` #105](https://github.com/KnowGuard-AI/HotMem/issues/105), [`memory_map` #106](https://github.com/KnowGuard-AI/HotMem/issues/106) and [platform qualification #116](https://github.com/KnowGuard-AI/HotMem/issues/116).
 - **v0.3.0 ([#130](https://github.com/KnowGuard-AI/HotMem/issues/130) & [#129](https://github.com/KnowGuard-AI/HotMem/issues/129)):** Holds the full Daemonite desktop application (Tauri 2/Rust tray shell, interactive memory management, safe swaps, and automated desktop release packaging).
 
 ---
 
-## Integrated v0.2.7 Acceptance Evidence (#112 / TECH-18)
+## Integrated v0.2.7 Acceptance Evidence (#112)
 
 ### 1. Minimal Management / Detachable Interface (Row 8)
 
@@ -1510,4 +1510,4 @@ Verified across both automated MCP stdio relay subprocess tests (`tests/test_dae
 | Pooled Loopback HTTP (`HotMemClient`) | 50 | 1.872 | 2.312 | 1.880 | 0.750 | 1.010 | +1.164 / +1.382 | 2,289.6 | 0.0913 | 70.8 |
 
   - **Responsiveness under slow write contention (`tests/test_daemon_mmvt6_responsiveness.py`):** While a slow write holds `_write_slot` for `350 ms`, concurrent `GET /v1/health` and `POST /v1/search` reads complete in `< 200 ms`, and write-queue saturation returns bounded `503 write_queue_saturated` without wedging the server.
-  - **Relationship to TECH-20 (#125) measurements:** TECH-20 measured single-run CLI hook capture (`claude-code` hook `51.66–60.25 ms`, `codex` hook `52.14 ms`, server `POST /v1/add` `0.81–2.07 ms`) and end-to-end LLM turn wall times (`6.22–15.46 s`, dominated by remote model inference). Those TECH-20 measurements are cited only for hook/turn behavior; the 50-sample table above is the canonical #112 repeated two-client daemon baseline. No synthetic numeric performance gate or telemetry framework is introduced.
+  - **Separate client measurements (#125):** Single-run CLI hook capture took `51.66-60.25 ms` for `claude-code` and `52.14 ms` for `codex`; server `POST /v1/add` took `0.81-2.07 ms`. End-to-end LLM turns took `6.22-15.46 s`, dominated by remote model inference. These observations describe hook/turn behavior only. The 50-sample table above is the canonical #112 repeated two-client daemon baseline, not a performance gate.

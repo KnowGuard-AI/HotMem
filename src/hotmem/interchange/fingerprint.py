@@ -23,8 +23,8 @@ Purpose:
        - updated_at: runtime bookkeeping, not source-originating state.
        - snapshot_id: export-time provenance, not memory state.
        - id: identity, carried alongside the fingerprint, never inside it.
-     parent_memory/related_memories are excluded pending contract review
-     (ADR-003); adding them is a FINGERPRINT_VERSION bump.
+     parent_memory/related_memories are excluded pending contract review;
+     adding them requires a FINGERPRINT_VERSION bump (docs/okf/delta-v1.md).
 
 Interface:
       record_fingerprint(row) -> str
@@ -134,7 +134,7 @@ def lineage_record_fingerprint(
 
     Kept separate from ``record_fingerprint`` / ``FINGERPRINT_VERSION``: delta
     CAS semantics intentionally exclude ``parent_memory`` and
-    ``related_memories`` (ADR-003), but lost-update detection for #94 mount
+    ``related_memories``, but lost-update detection for #94 mount
     lineage must treat them as state. Not used by delta manifests.
     """
     if normalized is None:

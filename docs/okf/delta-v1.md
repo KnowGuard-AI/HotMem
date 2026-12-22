@@ -115,7 +115,7 @@ Excluded from fingerprints (versioned contract, `fingerprint_version`):
 or dimension changes are caught by the manifest compatibility block),
 `updated_at` (runtime bookkeeping), `snapshot_id` (export provenance),
 `id` (carried alongside). `parent_memory` / `related_memories` are excluded
-pending contract review (ADR-003); adding them bumps
+pending contract review; adding them bumps
 `fingerprint_version`.
 
 `schema_version` in the fingerprint is the **row** Memory Record version:
@@ -213,7 +213,9 @@ of the upserted record and survives transfer byte-for-byte.
   and guarded tombstone compaction (`compact_tombstones`). See
   `docs/snapshot-v2.md` for the full event-replay and tombstone contract.
 
-## 10. Proposed fields (NOT emitted — pending contract review per ADR-003)
+## 10. Proposed fields
+
+These fields are not emitted. Adding them requires contract review.
 
 `per_record_fingerprints` in clone manifests (producer-side diff without
 reading base payloads), tombstone operations with scoped re-add semantics,

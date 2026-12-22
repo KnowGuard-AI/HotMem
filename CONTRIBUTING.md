@@ -108,6 +108,19 @@ plans as direction unless a released contract demonstrates the specific claim.
 Explain the technical requirement without private strategy, customer details,
 internal scheduling, non-public links or proprietary implementation context.
 
+### Publication Checklist
+
+Before posting an issue, PR, documentation change or release note:
+
+- [ ] Check the title, body, labels, milestone, project fields, badges and links
+      as a public reader. Replace non-public dependencies with a public contract.
+- [ ] Use synthetic examples. Inspect logs, screenshots and attachments for
+      credentials, personal paths, customer data and unapproved source content.
+- [ ] Separate shipped, tested and proposed behavior. Cite the version, scope,
+      evidence, omissions and limits; do not turn a fixture into a support claim.
+- [ ] Preserve attribution, technical history and source provenance. Link the
+      original public issue or commit when correcting an earlier claim.
+
 ## Reporting Issues
 
 Use the [GitHub issue templates](https://github.com/KnowGuard-AI/HotMem/issues/new/choose) for bug reports and feature requests.
