@@ -96,6 +96,25 @@ and product language. Private organizational provenance stays out of those
 surfaces. Record actual shipping dependencies and their license obligations.
 The core remains headless and independent of the desktop interface.
 
+## Public language review (2026-12-22)
+
+Baseline: `9cc9beb`, [v0.2.8](https://github.com/KnowGuard-AI/HotMem/releases/tag/v0.2.8)
+and the visible GitHub records at review time. This is the
+[#97](https://github.com/KnowGuard-AI/HotMem/issues/97) terminology review,
+not a migration of the product identity owned by [#83](https://github.com/KnowGuard-AI/HotMem/issues/83).
+Use the [contributor vocabulary](https://github.com/KnowGuard-AI/HotMem/blob/main/CONTRIBUTING.md#public-language).
+
+| Surface checked | Finding and disposition |
+| --- | --- |
+| 104 open and closed issue titles and bodies | Keep #67 and #69 as historical technical specifications, with [#175](https://github.com/KnowGuard-AI/HotMem/pull/175) as the current clone evidence. Use public engineering references in #48, #49, #109, #111, #112, #113, #125 and #131, including the #125 title. Describe #101 as cross-runtime continuity. Keep #97's disclosure rule generic. Point #83 and #111 to the [current guide](daemon-and-management-ui.md) and #130 to the [desktop design](daemonite-desktop.md), not a retired branch. |
+| 114 issue and PR discussion comments | Keep the technical constraints and dates in #49, #67, #68, #73, #79, #87-#90, #92 and #112. Replace non-public citations with the relevant contract, spike or release evidence. No comment on #69 needed correction. |
+| [25 labels](https://github.com/KnowGuard-AI/HotMem/labels) and descriptions | Describe `priority:p0` and `priority:p1` by technical impact, `area:partnership` by public examples and `v0.2.9` by release scope. Preserve label names and assignments. |
+| [11 milestones](https://github.com/KnowGuard-AI/HotMem/milestones) | Use technical outcomes for milestones 3 and 6. Distinguish historical scheduling in 19-21 and 23 from the [current transfer index](https://github.com/KnowGuard-AI/HotMem/issues/153). Do not move issues or change dates. |
+| Project fields | GitHub GraphQL returned no linked repository projects or project items across the 104 issues. No visible fields to edit; this says nothing about inaccessible projects. |
+| PR template and badges | The template checked tests, lint and dependencies but not disclosure. Link the publication checklist. The six README badges identify CI, package, Python versions, coverage, MIT and Ruff, not platform qualification. |
+| Roadmaps and linked docs | Compare #147/#153 with the release sequence, [daemon runbook](daemon-and-management-ui.md) and [vision](vision-and-canon.md). Keep collaboration examples and distinguish design from shipped behavior. Cite public issues and retain measured limits. |
+| Release notes | Screened 15 GitHub releases through v0.2.8. Preserve published credits and tags. In the repository changelog and linked interchange/delta notes, reference public technical contracts rather than planning identifiers. |
+
 ## v0.2.7 Release Compatibility Mapping & Known Limits
 
 | Surface / Contract | Version / Identifier | Notes |
