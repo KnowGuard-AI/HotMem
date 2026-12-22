@@ -149,6 +149,31 @@ S and A refer to scope and acceptance bullets in their original order.
 | A5: duplicate-free clean restore | verified-current | [Clean, repeated and namespace-scoped restores][restore] skip duplicates within a namespace, not equal content across namespaces. |
 | A6: actionable checksum failure | verified-current | [Bit-flip test][restore] expects `digest_mismatch`; the [reader][reader] identifies the file and expected/actual digests. |
 
+### [#69](https://github.com/KnowGuard-AI/HotMem/issues/69): verified dump and restore
+
+| Item | Disposition | Evidence and limits |
+| --- | --- | --- |
+| S1: CLI and API | verified-current | [Surface tests][surfaces] exercise `snapshot --package`, `--gz`, verification, HTTP export/restore and corrupt-package rejection (409). |
+| S2: versioned manifest and payload | verified-current | [Layout tests][package] check `hotmem-interchange-v1` with `memories.jsonl` or `memories.jsonl.gz`. This is not a gzipped Snapshot v2 directory. |
+| S3: provenance and compatible vectors | verified-current | [Clone test][clone] compares source URI, checksum, provenance and metadata; [reuse test][reuse] checks zero embedding calls. |
+| S4, A3: integrity failures halt restore | verified-current | [Failure variants][failure] leave the preexisting target fingerprint unchanged. Checksums do not authenticate the sender. |
+| S5, A2: idempotent counts | verified-current | [Retry][clone] loads 0 and skips 3 after an initial 3 loaded, 0 skipped, 0 invalid. Retrieval stays unchanged. |
+| S6, A1: source to clean instance | verified-current | [Executable example][clone] imports a synthetic wiki into a source database, writes the package and restores another database. Run it below. |
+| S7: retrieval compatibility | verified-current | [Search probes][clone] compare identifiers and rounded scores before and after restore, including a separate gzip run. |
+| A4: vector compatibility | verified-current | [Embedding tests][reuse] reuse compatible vectors and rebuild incompatible ones from usable text. Equal dimensions alone are insufficient. |
+| A5: legacy snapshot and hydrate | verified-current | [Legacy snapshot tests][snapshot] and [old-format clone gate][clone] exercise plain and gzip flows alongside the package reader. |
+
+From a development checkout, run the source-to-target example and gzip variant
+in pytest's temporary directories, without using a live mount:
+
+```sh
+uv run pytest -q tests/test_e2e_clone.py -k 'full_clone_gate or gate_gz_package_parity'
+```
+
+[clone]: https://github.com/KnowGuard-AI/HotMem/blob/7797968/tests/test_e2e_clone.py#L103-L213
+[surfaces]: https://github.com/KnowGuard-AI/HotMem/blob/7797968/tests/test_package_surfaces.py
+[failure]: https://github.com/KnowGuard-AI/HotMem/blob/7797968/tests/test_package_hydrate.py#L356-L391
+[reuse]: https://github.com/KnowGuard-AI/HotMem/blob/7797968/tests/test_package_hydrate.py#L273-L318
 [records]: https://github.com/KnowGuard-AI/HotMem/blob/7797968/tests/test_interchange_record.py
 [package]: https://github.com/KnowGuard-AI/HotMem/blob/7797968/tests/test_package.py
 [restore]: https://github.com/KnowGuard-AI/HotMem/blob/7797968/tests/test_package_hydrate.py
