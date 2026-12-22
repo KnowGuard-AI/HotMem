@@ -202,7 +202,7 @@ standard without creating unsafe claims or migration cliffs.
 | Stage | Canonical outcome | Current status |
 | --- | --- | --- |
 | Foundation | Local HotMem runtime, JSONL records, snapshots, hydration, provenance, APIs, MCP, adapters | Shipped in part |
-| Verified clone | Versioned interchange package, manifest verification, deterministic identity, idempotent clean restore | Future work |
+| Verified clone | Versioned interchange package, manifest verification, deterministic identity, idempotent clean restore | [Shipped for local transfer](https://github.com/KnowGuard-AI/HotMem/blob/main/docs/okf/company-brain-interchange.md#9-clone-reconciliation) |
 | Universal ingestion | Supported importers for workspaces, knowledge formats, and platform exports | Adapter-specific work; announce only when reproducible |
 | Ecosystem proof | Reproducible integrations and demonstrations across agent systems | Grows with verified integrations |
 | Safe sync | One-way delta synchronization with ordering, idempotency, conflict reporting, and recovery | Future work |

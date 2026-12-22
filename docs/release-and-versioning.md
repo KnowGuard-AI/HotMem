@@ -113,7 +113,7 @@ The core remains headless and independent of the desktop interface.
 
 - Daemon policy enforces caller, namespace, operation, and share-approval isolation across HTTP and MCP relay boundaries; it does not sandbox OS processes running as the same local user with direct filesystem access to the SQLite database, backing files, or `policy.json`.
 - Snapshots, interchange packages, and handoff bundles provide SHA-256 integrity verification and scoped redaction/omission, not encryption or cryptographic signing at rest.
-- Event replay (`hmc1`) targets a single-writer sequential log; automatic multi-writer merge and cross-clone reconciliation are tracked for `v0.2.9` in [#95](https://github.com/KnowGuard-AI/HotMem/issues/95).
+- Event replay (`hmc1`) targets a single-writer sequential log. [#95](https://github.com/KnowGuard-AI/HotMem/issues/95) reconciles the [shipped clone contracts](https://github.com/KnowGuard-AI/HotMem/blob/main/docs/okf/company-brain-interchange.md#9-clone-reconciliation), not divergent histories or automatic multi-writer merge.
 
 ## v0.2.8 Release Compatibility Mapping & Known Limits
 
