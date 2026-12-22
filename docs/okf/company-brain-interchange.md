@@ -170,6 +170,21 @@ in pytest's temporary directories, without using a live mount:
 uv run pytest -q tests/test_e2e_clone.py -k 'full_clone_gate or gate_gz_package_parity'
 ```
 
+### Disposition and ownership
+
+Keep #67 closed as delivered by the written contract and #69 closed as
+delivered by the verified workflow. No remaining requirement above needs a
+split. The proposed extra manifest fields in [section 6.1](interchange-v1.md#61-proposed-fields-not-emitted-pending-contract-review-per-adr-003)
+are separately deferred pending contract approval, not required v1 fields.
+
+Use the existing foundation records rather than duplicating acceptance:
+[mount lineage and cursors #94](https://github.com/KnowGuard-AI/HotMem/issues/94),
+[semantic snapshot identity #96](https://github.com/KnowGuard-AI/HotMem/issues/96),
+[mutation and tombstone replay #98](https://github.com/KnowGuard-AI/HotMem/issues/98),
+[record fidelity #99](https://github.com/KnowGuard-AI/HotMem/issues/99) and
+[namespace-safe deduplication #100](https://github.com/KnowGuard-AI/HotMem/issues/100).
+Restoring a package does not reconcile divergent writers.
+
 [clone]: https://github.com/KnowGuard-AI/HotMem/blob/7797968/tests/test_e2e_clone.py#L103-L213
 [surfaces]: https://github.com/KnowGuard-AI/HotMem/blob/7797968/tests/test_package_surfaces.py
 [failure]: https://github.com/KnowGuard-AI/HotMem/blob/7797968/tests/test_package_hydrate.py#L356-L391
