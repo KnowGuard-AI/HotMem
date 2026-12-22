@@ -2,15 +2,16 @@
 
 Status: Accepted
 Owner: HotMem maintainers
-Last updated: 2026-07-30
+Last updated: 2026-12-22
 Scope: Portable memory interchange, company-brain cloning, and ecosystem demonstrations
 
 ## 1. Purpose
 
-HotMem will treat JSONL as its canonical memory interchange stream. A small,
-versioned, checksummed, compressed HotMem package will make that stream portable
-enough to hydrate a clean HotMem instance into a verified copy of a company
-brain.
+HotMem uses JSONL as its canonical memory interchange stream. Use the
+[interchange v1 contract](interchange-v1.md) for verified plain or compressed
+packages and [Snapshot v2](../snapshot-v2.md) for snapshot directories with
+optional attachments. Sections 2-8 record the original design and sequence,
+not current delivery status. See the reconciliation below for shipped behavior.
 
 This direction makes HotMem the local-first runtime for agent memory that can
 be inspected, transferred, restored, and integrated without requiring a
@@ -123,12 +124,34 @@ delivery set is:
 Update this note when an issue changes the direction or when an implementation
 contract becomes public behavior.
 
-## 9. Update — 2026-09-14
+## 9. Clone reconciliation
 
-Issues [#67](https://github.com/KnowGuard-AI/HotMem/issues/67),
-[#68](https://github.com/KnowGuard-AI/HotMem/issues/68), and
-[#69](https://github.com/KnowGuard-AI/HotMem/issues/69) are in flight on
-`codex/company-brain-67-69`. The normative record, manifest, and hydration
-contract defined by #67 is [interchange-v1.md](interchange-v1.md); this
-strategy note remains the rationale document. Delivery sequence step 1–3 of §6
-maps one-to-one onto those issues.
+The 2026-09-14 progress note described steps 1-3 on `codex/company-brain-67-69`.
+[PR #102](https://github.com/KnowGuard-AI/HotMem/pull/102) supersedes that
+in-flight status. [#95](https://github.com/KnowGuard-AI/HotMem/issues/95)
+checks the resulting contracts against v0.2.8 (`7797968`), not just the PR.
+S and A refer to scope and acceptance bullets in their original order.
+
+### [#67](https://github.com/KnowGuard-AI/HotMem/issues/67): interchange contract
+
+| Item | Disposition | Evidence and limits |
+| --- | --- | --- |
+| S1, A1: JSONL record fields | verified-current | [Schema](interchange-v1.md#1-record-schema) distinguishes required, conditional, optional and forward-compatible fields; [record fixtures][records] cover legacy normalization and unknown metadata keys. |
+| S2: manifest | verified-current | [Manifest](interchange-v1.md#6-manifest) and [writer tests][package] cover format/version, count, logical content ID, stored and decompressed digests, source and embedding descriptors. Mount/cursor fields are additive. |
+| S3: compressed transfer | verified-current | [Transport](interchange-v1.md#4-compression-and-transport) specifies JSONL.GZ; [plain/gzip comparison][package] does not require identical gzip bytes across zlib builds. |
+| S4: idempotent reporting | verified-current | [Restore tests][restore] distinguish `loaded`, `skipped_dupes` and `invalid`. Invalid records are not integrity failures. |
+| S5: stored vectors | verified-current | [Descriptor fixtures][records] check model, dimensions and vector validity. [Restore tests][restore] distinguish reuse from rebuilding with the active embedder. |
+| S6: Snapshot v2 directory | verified-current | [Directory contract](../snapshot-v2.md) and [round trips][snapshot] cover manifest, records, metadata and opt-in attachments. A file reference alone does not transfer source bytes. |
+| S7: compatibility and round-trip fixtures | verified-current | [Legacy and v2 records][records], [package restores][restore] and [snapshot round trips][snapshot] exercise distinct readers. |
+| A2: verify before hydration | verified-current | [Package reader][reader] verifies before inserting; [restore tests][restore] check unchanged target state and rollback. |
+| A3: deterministic logical identity | verified-current | [Package tests][package] vary insertion order and compression. Content-set `logical_id` is not the [Snapshot semantic ID][identity] or a replay cursor. |
+| A4: existing JSONL and JSONL.GZ | verified-current | [Legacy tests][snapshot] exercise plain and gzip streams without requiring package manifests. These streams do not acquire package integrity guarantees. |
+| A5: duplicate-free clean restore | verified-current | [Clean, repeated and namespace-scoped restores][restore] skip duplicates within a namespace, not equal content across namespaces. |
+| A6: actionable checksum failure | verified-current | [Bit-flip test][restore] expects `digest_mismatch`; the [reader][reader] identifies the file and expected/actual digests. |
+
+[records]: https://github.com/KnowGuard-AI/HotMem/blob/7797968/tests/test_interchange_record.py
+[package]: https://github.com/KnowGuard-AI/HotMem/blob/7797968/tests/test_package.py
+[restore]: https://github.com/KnowGuard-AI/HotMem/blob/7797968/tests/test_package_hydrate.py
+[reader]: https://github.com/KnowGuard-AI/HotMem/blob/7797968/src/hotmem/interchange/hydrate.py#L414
+[snapshot]: https://github.com/KnowGuard-AI/HotMem/blob/7797968/tests/test_snapshot_v2.py
+[identity]: https://github.com/KnowGuard-AI/HotMem/blob/7797968/tests/test_snapshot_identity.py
