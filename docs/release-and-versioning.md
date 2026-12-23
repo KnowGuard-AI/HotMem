@@ -13,7 +13,7 @@ release is tracked in [#130](https://github.com/KnowGuard-AI/HotMem/issues/130).
 
 | Target | Commitment |
 | --- | --- |
-| `0.2.7` | Deliver the owned-memory core (`#94`, `#96`, `#98`, `#99`, `#100`), shared daemon and scoped disclosure (`#109`, `#110`, `#111`), native Claude/Codex task sync (`#125`), minimal management/detachable interface, and two-harness incident proof in [#112](https://github.com/KnowGuard-AI/HotMem/issues/112) / TECH-18. |
+| `0.2.7` | Deliver the owned-memory core (`#94`, `#96`, `#98`, `#99`, `#100`), shared daemon and scoped disclosure (`#109`, `#110`, `#111`), native Claude/Codex task sync (`#125`), minimal management/detachable interface, and two-harness incident proof in [#112](https://github.com/KnowGuard-AI/HotMem/issues/112). |
 | `0.2.8` | Retained showcase and adoption scope in [#131](https://github.com/KnowGuard-AI/HotMem/issues/131): Hermes `#70`, OpenClaw `#71`–`#72`, Dots/Muse and personal-agent qualification `#113`–`#117`, the v0.2.8 handoff, and accepted privacy, retrieval, lineage, and security improvements. `#95`, `#97`, `#105`, `#106`, and `#116` were transferred to v0.2.9 with their full acceptance. |
 | `0.3.0` | Next planned desktop feature release ([#130](https://github.com/KnowGuard-AI/HotMem/issues/130) & [#129](https://github.com/KnowGuard-AI/HotMem/issues/129)): complete Daemonite tray/pop-up integration, common memory operations, safe memory swaps, and supported system relay controls. |
 | `1.0.0` | A deliberate commitment to a documented stable public API and compatibility contract. |
@@ -96,11 +96,60 @@ and product language. Private organizational provenance stays out of those
 surfaces. Record actual shipping dependencies and their license obligations.
 The core remains headless and independent of the desktop interface.
 
+## Public language review (2026-12-22)
+
+Baseline: `9cc9beb`, [v0.2.8](https://github.com/KnowGuard-AI/HotMem/releases/tag/v0.2.8)
+and the visible GitHub records at review time. This is the
+[#97](https://github.com/KnowGuard-AI/HotMem/issues/97) terminology review,
+not a migration of the product identity owned by [#83](https://github.com/KnowGuard-AI/HotMem/issues/83).
+Use the [contributor vocabulary](https://github.com/KnowGuard-AI/HotMem/blob/main/CONTRIBUTING.md#public-language).
+
+| Surface checked | Finding and disposition |
+| --- | --- |
+| 104 open and closed issue titles and bodies | Keep #67 and #69 as historical technical specifications, with [#175](https://github.com/KnowGuard-AI/HotMem/pull/175) as the current clone evidence. Use public engineering references in #48, #49, #109, #111, #112, #113, #125 and #131, including the #125 title. Describe #101 as cross-runtime continuity. Keep #97's disclosure rule generic. Point #83 and #111 to the [current guide](daemon-and-management-ui.md) and #130 to the [desktop design](daemonite-desktop.md), not a retired branch. |
+| 114 issue and PR discussion comments | Keep the technical constraints and dates in #49, #67, #68, #73, #79, #87-#90, #92 and #112. Replace non-public citations with the relevant contract, spike or release evidence. No comment on #69 needed correction. |
+| [25 labels](https://github.com/KnowGuard-AI/HotMem/labels) and descriptions | Describe `priority:p0` and `priority:p1` by technical impact, `area:partnership` by public examples and `v0.2.9` by release scope. Preserve label names and assignments. |
+| [11 milestones](https://github.com/KnowGuard-AI/HotMem/milestones) | Use technical outcomes for milestones 3 and 6. Distinguish historical scheduling in 19-21 and 23 from the [current transfer index](https://github.com/KnowGuard-AI/HotMem/issues/153). Do not move issues or change dates. |
+| Project fields | GitHub GraphQL returned no linked repository projects or project items across the 104 issues. No visible fields to edit; this says nothing about inaccessible projects. |
+| PR template and badges | The template checked tests, lint and dependencies but not disclosure. Link the publication checklist. The six README badges identify CI, package, Python versions, coverage, MIT and Ruff, not platform qualification. |
+| Roadmaps and linked docs | Compare #147/#153 with the release sequence, [daemon runbook](daemon-and-management-ui.md) and [vision](vision-and-canon.md). Keep collaboration examples and distinguish design from shipped behavior. Cite public issues and retain measured limits. |
+| Release notes | Screened 15 GitHub releases through v0.2.8. Preserve published credits and tags. In the repository changelog and linked interchange/delta notes, reference public technical contracts rather than planning identifiers. |
+
+### Proposed wording for historical records
+
+These are editorial replacements, not changes to acceptance, quoted output or
+the state of closed issues. Preserve authorship, dates, measured results and
+the original distinction between observations and proposals.
+
+- #67: **Define the HotMem v1 interchange record and portable workspace package**.
+  In the manifest comment: "Proposed fields require contract review; see the
+  [interchange contract](https://github.com/KnowGuard-AI/HotMem/blob/main/docs/okf/interchange-v1.md)."
+  #69: **Verify portable workspace export and clean, repeatable hydration**.
+  Keep the original scope and examples; these titles are alternatives, not
+  a requirement to remove company terminology.
+- #1, #3-#7, #78 and #80: "The original proposal was outside the local runtime
+  scope. Later optional retrieval work has its own evidence requirements."
+  Keep the individual decisions and reasons for closing each proposal.
+- #35, #37, #38, #41-#43 and #51: "HotMem records local state and signals
+  readiness. External callers handle tier movement, replication and analytical
+  execution." Use the applicable clause only. Describe unsupported formats
+  by status and behavior without altering literal historical error output.
+- #131 and #142-#144: "HotMem stores provenance and enforces scoped access.
+  Callers decide which competing claim to approve." See the [API](api.md).
+- #48, #49, #68, #73, #79, #87-#90 and #92: cite the relevant public spike or
+  contract. "A local measurement is not a system-wide latency guarantee."
+  Preserve ingestion, invalidation, annotation and rebuild constraints.
+- #101, #109, #111-#113, #125 and #131: "Cross-runtime continuity is bounded by
+  the handoff report. Client observations are separate from release acceptance."
+  Use #125 and PR #133 for task engineering, #112 for local collaboration and
+  #131 for the showcase. For #125 use "Discover Codex and Claude task syncing
+  through HotMem MCP". Refer to downstream compatibility checks by function.
+
 ## v0.2.7 Release Compatibility Mapping & Known Limits
 
 | Surface / Contract | Version / Identifier | Notes |
 | --- | --- | --- |
-| Core Python package & runtime (`pyproject.toml`, `hotmem.__version__`, `uv.lock`, CLI/daemon) | `0.2.7` | Authoritative product release version for [#112](https://github.com/KnowGuard-AI/HotMem/issues/112) / TECH-18. |
+| Core Python package & runtime (`pyproject.toml`, `hotmem.__version__`, `uv.lock`, CLI/daemon) | `0.2.7` | Authoritative product release version for [#112](https://github.com/KnowGuard-AI/HotMem/issues/112). |
 | TypeScript client (`ts/package.json`) | `@hotmem/client@0.2.4` | Independently versioned; compatible with HotMem `0.2.7` `/v1` HTTP daemon contract. |
 | SQLite store schema | `v7` | Auto-migrates from `v1`–`v6`; adds `store_meta`, `operation_ledger`, namespace-scoped identity (`v6`), and `memory_tombstones` (`v7`). |
 | Memory Record schema | `schema_version: 2` | 27-field inventory (`#99`); reader remains backward-compatible with `schema_version: 1`. |

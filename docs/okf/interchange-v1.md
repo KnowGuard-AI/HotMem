@@ -323,7 +323,9 @@ Normative fields (readers MUST understand these):
   `"clone"`, `"fork"`, `"replacement"`, and `"different_mount"`. Multi-writer
   ordering and conflict resolution across divergent runtime forks are undefined.
 
-### 6.1 Proposed fields (NOT emitted — pending contract review per ADR-003)
+### 6.1 Proposed fields
+
+These fields are not emitted. Adding them requires contract review.
 
 The following are reserved names, documented so producers do not collide with
 them, but this contract version does not define or emit them:

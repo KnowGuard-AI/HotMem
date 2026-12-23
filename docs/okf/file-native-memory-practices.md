@@ -153,7 +153,7 @@ Practical guidance:
 - File pointers are best when copying bytes would hide provenance or inflate the
   DB.
 - Parquet stays a referenced file with metadata; analytical execution belongs to
-  EMOS or a future helper outside the HotMem core path.
+  an external query engine, not the HotMem core path.
 
 ## 7. Growing Database Heuristics
 
@@ -227,7 +227,7 @@ Every file-native implementation ticket should include these checks:
 - Unsupported schemes and formats produce clear errors.
 - Optional acceleration can be disabled or rebuilt.
 
-## 11. HotMem Owns vs EMOS Owns
+## 11. Local and external responsibilities
 
 HotMem owns:
 
@@ -241,7 +241,7 @@ HotMem owns:
 - Optional local retrieval acceleration.
 - Health hints based on local DB growth.
 
-EMOS owns:
+These operations are outside the local memory contract:
 
 - Memory hierarchy and durable tier movement.
 - Distributed object storage.

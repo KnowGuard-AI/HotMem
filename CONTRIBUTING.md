@@ -87,6 +87,40 @@ If you are a code agent (Copilot, Cursor, Oz, Claude Code, etc.), follow these r
 - All endpoints live under `/v1`. Do not add routes outside this prefix
 - SQLite only. Do not introduce other storage backends
 
+## Public Language
+
+HotMem is a KnowGuard product. Portability means a workspace can move between
+supported tools, not that ownership changes. Keep the MIT notice, contributor
+credits, upstream attribution and historical release evidence intact. See
+[#83](https://github.com/KnowGuard-AI/HotMem/issues/83) for product identity.
+
+| Topic | Describe publicly | Avoid implying |
+| --- | --- | --- |
+| Portable workspace or memory cassette | Selected records, source references, included files and omissions | A clone captures every file, tool or session |
+| Runtime and mount identity | The daemon owns a local SQLite store; name the mount, replica and caller scope when relevant | Direct filesystem access is protected by daemon policy |
+| Snapshot fidelity and hydration | State the format, verified fields, external dependencies and retry counts | Checksums authenticate the sender or encrypt data |
+| Replay safety | Name the cursor, ordering assumptions and conflict behavior | Single-writer replay merges divergent histories |
+| Collaboration | Use company, enterprise and operations examples with synthetic data | A design example proves deployed support |
+
+Use the [daemon guide](docs/daemon-and-management-ui.md) for shipped operations.
+Label design vocabulary such as LSD, proposed remote workflows and desktop
+plans as direction unless a released contract demonstrates the specific claim.
+Explain the technical requirement without private strategy, customer details,
+internal scheduling, non-public links or proprietary implementation context.
+
+### Publication Checklist
+
+Before posting an issue, PR, documentation change or release note:
+
+- [ ] Check the title, body, labels, milestone, project fields, badges and links
+      as a public reader. Replace non-public dependencies with a public contract.
+- [ ] Use synthetic examples. Inspect logs, screenshots and attachments for
+      credentials, personal paths, customer data and unapproved source content.
+- [ ] Separate shipped, tested and proposed behavior. Cite the version, scope,
+      evidence, omissions and limits; do not turn a fixture into a support claim.
+- [ ] Preserve attribution, technical history and source provenance. Link the
+      original public issue or commit when correcting an earlier claim.
+
 ## Reporting Issues
 
 Use the [GitHub issue templates](https://github.com/KnowGuard-AI/HotMem/issues/new/choose) for bug reports and feature requests.
