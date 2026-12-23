@@ -2687,7 +2687,7 @@ class MemoryDB:
         rows = self._conn.execute(
             f"""SELECT id, identifier, namespace, source, fact_text, fact_summary,
                        metadata_json, provenance_json, tags, parent_memory, related_memories
-                FROM memories WHERE id IN ({','.join('?' for _ in ids)})
+                FROM memories WHERE id IN ({",".join("?" for _ in ids)})
                 AND {_ttl_live()}{archived}""",
             ids,
         )

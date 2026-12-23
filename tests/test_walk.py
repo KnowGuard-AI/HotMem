@@ -309,6 +309,8 @@ def test_walk_mcp_relay_and_embedded(store):
 
 
 def test_repeatable_read_only_and_portable(store, tmp_path):
+    from hotmem.vector_index import NullVectorIndex
+
     a, b, c = [add_memory(store, "demo", text)[0] for text in ("start", "left", "right")]
     set_links(
         store,
@@ -322,12 +324,17 @@ def test_repeatable_read_only_and_portable(store, tmp_path):
     snap = tmp_path / "snap"
     write_snapshot_v2(store, snap)
     write_package(store, tmp_path / "package")
+    index = NullVectorIndex(base_dir=tmp_path)
+    fingerprint = store.fingerprint()
+    index.apply_rebuild_marker({"db_fingerprint": fingerprint})
+    marker = index.marker_path.read_bytes()
     before = store._conn.total_changes, store.event_log_bounds(), store.all_rows()
     first = walk(store, seed_id=a)
     assert first["termination"] == "cycle"
     assert {walk(store, seed_id=a, random_seed=i)["edges"][0]["to"] for i in range(10)} == {b, c}
     assert walk(store, seed_id=a, relation_types=["parent"])["edges"][0]["to"] == b
     assert before == (store._conn.total_changes, store.event_log_bounds(), store.all_rows())
+    assert store.fingerprint() == fingerprint and index.marker_path.read_bytes() == marker
     write_snapshot_v2(store, tmp_path / "again")
     assert verify_manifest(tmp_path / "again").snapshot_id == verify_manifest(snap).snapshot_id
     for name, restore in [("snap", hydrate), ("package", hydrate_package)]:

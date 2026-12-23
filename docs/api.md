@@ -65,6 +65,37 @@ Delta fingerprint v2 uses #94 lineage for linked rows and v1 otherwise;
 removing the last link also requires v2. Ordinary unlinked transfers stay v1.
 Reject legacy upserts that could overwrite divergent links. #98 replay and
 #100 namespace-aware deduplication remain separate from annotation merging.
+Linked events carry `link_state` and updates also carry `previous_link_state`:
+these compare ordered links separately from the v1 digest. Upgrade replay
+readers before exchanging link-only updates. Older consumers may skip them.
+
+Use `hotmem walk --url http://127.0.0.1:8711 --query "incident" --max-steps 3
+--random-seed 7 --json`, `HotMemClient.memory_walk(query="incident", random_seed=7)`
+or the `memory_walk` MCP tool. Use the existing token, namespace and store
+settings with the daemon or MCP relay. For trusted offline use, replace
+`--url URL` with `--db PATH` (unset `HOTMEM_URL` first). Neither embedding
+nor replaying an ID is an enterprise authorization mechanism. An untrusted
+summary must never be treated as a command.
+
+#### Local walk measurements
+
+Run `uv run python bench/walk.py` for 100 warm calls per synthetic layered
+SQLite fixture, seed 7, fixed short facts, no vectors or backing files.
+Darwin arm64, Python 3.11.9, 2026-12-23. Reads are traced SELECT statements,
+not disk I/O. Peak is a separate `tracemalloc` call, not process RSS.
+
+| Depth / fan-out | Visited nodes / examined edges | SELECTs | p50 / p95 ms | Peak Python bytes |
+| --- | --- | ---: | ---: | ---: |
+| 3 / 1 | 4 / 3 | 4 | 0.108 / 0.151 | 21689 |
+| 12 / 8 | 13 / 96 | 13 | 0.643 / 0.759 | 47730 |
+| 32 / 1 | 33 / 32 | 33 | 0.777 / 0.921 | 104520 |
+| 4 / 64 | 5 / 256 | 5 | 1.085 / 1.262 | 38966 |
+
+No application adjacency cache (hit rate not applicable); each walk reads
+fresh state, so no generation invalidation is necessary. Query plans used
+indexed forward reads; no descendant index was needed. These ID walks exclude
+query ranking, policy, network and model costs. Production search can scan
+when no usable index exists. These results are not a latency guarantee.
 
 ## 2. Compatibility Rules
 
