@@ -110,7 +110,7 @@ def _effective_read_only(read_only: bool, session_mode: str | None) -> bool:
 
 
 _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
-    "memory_walk": WalkRequest.model_json_schema(),
+    "memory_walk": {"type": "object", "properties": WalkRequest.model_json_schema()["properties"]},
     "add_memory": {
         "type": "object",
         "properties": {
