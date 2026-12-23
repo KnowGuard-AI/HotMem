@@ -199,6 +199,90 @@ def test_disclosure_before_sampling_and_evidence(store, action):
     assert memory_walk(store, WalkRequest(seed_id=secret), ctx=ctx)["seed_ids"] == []
 
 
+def test_walk_daemon_and_cli(store, monkeypatch):
+    from contextlib import nullcontext
+
+    from click.testing import CliRunner
+    from fastapi.testclient import TestClient
+
+    from hotmem.cli import main
+    from hotmem.client import HotMemClient
+    from hotmem.policy import CallerCredential, PolicyConfig
+    from hotmem.server import create_app
+
+    a, b = [add_memory(store, "demo", text)[0] for text in ("start", "end")]
+    link(store, a, b)
+    foreign = add_memory(store, "demo", "end", namespace="other")[0]
+    req = {"seed_id": a, "random_seed": 5}
+    policy = PolicyConfig(
+        require_auth=True,
+        credentials=[
+            CallerCredential.from_token(token="walk-token", caller_id="demo", operations=["read"])
+        ],
+    )
+    with TestClient(create_app(store.db_path, policy=policy)) as http:
+        url = "/v1/memory-walk"
+        assert http.post(url, json=req).status_code == 401
+        http.headers["Authorization"] = "Bearer walk-token"
+        assert http.post(url, json={**req, "query": "ambiguous"}).status_code in (400, 422)
+        assert http.post(url, json={"seed_id": foreign}).json()["path"] == []
+        expected = http.post(url, json=req).json()
+        assert expected["edges"][0]["to"] == b
+        assert http.post(url, json={"query": "start"}).json()["seed_id"] == a
+        client = HotMemClient()
+        client.close()
+        client._client = http
+        monkeypatch.setattr(
+            "hotmem.cli._make_daemon_client", lambda *args, **kw: nullcontext(client)
+        )
+        for flags in [["--db", str(store.db_path)], ["--url", "http://test"]]:
+            r = CliRunner().invoke(
+                main, ["walk", *flags, "--seed-id", a, "--random-seed", "5", "--json"]
+            )
+            assert r.exit_code == 0, r.output
+            assert json.loads(r.stdout)["state_fingerprint"] == expected["state_fingerprint"]
+
+
+def test_walk_mcp_relay_and_embedded(store):
+    import asyncio
+
+    import httpx
+    from fastapi.testclient import TestClient
+
+    pytest.importorskip("mcp")
+    from mcp.types import CallToolRequest, CallToolRequestParams
+
+    from hotmem.client import AsyncHotMemClient
+    from hotmem.mcp_server import _ServerState, create_relay_server, create_server
+    from hotmem.server import create_app
+
+    a, b = [add_memory(store, "demo", text)[0] for text in ("start", "end")]
+    link(store, a, b)
+    app = create_app(store.db_path)
+
+    async def run():
+        state = _ServerState()
+        state.db = store
+        embedded = create_server(store.db_path, state=state, read_only=True)
+        client = AsyncHotMemClient()
+        await client._client.aclose()
+        async with httpx.AsyncClient(
+            base_url="http://test", transport=httpx.ASGITransport(app=app)
+        ) as http:
+            client._client = http
+            relay, _ = create_relay_server(client=client, read_only=True)
+            for server in (embedded, relay):
+                params = CallToolRequestParams(name="memory_walk", arguments={"seed_id": a})
+                reply = await server.request_handlers[CallToolRequest](
+                    CallToolRequest(method="tools/call", params=params)
+                )
+                assert not reply.root.isError, reply.root.content[0].text
+                assert [n["id"] for n in json.loads(reply.root.content[0].text)["path"]] == [a, b]
+
+    with TestClient(app):
+        asyncio.run(run())
+
+
 def test_repeatable_read_only_and_portable(store, tmp_path):
     a, b, c = [add_memory(store, "demo", text)[0] for text in ("start", "left", "right")]
     set_links(

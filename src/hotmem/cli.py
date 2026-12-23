@@ -2366,6 +2366,88 @@ def search(
     get_renderer().search_results(rows)
 
 
+@main.command("walk")
+@click.option("--db", type=click.Path(exists=True, dir_okay=False))
+@click.option("--url", envvar="HOTMEM_URL")
+@_daemon_client_options
+@_session_mode_option
+@_embedder_options
+@click.option("--seed-id")
+@click.option("--query")
+@click.option("--random-seed", type=int)
+@click.option("--max-steps", type=int)
+@click.option("--max-nodes", type=int)
+@click.option("--max-edges", type=int)
+@click.option("--max-ms", type=int)
+@click.option("--max-bytes", type=int)
+@click.option("--relation-type", "relation_types", multiple=True)
+@click.option("--include-archived", is_flag=True)
+@click.option("--include-summaries/--no-summaries", default=True)
+@click.option("--json", "as_json", is_flag=True, help="Print compact JSON.")
+def walk(
+    db,
+    url,
+    daemon_token,
+    daemon_session_id,
+    daemon_namespace,
+    daemon_source,
+    expected_store_id,
+    session_mode,
+    embedder_spec,
+    embedder_model_path,
+    relation_types,
+    as_json,
+    **options,
+):
+    """Sample untrusted explicit links from --seed-id or --query."""
+    from hotmem.db import MemoryDB
+    from hotmem.walk import WalkRequest, memory_walk
+
+    if bool(db) == bool(url):
+        raise click.UsageError("choose exactly one of --db or --url")
+    if session_mode == "amnesia":
+        raise click.UsageError("amnesia sessions cannot recall memories")
+    if relation_types:
+        options["relation_types"] = list(relation_types)
+    try:
+        req = WalkRequest(
+            namespace=daemon_namespace, **{k: v for k, v in options.items() if v is not None}
+        )
+        if url:
+            with _make_daemon_client(
+                url,
+                token=daemon_token,
+                session_id=daemon_session_id,
+                namespace=daemon_namespace,
+                source=daemon_source,
+                expected_store_id=expected_store_id,
+                session_mode=session_mode,
+            ) as client:
+                result = client.memory_walk(**req.model_dump(exclude_none=True))
+        else:
+            _bind_local_session(daemon_session_id, session_mode, create=False)
+            embedder = (
+                _resolve_embedder_or_fail(embedder_spec, embedder_model_path, db_path=db)
+                if req.query
+                else None
+            )
+            store = MemoryDB(db, read_only=True)
+            try:
+                result = memory_walk(store, req, embedder=embedder)
+            finally:
+                store.close()
+        click.echo(
+            json.dumps(
+                result,
+                ensure_ascii=False,
+                separators=(",", ":") if as_json else None,
+                indent=None if as_json else 2,
+            )
+        )
+    except Exception as err:
+        _raise_cli_http_error(err)
+
+
 @main.command("get-memory")
 @click.argument("memory_id")
 @click.option("--db", type=click.Path(exists=True, dir_okay=False))
