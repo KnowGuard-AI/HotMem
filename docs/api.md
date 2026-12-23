@@ -7,6 +7,53 @@ This document records the stable HotMem HTTP API. All endpoints are under
 
 Interactive Swagger UI is available at `http://127.0.0.1:8711/docs` when the server is running.
 
+### Deep memory map (v1)
+
+`POST /v1/memory-map`, `memory_map` in MCP and Python clients, and
+`hotmem map --url http://127.0.0.1:8711 --seed-id a --json` share one
+read-only request. Use `--db PATH` instead only for trusted embedded access.
+Example: `{"query":"incident","max_seeds":2,"max_depth":2}`. Supply
+exactly one `seed_id` or `query`. `version` is 1, `mode` is `deep`.
+Production search chooses up to `max_seeds` (default 3, maximum 8) in rank
+order; the first visible root fixes the namespace. No similarity edges.
+
+| Limit | Default | Maximum |
+| --- | ---: | ---: |
+| `max_depth` (root 0) | 4 | 16 |
+| `max_nodes` | 250 | 500 |
+| `max_edges` (references examined) | 500 | 1000 |
+| `max_bytes` (compact JSON, minimum 1024) | 524288 | 2097152 |
+| `max_ms` (cooperative) | 1000 | 5000 |
+| `max_hydrate_bytes` (aggregate) | 65536 | 1048576 |
+
+`namespace` narrows scope. `include_archived`, `verify_provenance` and
+`hydrate_content` default off. `include_incoming` accepts only false: there
+is no reverse scan. `relation_types` defaults to parent, related,
+explicit_annotation and source_link. Expand breadth first, parent then
+ordered related IDs then #79 `org.hotmem.relationships` in array order,
+breaking otherwise equal ties by ID. Only explicit `target_memory_id` is
+traversable. The opt-in whole-bundle OKF projection is `source_link`;
+plain Markdown, producer claims and unknown namespaces are not proof.
+Never promote annotations to structural fields. See the walk contract below
+for the single canonical link writer and #94-#100 portability rules.
+
+The untrusted result contains `seed_ids`, ordered `nodes` and `edges`,
+`unresolved`, `omitted`, `used`, `complete`, `truncated` and `termination`.
+Each node keeps its first path; each additional incoming edge represents
+the first path to its source plus its target. Label cycles and repeats;
+never expand a node twice or enumerate all path combinations. Collapse
+identical structural references, retaining distinct attributed edges.
+Preserve opaque annotations unless malformed or withheld for disclosure.
+Missing, denied and archived targets share an unavailable diagnostic.
+`complete` requires no omissions, unresolved references or budget stop.
+`exhausted` means no pending frontier, not verified truth. `state_fingerprint`
+identifies the disclosed canonical projection, excluding timing and optional
+file reads. Search and individual SQLite/file operations cannot be preempted.
+
+Results are ephemeral. Retention requires an explicit, attributed annotation
+with producer, map fingerprint, timestamp and confidence under a record CAS;
+neither discovery nor file verification writes to the store.
+
 ### Explicit memory walk (v1)
 
 `POST /v1/memory-walk` accepts a JSON object such as
