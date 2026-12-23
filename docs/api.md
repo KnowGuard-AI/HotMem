@@ -66,6 +66,28 @@ nonlocal, over-budget or non-text sources retain their summaries and report
 omissions. Inline facts need no file verification. Policy-scoped maps withhold
 opaque annotation payloads and filter local evidence before returning IDs.
 
+#### Local map measurements
+
+`uv run python bench/walk.py --map` uses layered synthetic SQLite fixtures,
+ID roots, up to 1,000 references and opt-in inline hydration. One cold call
+checks query plans. The table reports 100 warm calls and a separate
+`tracemalloc` peak (not RSS) on Darwin arm64, Python 3.11.9, 2026-12-23.
+
+| Depth / width | Nodes / edges | SELECTs | Hydrated bytes | Cold misses / warm hits | p50 / p95 ms | Peak Python bytes |
+| --- | --- | ---: | ---: | --- | --- | ---: |
+| 1 / 4 | 5 / 4 | 2 | 20 | 5 / 5 | 0.246 / 0.525 | 36739 |
+| 1 / 64 | 65 / 64 | 2 | 314 | 65 / 65 | 2.974 / 3.465 | 404235 |
+| 3 / 20 | 61 / 820 | 4 | 274 | 61 / 61 | 9.135 / 9.775 | 1434204 |
+
+Frontiers use batches of up to 64 references. These fixtures had no table
+scans. The connection-local adjacency cache retains up to 128 entries with
+at most 16 KiB of input each. Each read rechecks scope and compares the
+disclosed structural and annotation digest before reuse; changed links or
+hydrated records miss on the next read. No backing bytes or permissions are
+cached. These timings exclude search, network, disk-backed content and daemon
+policy work. Use `--json --output map.json` to stream the bounded result to
+a new file; protect it like the underlying data. No output file is automatic.
+
 ### Explicit memory walk (v1)
 
 `POST /v1/memory-walk` accepts a JSON object such as
