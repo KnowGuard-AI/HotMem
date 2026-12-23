@@ -20,24 +20,13 @@ from hotmem.search import search_memories
 RELATIONS = ("parent", "related", "explicit_annotation")
 
 
-class WalkRequest(BaseModel):
+class SeedRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     version: Literal[1] = 1
-    mode: Literal["random"] = "random"
     seed_id: str | None = Field(None, max_length=256)
     query: str | None = Field(None, max_length=4096)
     namespace: str | None = Field(None, max_length=256)
-    random_seed: int | None = Field(None, ge=-(2**63), lt=2**63)
-    max_steps: int = Field(12, ge=0, le=64)
-    max_nodes: int = Field(16, ge=1, le=65)
-    max_edges: int = Field(32, ge=1, le=256)
-    max_bytes: int = Field(65536, ge=1024, le=262144)
-    max_ms: int = Field(250, ge=1, le=2000)
     include_archived: bool = False
-    include_summaries: bool = True
-    relation_types: list[Literal["parent", "related", "explicit_annotation"]] = Field(
-        default_factory=lambda: list(RELATIONS), min_length=1, max_length=3
-    )
 
     @model_validator(mode="after")
     def check_seed(self):
@@ -48,6 +37,20 @@ class WalkRequest(BaseModel):
         if self.seed_id is not None:
             checked_memory_id(self.seed_id)
         return self
+
+
+class WalkRequest(SeedRequest):
+    mode: Literal["random"] = "random"
+    random_seed: int | None = Field(None, ge=-(2**63), lt=2**63)
+    max_steps: int = Field(12, ge=0, le=64)
+    max_nodes: int = Field(16, ge=1, le=65)
+    max_edges: int = Field(32, ge=1, le=256)
+    max_bytes: int = Field(65536, ge=1024, le=262144)
+    max_ms: int = Field(250, ge=1, le=2000)
+    include_summaries: bool = True
+    relation_types: list[Literal["parent", "related", "explicit_annotation"]] = Field(
+        default_factory=lambda: list(RELATIONS), min_length=1, max_length=3
+    )
 
 
 def set_links(
