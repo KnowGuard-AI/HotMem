@@ -4,7 +4,10 @@ import pytest
 
 from hotmem.db import MemoryDB
 from hotmem.importers.okf import iter_okf_records
+from hotmem.interchange.delta import DeltaConflictError, apply_delta, produce_delta
 from hotmem.interchange.fingerprint import lineage_record_fingerprint
+from hotmem.interchange.hydrate import hydrate_package
+from hotmem.interchange.package import write_package
 from hotmem.swap import add_memory
 from hotmem.walk import set_links
 
@@ -35,6 +38,31 @@ def test_link_precondition_and_event(store):
     assert len(store.query_events()) == count + 1
     set_links(store, a, expected=after)
     assert store.get_memory(a)["parent_memory"] == ""
+
+
+def test_relationship_only_delta(store, tmp_path):
+    a, b, c = [add_memory(store, "demo", text)[0] for text in ("one", "two", "three")]
+    base, delta = tmp_path / "base", tmp_path / "delta"
+    write_package(store, base)
+    receiver = MemoryDB(tmp_path / "target.sqlite")
+    try:
+        hydrate_package(receiver, base)
+        original = lineage_record_fingerprint(store.get_memory(a))
+        linked = set_links(store, a, expected=original, related_memories=[b, c])
+        produce_delta(store, base, delta)
+        assert apply_delta(receiver, delta).applied == 1
+        assert apply_delta(receiver, delta).applied == 0
+        assert json.loads(receiver.get_memory(a)["related_memories"]) == [b, c]
+        write_package(store, tmp_path / "linked")
+        set_links(store, a, expected=linked)
+        produce_delta(store, tmp_path / "linked", tmp_path / "clear")
+        assert apply_delta(receiver, tmp_path / "clear").applied == 1
+        set_links(receiver, a, expected=original, related_memories=[c, b])
+        with pytest.raises(DeltaConflictError):
+            apply_delta(receiver, delta)
+        assert json.loads(receiver.get_memory(a)["related_memories"]) == [c, b]
+    finally:
+        receiver.close()
 
 
 def test_opt_in_bundle_forward_resolution(tmp_path):
