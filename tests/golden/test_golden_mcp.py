@@ -29,6 +29,7 @@ LOCKED_TOOLS = {
     "add_memory",
     "search_memories",
     "memory_walk",
+    "memory_map",
     "get_memory",
     "list_memories",
     "memory_health",
@@ -45,6 +46,7 @@ LOCKED_REQUIRED = {
     "add_memory": ["identifier", "fact"],
     "search_memories": ["query"],
     "memory_walk": [],  # Exactly one of seed_id and query, validated at dispatch.
+    "memory_map": [],
     "get_memory": ["memory_id"],
     "list_memories": ["identifier"],
     "memory_health": [],

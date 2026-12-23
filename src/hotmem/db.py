@@ -2686,7 +2686,9 @@ class MemoryDB:
         archived = "" if include_archived else " AND promotion_state != 'ARCHIVED'"
         rows = self._conn.execute(
             f"""SELECT id, identifier, namespace, source, fact_text, fact_summary,
-                       metadata_json, provenance_json, tags, parent_memory, related_memories
+                       metadata_json, provenance_json, tags, parent_memory, related_memories,
+                       created_at, valid_from, valid_until, recorded_at, memory_type,
+                       source_uri, source_checksum, byte_offset, byte_length
                 FROM memories WHERE id IN ({",".join("?" for _ in ids)})
                 AND {_ttl_live()}{archived}""",
             ids,

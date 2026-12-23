@@ -7,6 +7,87 @@ This document records the stable HotMem HTTP API. All endpoints are under
 
 Interactive Swagger UI is available at `http://127.0.0.1:8711/docs` when the server is running.
 
+### Deep memory map (v1)
+
+`POST /v1/memory-map`, `memory_map` in MCP and Python clients, and
+`hotmem map --url http://127.0.0.1:8711 --seed-id a --json` share one
+read-only request. Use `--db PATH` instead only for trusted embedded access.
+Example: `{"query":"incident","max_seeds":2,"max_depth":2}`. Supply
+exactly one `seed_id` or `query`. `version` is 1, `mode` is `deep`.
+Production search chooses up to `max_seeds` (default 3, maximum 8) in rank
+order; the first visible root fixes the namespace. No similarity edges.
+
+| Limit | Default | Maximum |
+| --- | ---: | ---: |
+| `max_depth` (root 0) | 4 | 16 |
+| `max_nodes` | 250 | 500 |
+| `max_edges` (references examined) | 500 | 1000 |
+| `max_bytes` (compact JSON, minimum 1024) | 524288 | 2097152 |
+| `max_ms` (cooperative) | 1000 | 5000 |
+| `max_hydrate_bytes` (aggregate) | 65536 | 1048576 |
+
+`namespace` narrows scope. `include_archived`, `verify_provenance` and
+`hydrate_content` default off. `include_incoming` accepts only false: there
+is no reverse scan. `relation_types` defaults to parent, related,
+explicit_annotation and source_link. Expand breadth first, parent then
+ordered related IDs then #79 `org.hotmem.relationships` in array order,
+breaking otherwise equal ties by ID. Only explicit `target_memory_id` is
+traversable. The opt-in whole-bundle OKF projection is `source_link`;
+plain Markdown, producer claims and unknown namespaces are not proof.
+Never promote annotations to structural fields. See the walk contract below
+for the single canonical link writer and #94-#100 portability rules.
+
+The untrusted result contains `seed_ids`, ordered `nodes` and `edges`,
+`unresolved`, `omitted`, `used`, `complete`, `truncated` and `termination`.
+Each node keeps its first path; each additional incoming edge represents
+the first path to its source plus its target. Label cycles and repeats;
+never expand a node twice or enumerate all path combinations. Collapse
+identical structural references, retaining distinct attributed edges.
+Preserve opaque annotations unless malformed or withheld for disclosure.
+Missing, denied and archived targets share an unavailable diagnostic.
+`complete` requires no omissions, unresolved references or budget stop.
+`exhausted` means no pending frontier, not verified truth. `state_fingerprint`
+identifies the disclosed canonical projection, excluding timing and optional
+file reads. Search and individual SQLite/file operations cannot be preempted.
+
+Results are ephemeral. Retention requires an explicit, attributed annotation
+with producer, map fingerprint, timestamp and confidence under a record CAS;
+neither discovery nor file verification writes to the store.
+Trusted embedded callers can use `hotmem.memory_map.retain_map_reference`
+with a memory ID, `expected` lineage digest, `producer`, `confidence` and
+`state_fingerprint`. It adds a timestamped `org.hotmem.map-references`
+annotation and update event, not an inferred link or a stored graph.
+
+The optional text profile reads only declared local ranges under the mount
+(embedded: database directory). It uses the local range adapter and the
+existing SHA-256 range verifier. Hydration requires a matching checksum for
+files; verification alone returns no content. Missing, short, unverified,
+nonlocal, over-budget or non-text sources retain their summaries and report
+omissions. Inline facts need no file verification. Policy-scoped maps withhold
+opaque annotation payloads and filter local evidence before returning IDs.
+
+#### Local map measurements
+
+`uv run python bench/walk.py --map` uses layered synthetic SQLite fixtures,
+ID roots, up to 1,000 references and opt-in inline hydration. One cold call
+checks query plans. The table reports 100 warm calls and a separate
+`tracemalloc` peak (not RSS) on Darwin arm64, Python 3.11.9, 2026-12-23.
+
+| Depth / width | Nodes / edges | SELECTs | Hydrated bytes | Cold misses / warm hits | p50 / p95 ms | Peak Python bytes |
+| --- | --- | ---: | ---: | --- | --- | ---: |
+| 1 / 4 | 5 / 4 | 2 | 20 | 5 / 5 | 0.246 / 0.525 | 36739 |
+| 1 / 64 | 65 / 64 | 2 | 314 | 65 / 65 | 2.974 / 3.465 | 404235 |
+| 3 / 20 | 61 / 820 | 4 | 274 | 61 / 61 | 9.135 / 9.775 | 1434204 |
+
+Frontiers use batches of up to 64 references. These fixtures had no table
+scans. The connection-local adjacency cache retains up to 128 entries with
+at most 16 KiB of input each. Each read rechecks scope and compares the
+disclosed structural and annotation digest before reuse; changed links or
+hydrated records miss on the next read. No backing bytes or permissions are
+cached. These timings exclude search, network, disk-backed content and daemon
+policy work. Use `--json --output map.json` to stream the bounded result to
+a new file; protect it like the underlying data. No output file is automatic.
+
 ### Explicit memory walk (v1)
 
 `POST /v1/memory-walk` accepts a JSON object such as
