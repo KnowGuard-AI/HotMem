@@ -20,6 +20,17 @@ def view(db, root, **kw):
     return memory_map(db, MapRequest(seed_id=root, **kw))
 
 
+def test_summary_graph_precedes_optional_content(tmp_db):
+    tmp_db.insert(
+        "root", "demo", "a" * 1500, b"", fact_summary="short", related_memories='["leaf"]'
+    )
+    tmp_db.insert("leaf", "demo", "ok", b"")
+    result = view(tmp_db, "root", max_bytes=1800, hydrate_content=True)
+    assert result["termination"] == "max_bytes" and result["used"]["bytes"] <= 1800
+    assert result["omitted"] == [{"from": "root", "reason": "max_bytes"}]
+    assert [n["summary"] for n in result["nodes"]] == ["short", "ok"]
+
+
 def test_local_ranges_and_budgets(tmp_db, tmp_path):
     import hashlib
 

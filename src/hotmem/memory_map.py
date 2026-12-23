@@ -4,6 +4,7 @@ import hashlib
 import json
 import time
 from collections import OrderedDict
+from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -153,7 +154,7 @@ def _adjacency(db, row, meta, used):
     if old and old[0] == key:
         used["cache_hits"] += 1
         cache[mid] = old
-        return old[1]
+        return deepcopy(old[1]) if old[2] else old[1]
     used["cache_misses"] += 1
     refs = []
     error = None
@@ -166,7 +167,9 @@ def _adjacency(db, row, meta, used):
     except (ValueError, RecursionError) as exc:
         error = "conflict" if "duplicate" in str(exc) else "malformed_relationships"
     if len(material) <= 16384:
-        cache[mid] = (key, (refs, error))
+        # Mutable producer data returned to embedded callers must not alias the cache.
+        annotated = "annotations" in meta
+        cache[mid] = (key, (deepcopy(refs) if annotated else refs, error), annotated)
         if len(cache) > 128:
             cache.popitem(last=False)
     return refs, error
@@ -206,6 +209,7 @@ def memory_map(
         used=used,
     )
     paths = {}
+    extras = []
     reason = "exhausted"
     remaining = request.max_bytes - 512
 
@@ -341,12 +345,7 @@ def memory_map(
                         extra, problem = _materialize(
                             row, request, used, ctx, base_dir or Path(db.db_path).parent
                         )
-                        cost = len(_encoded(extra))
-                        if cost > remaining:
-                            reason = "max_bytes"
-                            break
-                        remaining -= cost
-                        node.update(extra)
+                        extras.append((node, extra))
                         if problem:
                             append(omitted, {"from": mid, "reason": problem})
                     for kind, field, target, item in refs:
@@ -434,6 +433,14 @@ def memory_map(
                 else:
                     append(omitted, {"from": edge["from"], "reason": "external_evidence_withheld"})
             edge["evidence"] = keep
+    # Prefer the graph to optional content. Preserve diagnostics on a tight response.
+    for node, extra in extras:
+        cost = len(_encoded(extra))
+        if cost > remaining:
+            append(omitted, {"from": node["id"], "reason": "max_bytes"})
+            break
+        remaining -= cost
+        node.update(extra)
     if expired() and reason == "exhausted":
         reason = "max_ms"
     if reason == "exhausted":
