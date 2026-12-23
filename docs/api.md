@@ -53,6 +53,18 @@ file reads. Search and individual SQLite/file operations cannot be preempted.
 Results are ephemeral. Retention requires an explicit, attributed annotation
 with producer, map fingerprint, timestamp and confidence under a record CAS;
 neither discovery nor file verification writes to the store.
+Trusted embedded callers can use `hotmem.memory_map.retain_map_reference`
+with a memory ID, `expected` lineage digest, `producer`, `confidence` and
+`state_fingerprint`. It adds a timestamped `org.hotmem.map-references`
+annotation and update event, not an inferred link or a stored graph.
+
+The optional text profile reads only declared local ranges under the mount
+(embedded: database directory). It uses the local range adapter and the
+existing SHA-256 range verifier. Hydration requires a matching checksum for
+files; verification alone returns no content. Missing, short, unverified,
+nonlocal, over-budget or non-text sources retain their summaries and report
+omissions. Inline facts need no file verification. Policy-scoped maps withhold
+opaque annotation payloads and filter local evidence before returning IDs.
 
 ### Explicit memory walk (v1)
 

@@ -8,7 +8,7 @@ from hotmem.interchange.delta import apply_delta, produce_delta
 from hotmem.interchange.fingerprint import lineage_record_fingerprint
 from hotmem.interchange.hydrate import hydrate_package
 from hotmem.interchange.package import write_package
-from hotmem.memory_map import MapRequest, memory_map
+from hotmem.memory_map import MapRequest, memory_map, retain_map_reference
 from hotmem.snapshot import hydrate
 from hotmem.snapshot.reader import verify_manifest
 from hotmem.snapshot.writer import write_snapshot_v2
@@ -18,6 +18,72 @@ from hotmem.walk import set_links
 
 def view(db, root, **kw):
     return memory_map(db, MapRequest(seed_id=root, **kw))
+
+
+def test_local_ranges_and_budgets(tmp_db, tmp_path):
+    import hashlib
+
+    path = tmp_path / "source.txt"
+    tmp_db.insert(
+        "file",
+        "demo",
+        "summary",
+        b"",
+        memory_type="file",
+        source_uri="source.txt",
+        byte_offset=1,
+        byte_length=4,
+        source_checksum=hashlib.sha256(b"test").hexdigest(),
+    )
+    baseline = view(tmp_db, "file")
+    assert baseline["complete"] and baseline["used"]["hydrate_bytes"] == 0
+    for data, reason in [
+        (None, "missing_file"),
+        (b"-te", "truncated"),
+        (b"-fail", "checksum_mismatch"),
+    ]:
+        if data:
+            path.write_bytes(data)
+        result = view(tmp_db, "file", verify_provenance=True, hydrate_content=True)
+        assert result["omitted"][0]["reason"] == reason and not result["complete"]
+        assert result["nodes"][0]["summary"] == "summary" and "content" not in result["nodes"][0]
+    path.write_bytes(b"-test-extra")
+    verified = view(tmp_db, "file", verify_provenance=True)
+    assert (
+        verified["nodes"][0]["verification"] == "verified" and "content" not in verified["nodes"][0]
+    )
+    assert verified["state_fingerprint"] == baseline["state_fingerprint"]
+    assert view(tmp_db, "file", hydrate_content=True)["nodes"][0]["content"] == "test"
+    limited = view(tmp_db, "file", hydrate_content=True, max_hydrate_bytes=3)
+    assert limited["termination"] == "max_hydrate_bytes" and limited["used"]["hydrate_bytes"] == 0
+
+
+@pytest.mark.parametrize(
+    "uri,reason",
+    [("https://example.invalid/x", "nonlocal_source"), ("../external", "outside_mount")],
+)
+def test_confinement(tmp_db, uri, reason):
+    tmp_db.insert("file", "demo", "summary", b"", memory_type="file", source_uri=uri, byte_length=4)
+    result = view(tmp_db, "file", hydrate_content=True)
+    assert result["omitted"][0]["reason"] == reason and not result["used"]["hydrate_bytes"]
+
+
+def test_retention_is_explicit(tmp_db, diamond):
+    r = diamond[0]
+    expected = lineage_record_fingerprint(tmp_db.get_memory(r))
+    fp = view(tmp_db, r)["state_fingerprint"]
+    kwargs = dict(expected=expected, state_fingerprint=fp, producer="fixture", confidence=0.5)
+    before = len(tmp_db.query_events())
+    retain_map_reference(tmp_db, r, **kwargs)
+    with pytest.raises(ValueError, match="stale"):
+        retain_map_reference(tmp_db, r, **kwargs)
+    assert len(tmp_db.query_events()) == before + 1
+    item = view(tmp_db, r)["nodes"][0]["annotations"]["namespaces"]["org.hotmem.map-references"][0]
+    assert (
+        item["source_state_fingerprint"] == fp
+        and item["recorded_at"]
+        and item["producer"] == "fixture"
+    )
 
 
 @pytest.fixture

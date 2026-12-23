@@ -4,14 +4,21 @@ import hashlib
 import json
 import time
 from collections import OrderedDict
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field
 
+from hotmem.annotations import validate_annotations
 from hotmem.db import MemoryDB
+from hotmem.events import update_memory_record
+from hotmem.interchange.fingerprint import lineage_record_fingerprint
 from hotmem.memory import checked_memory_id
 from hotmem.policy import CallerContext, PolicyError
+from hotmem.provenance import ProvenanceError, verify_bytes
 from hotmem.search import search_memories
+from hotmem.storage.local import LocalFilesystemAdapter, _to_path
 from hotmem.walk import RELATIONS, SeedRequest, _encoded, _references
 
 
@@ -30,6 +37,107 @@ class MapRequest(SeedRequest):
     relation_types: list[Literal["parent", "related", "explicit_annotation", "source_link"]] = (
         Field(default_factory=lambda: [*RELATIONS, "source_link"], min_length=1, max_length=4)
     )
+
+
+def retain_map_reference(
+    db: MemoryDB,
+    memory_id: str,
+    *,
+    expected: str,
+    producer: str,
+    confidence: float,
+    state_fingerprint: str,
+):
+    """Trusted local opt-in: retain attribution, never the discovered graph."""
+    checked_memory_id(memory_id)
+    if (
+        not producer.strip()
+        or isinstance(confidence, bool)
+        or not 0 <= confidence <= 1
+        or len(state_fingerprint) != 64
+        or any(c not in "0123456789abcdef" for c in state_fingerprint)
+    ):
+        raise ValueError("invalid map attribution")
+    db._conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = db.get_memory(memory_id)
+        if not row or lineage_record_fingerprint(row) != expected:
+            raise ValueError("stale map retention precondition")
+        metadata = json.loads(row["metadata_json"] or "{}")
+        envelope = metadata.setdefault("annotations", {"schema_version": 1})
+        items = envelope.setdefault("namespaces", {}).setdefault("org.hotmem.map-references", [])
+        items.append(
+            dict(
+                id=state_fingerprint,
+                source_state_fingerprint=state_fingerprint,
+                producer=producer,
+                confidence=confidence,
+                recorded_at=datetime.now(UTC).isoformat(),
+            )
+        )
+        validate_annotations(envelope)
+        update_memory_record(
+            db, memory_id, metadata=metadata, reason="retain_map_reference", _commit=False
+        )
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+
+
+def _materialize(row, request, used, ctx, base):
+    """One confined range, never a remote adapter or an implicit whole-file read."""
+    is_file = row["memory_type"] == "file"
+    if not is_file and not request.hydrate_content:
+        return {"verification": "inline"}, None
+    left = request.max_hydrate_bytes - used["hydrate_bytes"]
+    try:
+        if is_file:
+            length = row["byte_length"]
+            uri = row["source_uri"] or ""
+            if not uri or not isinstance(length, int) or length <= 0:
+                return {}, "invalid_range"
+            if length > left:
+                return {}, "max_hydrate_bytes"
+            if "://" in uri and not uri.startswith("file://") or uri.startswith(("//", "\\\\")):
+                return {}, "nonlocal_source"
+            root = Path(base).resolve()
+            local = _to_path(uri)
+            if str(local).startswith(("//", "\\\\")):
+                return {}, "nonlocal_source"
+            path = (root / local).resolve()
+            if not path.is_relative_to(root):
+                return {}, "outside_mount"
+            if not path.is_file():
+                return {}, "missing_file"
+            data = LocalFilesystemAdapter().read_range(str(path), row["byte_offset"] or 0, length)
+            used["hydrate_bytes"] += len(data)
+            if len(data) != length:
+                return {}, "truncated"
+            if not row["source_checksum"]:
+                return {}, "missing_checksum"
+            verify_bytes(row["id"], data, row["source_checksum"])
+        else:
+            data = (row["fact_text"] or "").encode()
+            if len(data) > left:
+                return {}, "max_hydrate_bytes"
+            used["hydrate_bytes"] += len(data)
+        out = {"verification": "verified" if is_file else "inline"}
+        if request.hydrate_content:
+            content = data.decode("utf-8")
+            if ctx and is_file:
+                disclosed = ctx.apply_disclosure_to_row({**row, "fact_text": content})
+                if not disclosed:
+                    return out, "content_withheld"
+                content = disclosed["fact_text"]
+            out["content"] = content
+        return out, None
+    except ProvenanceError as exc:
+        return {}, exc.reason
+    except UnicodeDecodeError:
+        return {"verification": "verified"}, "non_text_content"
+    except (PolicyError, OSError, ValueError, OverflowError, RuntimeError):
+        return {}, "content_unavailable"
 
 
 def _adjacency(db, row, meta, used):
@@ -229,6 +337,18 @@ def memory_map(
                     else:
                         seeds.append(mid)
                     used["depth"] = len(path) - 1
+                    if request.verify_provenance or request.hydrate_content:
+                        extra, problem = _materialize(
+                            row, request, used, ctx, base_dir or Path(db.db_path).parent
+                        )
+                        cost = len(_encoded(extra))
+                        if cost > remaining:
+                            reason = "max_bytes"
+                            break
+                        remaining -= cost
+                        node.update(extra)
+                        if problem:
+                            append(omitted, {"from": mid, "reason": problem})
                     for kind, field, target, item in refs:
                         if field == "okf":
                             kind = "source_link"
@@ -325,7 +445,18 @@ def memory_map(
         termination=reason,
         truncated=reason.startswith("max_"),
         complete=reason == "exhausted" and not omitted and not unresolved,
-        state_fingerprint=hashlib.sha256(_encoded([seeds, nodes, edges])).hexdigest()
+        state_fingerprint=hashlib.sha256(
+            _encoded(
+                [
+                    seeds,
+                    [
+                        {k: v for k, v in n.items() if k not in ("content", "verification")}
+                        for n in nodes
+                    ],
+                    edges,
+                ]
+            )
+        ).hexdigest()
         if seeds
         else None,
     )
