@@ -44,6 +44,31 @@ def test_link_precondition_and_event(store):
     assert store.get_memory(a)["parent_memory"] == ""
 
 
+def test_link_event_reconstruction_and_retry(store, tmp_path):
+    from hotmem.events import EventType, _build_memory_created_payload, append_event, replay_into
+
+    a, b = [add_memory(store, "demo", text)[0] for text in ("start", "end")]
+    for mid in (a, b):
+        append_event(
+            store,
+            event_type=EventType.MEMORY_CREATED,
+            memory_id=mid,
+            namespace="",
+            payload=_build_memory_created_payload(store.get_memory(mid)),
+        )
+    link(store, a, b)
+    target = MemoryDB(tmp_path / "replay.sqlite")
+    try:
+        assert replay_into(store, target) == 3
+        assert walk(target, seed_id=a)["edges"][0]["to"] == b
+        assert replay_into(store, target) == 0
+        link(store, a)
+        replay_into(store, target)
+        assert not walk(target, seed_id=a)["edges"]
+    finally:
+        target.close()
+
+
 def test_relationship_only_delta(store, tmp_path):
     a, b, c = [add_memory(store, "demo", text)[0] for text in ("one", "two", "three")]
     base, delta = tmp_path / "base", tmp_path / "delta"
