@@ -224,7 +224,8 @@ def test_disclosure_before_sampling_and_evidence(store, action):
     assert memory_walk(store, WalkRequest(seed_id=secret), ctx=ctx)["seed_ids"] == []
 
 
-def test_walk_daemon_and_cli(store, monkeypatch):
+@pytest.mark.parametrize("command", ["walk", "map"])
+def test_traversal_daemon_and_cli(store, monkeypatch, command, tmp_path):
     from contextlib import nullcontext
 
     from click.testing import CliRunner
@@ -238,7 +239,9 @@ def test_walk_daemon_and_cli(store, monkeypatch):
     a, b = [add_memory(store, "demo", text)[0] for text in ("start", "end")]
     link(store, a, b)
     foreign = add_memory(store, "demo", "end", namespace="other")[0]
-    req = {"seed_id": a, "random_seed": 5}
+    req = {"seed_id": a}
+    if command == "walk":
+        req["random_seed"] = 5
     policy = PolicyConfig(
         require_auth=True,
         credentials=[
@@ -246,14 +249,14 @@ def test_walk_daemon_and_cli(store, monkeypatch):
         ],
     )
     with TestClient(create_app(store.db_path, policy=policy)) as http:
-        url = "/v1/memory-walk"
+        url = f"/v1/memory-{command}"
         assert http.post(url, json=req).status_code == 401
         http.headers["Authorization"] = "Bearer walk-token"
         assert http.post(url, json={**req, "query": "ambiguous"}).status_code in (400, 422)
-        assert http.post(url, json={"seed_id": foreign}).json()["path"] == []
+        assert http.post(url, json={"seed_id": foreign}).json()["seed_ids"] == []
         expected = http.post(url, json=req).json()
         assert expected["edges"][0]["to"] == b
-        assert http.post(url, json={"query": "start"}).json()["seed_id"] == a
+        assert http.post(url, json={"query": "start"}).json()["seed_ids"][0] == a
         client = HotMemClient()
         client.close()
         client._client = http
@@ -261,14 +264,20 @@ def test_walk_daemon_and_cli(store, monkeypatch):
             "hotmem.cli._make_daemon_client", lambda *args, **kw: nullcontext(client)
         )
         for flags in [["--db", str(store.db_path)], ["--url", "http://test"]]:
-            r = CliRunner().invoke(
-                main, ["walk", *flags, "--seed-id", a, "--random-seed", "5", "--json"]
-            )
+            extra = ["--random-seed", "5"] if command == "walk" else ["--max-depth", "4"]
+            args = [command, *flags, "--seed-id", a, *extra, "--json"]
+            r = CliRunner().invoke(main, args)
             assert r.exit_code == 0, r.output
             assert json.loads(r.stdout)["state_fingerprint"] == expected["state_fingerprint"]
+            if command == "map":
+                output = tmp_path / f"{flags[0]}.json"
+                assert CliRunner().invoke(main, [*args, "--output", str(output)]).exit_code == 0
+                assert json.loads(output.read_text())["edges"] == expected["edges"]
+                assert CliRunner().invoke(main, [*args, "--output", str(output)]).exit_code != 0
 
 
-def test_walk_mcp_relay_and_embedded(store):
+@pytest.mark.parametrize(("tool", "collection"), [("memory_walk", "path"), ("memory_map", "nodes")])
+def test_traversal_mcp_relay_and_embedded(store, tool, collection):
     import asyncio
 
     import httpx
@@ -297,12 +306,18 @@ def test_walk_mcp_relay_and_embedded(store):
             client._client = http
             relay, _ = create_relay_server(client=client, read_only=True)
             for server in (embedded, relay):
-                params = CallToolRequestParams(name="memory_walk", arguments={"seed_id": a})
+                params = CallToolRequestParams(name=tool, arguments={"seed_id": a})
                 reply = await server.request_handlers[CallToolRequest](
                     CallToolRequest(method="tools/call", params=params)
                 )
                 assert not reply.root.isError, reply.root.content[0].text
-                assert [n["id"] for n in json.loads(reply.root.content[0].text)["path"]] == [a, b]
+                if tool == "memory_map":
+                    text = reply.root.content[0].text
+                    assert len(text.encode()) == json.loads(text)["used"]["bytes"]
+                assert [n["id"] for n in json.loads(reply.root.content[0].text)[collection]] == [
+                    a,
+                    b,
+                ]
 
     with TestClient(app):
         asyncio.run(run())

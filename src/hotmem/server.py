@@ -33,6 +33,7 @@ from hotmem.handoff.codex_source import SourceError
 from hotmem.handoff.verify import HandoffError
 from hotmem.interchange.hydrate import PackageError
 from hotmem.lifecycle import InvalidTransitionError
+from hotmem.memory_map import MapRequest
 from hotmem.policy import CallerContext, PolicyConfig, PolicyError
 from hotmem.profiles import HydrationProfile
 from hotmem.provenance import ProvenanceError
@@ -64,6 +65,7 @@ DAEMON_ROUTE_INVENTORY: tuple[tuple[str, str, str], ...] = (
     ("POST", "/v1/corrections", "write"),
     ("POST", "/v1/search", "read"),
     ("POST", "/v1/memory-walk", "read"),
+    ("POST", "/v1/memory-map", "read"),
     ("GET", "/v1/memories", "read"),
     ("GET", "/v1/memory/{memory_id}", "read"),
     ("DELETE", "/v1/memory/{memory_id}", "write"),
@@ -361,7 +363,7 @@ def _extract_token(request: Request) -> str | None:
 # Every other POST/DELETE changes the store or runs a management action.
 # The runtime enforces the same rule again at each operation boundary.
 _READ_ONLY_POST_ROUTES = re.compile(
-    r"^/v1/(?:search|memory-walk|handoff/verify|memory/hydrate-batch|memory/[^/]+/hydrate)$"
+    r"^/v1/(?:search|memory-walk|memory-map|handoff/verify|memory/hydrate-batch|memory/[^/]+/hydrate)$"
 )
 
 
@@ -634,6 +636,10 @@ def create_app(
             reserve_tags=req.reserve_tags,
             result_format=req.result_format,
         )
+
+    @app.post("/v1/memory-map")
+    def memory_map(req: MapRequest, request: Request):
+        return owned_runtime.memory_map(_resolve_caller(owned_runtime, request), req)
 
     @app.post("/v1/memory-walk")
     def memory_walk(req: WalkRequest, request: Request):

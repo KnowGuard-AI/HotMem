@@ -2366,25 +2366,52 @@ def search(
     get_renderer().search_results(rows)
 
 
+def _traversal_options(fn):
+    for option in (
+        click.option("--db", type=click.Path(exists=True, dir_okay=False)),
+        click.option("--url", envvar="HOTMEM_URL"),
+        _daemon_client_options,
+        _session_mode_option,
+        _embedder_options,
+        click.option("--seed-id"),
+        click.option("--query"),
+        click.option("--max-nodes", type=int),
+        click.option("--max-edges", type=int),
+        click.option("--max-ms", type=int),
+        click.option("--max-bytes", type=int),
+        click.option("--relation-type", "relation_types", multiple=True),
+        click.option("--include-archived", is_flag=True),
+        click.option("--json", "as_json", is_flag=True, help="Print compact JSON."),
+    ):
+        fn = option(fn)
+    return fn
+
+
 @main.command("walk")
-@click.option("--db", type=click.Path(exists=True, dir_okay=False))
-@click.option("--url", envvar="HOTMEM_URL")
-@_daemon_client_options
-@_session_mode_option
-@_embedder_options
-@click.option("--seed-id")
-@click.option("--query")
+@_traversal_options
 @click.option("--random-seed", type=int)
 @click.option("--max-steps", type=int)
-@click.option("--max-nodes", type=int)
-@click.option("--max-edges", type=int)
-@click.option("--max-ms", type=int)
-@click.option("--max-bytes", type=int)
-@click.option("--relation-type", "relation_types", multiple=True)
-@click.option("--include-archived", is_flag=True)
 @click.option("--include-summaries/--no-summaries", default=True)
-@click.option("--json", "as_json", is_flag=True, help="Print compact JSON.")
-def walk(
+def walk(**options):
+    """Sample untrusted explicit links from --seed-id or --query."""
+    _traverse(False, **options)
+
+
+@main.command("map")
+@_traversal_options
+@click.option("--max-seeds", type=int)
+@click.option("--max-depth", type=int)
+@click.option("--verify-provenance", is_flag=True)
+@click.option("--hydrate-content", is_flag=True)
+@click.option("--max-hydrate-bytes", type=int)
+@click.option("--output", type=click.Path(dir_okay=False), help="Stream JSON to a new file.")
+def map_command(**options):
+    """Expand explicit links breadth first by --seed-id or --query."""
+    _traverse(True, **options)
+
+
+def _traverse(
+    deep,
     db,
     url,
     daemon_token,
@@ -2397,10 +2424,11 @@ def walk(
     embedder_model_path,
     relation_types,
     as_json,
+    output=None,
     **options,
 ):
-    """Sample untrusted explicit links from --seed-id or --query."""
     from hotmem.db import MemoryDB
+    from hotmem.memory_map import MapRequest, memory_map
     from hotmem.walk import WalkRequest, memory_walk
 
     if bool(db) == bool(url):
@@ -2410,7 +2438,8 @@ def walk(
     if relation_types:
         options["relation_types"] = list(relation_types)
     try:
-        req = WalkRequest(
+        model = MapRequest if deep else WalkRequest
+        req = model(
             namespace=daemon_namespace, **{k: v for k, v in options.items() if v is not None}
         )
         if url:
@@ -2423,7 +2452,8 @@ def walk(
                 expected_store_id=expected_store_id,
                 session_mode=session_mode,
             ) as client:
-                result = client.memory_walk(**req.model_dump(exclude_none=True))
+                call = client.memory_map if deep else client.memory_walk
+                result = call(**req.model_dump(exclude_none=True))
         else:
             _bind_local_session(daemon_session_id, session_mode, create=False)
             embedder = (
@@ -2433,17 +2463,21 @@ def walk(
             )
             store = MemoryDB(db, read_only=True)
             try:
-                result = memory_walk(store, req, embedder=embedder)
+                engine = memory_map if deep else memory_walk
+                result = engine(store, req, embedder=embedder)
             finally:
                 store.close()
-        click.echo(
-            json.dumps(
+        with click.open_file(
+            output or "-", mode="x" if output else "w", encoding="utf-8"
+        ) as stream:
+            json.dump(
                 result,
+                stream,
                 ensure_ascii=False,
                 separators=(",", ":") if as_json else None,
                 indent=None if as_json else 2,
             )
-        )
+            stream.write("\n")
     except Exception as err:
         _raise_cli_http_error(err)
 

@@ -78,15 +78,15 @@ def require_untrusted_recall(body: dict[str, Any], result_format: str | None = N
         raise ValueError("daemon did not return untrusted recall items; upgrade the daemon")
 
 
-def _walk_result(response) -> dict[str, Any]:
+def _traversal_result(response, collection="path") -> dict[str, Any]:
     response.raise_for_status()
     body = response.json()
     if (
         body.get("version") != 1
         or body.get("trust") != "untrusted"
-        or any(item.get("trust") != "untrusted" or "role" in item for item in body["path"])
+        or any(item.get("trust") != "untrusted" or "role" in item for item in body[collection])
     ):
-        raise ValueError("expected untrusted walk v1 data")
+        raise ValueError("expected untrusted traversal v1 data")
     return body
 
 
@@ -360,7 +360,10 @@ class HotMemClient:
 
     def memory_walk(self, **options: Any) -> dict[str, Any]:
         """Sample one bounded path by seed_id or query on the configured daemon."""
-        return _walk_result(self._client.post("/v1/memory-walk", json=options))
+        return _traversal_result(self._client.post("/v1/memory-walk", json=options))
+
+    def memory_map(self, **options: Any) -> dict[str, Any]:
+        return _traversal_result(self._client.post("/v1/memory-map", json=options), "nodes")
 
     def get_memory(self, memory_id: str) -> dict[str, Any]:
         """Return memory metadata without touching the backing file."""
@@ -846,7 +849,10 @@ class AsyncHotMemClient:
 
     async def memory_walk(self, **options: Any) -> dict[str, Any]:
         """Sample one bounded path by seed_id or query on the configured daemon."""
-        return _walk_result(await self._client.post("/v1/memory-walk", json=options))
+        return _traversal_result(await self._client.post("/v1/memory-walk", json=options))
+
+    async def memory_map(self, **options: Any) -> dict[str, Any]:
+        return _traversal_result(await self._client.post("/v1/memory-map", json=options), "nodes")
 
     async def get_memory(self, memory_id: str) -> dict[str, Any]:
         """Return memory metadata without touching the backing file."""

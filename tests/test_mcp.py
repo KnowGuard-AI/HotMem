@@ -674,6 +674,7 @@ def test_list_tools_wiring():
         "add_memory",
         "search_memories",
         "memory_walk",
+        "memory_map",
         "get_memory",
         "list_memories",
         "memory_health",
