@@ -452,6 +452,7 @@ def iter_okf_records(
     *,
     namespace: str | None = None,
     warnings: list[OkfWarning] | None = None,
+    resolve_links: bool = False,
 ) -> Iterator[dict[str, Any]]:
     """Yield deterministic interchange records for every page of a bundle.
 
@@ -466,6 +467,29 @@ def iter_okf_records(
     meta = read_bundle_metadata(root_path)
     okf_version = meta.get("okf_version")
     ns = namespace if namespace is not None else root_path.resolve().name
+
+    if resolve_links:
+        # Only the opt-in path buffers the bundle: never resolve against a partial ID set.
+        records = list(iter_okf_records(root_path, namespace=ns, warnings=warnings))
+        ids = {r["identifier"]: r["id"] for r in records}
+        for record in records:
+            metadata = record["metadata"]
+            links = metadata["okf"].get("links", [])
+            if links:
+                metadata["annotations"] = {
+                    "schema_version": 1,
+                    "namespaces": {
+                        "org.hotmem.relationships": [
+                            {"id": link, "target_memory_id": ids.get(link), "producer": "okf"}
+                            for link in links
+                        ]
+                    },
+                }
+                from hotmem.annotations import validate_annotations
+
+                validate_annotations(metadata["annotations"])
+            yield record
+        return
 
     count = 0
     for page in iter_okf_pages(root_path, warnings):

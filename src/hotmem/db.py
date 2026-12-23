@@ -2679,6 +2679,21 @@ class MemoryDB:
             self._conn.commit()
         return cursor.rowcount > 0
 
+    def walk_rows(self, ids: list[str], *, include_archived: bool = False):
+        """Read one bounded forward frontier without vectors or backing files."""
+        if not ids:
+            return
+        archived = "" if include_archived else " AND promotion_state != 'ARCHIVED'"
+        rows = self._conn.execute(
+            f"""SELECT id, identifier, namespace, source, fact_text, fact_summary,
+                       metadata_json, provenance_json, tags, parent_memory, related_memories
+                FROM memories WHERE id IN ({','.join('?' for _ in ids)})
+                AND {_ttl_live()}{archived}""",
+            ids,
+        )
+        for row in rows:
+            yield dict(row)
+
     def search_by_ids(
         self,
         query_embedding: bytes,
