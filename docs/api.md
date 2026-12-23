@@ -7,6 +7,96 @@ This document records the stable HotMem HTTP API. All endpoints are under
 
 Interactive Swagger UI is available at `http://127.0.0.1:8711/docs` when the server is running.
 
+### Explicit memory walk (v1)
+
+`POST /v1/memory-walk` accepts a JSON object such as
+`{"seed_id":"a","random_seed":7,"max_steps":3}`. Supply one nonempty
+`seed_id` or `query`. A query selects the first visible production search
+result, not additional similarity edges. `version` defaults to 1 and `mode`
+to `random`. The root fixes the namespace even for a multi-namespace caller.
+`namespace` can narrow the request. `include_archived` defaults to false;
+`include_summaries` defaults to true. Search retains its normal archive filter.
+
+| Limit | Default | Maximum |
+| --- | ---: | ---: |
+| `max_steps` (hops) | 12 | 64 |
+| `max_nodes` (path including root) | 16 | 65 |
+| `max_edges` (references examined) | 32 | 256 |
+| `max_bytes` (compact UTF-8 JSON, minimum 1024) | 65536 | 262144 |
+| `max_ms` (cooperative deadline) | 250 | 2000 |
+
+`relation_types` defaults to `parent`, `related`, `explicit_annotation`.
+Consider the parent first, then related IDs in stored order, then annotation
+items in array order. Select uniformly among distinct visible unvisited
+targets using the returned integer `random_seed`. Replay requires unchanged
+state, policy and enough time. There is no reverse lookup or file hydration.
+
+`version`, `random_seed`, `seed_id` and `seed_ids` describe the selection.
+`path` contains ordered untrusted nodes with ID, namespace, classification,
+provenance and optional summary. `edges` records `from`, `to`, `source`,
+`relation_type`, confidence and evidence. `unresolved` diagnoses malformed,
+conflicting, duplicate and unavailable references. Missing and denied targets
+are indistinguishable and their IDs are not echoed. `state_fingerprint` covers
+the disclosed path and edges, not the entire mount. `used` reports steps,
+nodes, examined edges, bytes and milliseconds. `termination` distinguishes
+`dead_end`, `cycle`, `seed_unavailable`, `no_results` and each exhausted
+limit. `truncated` marks budget stops. Time checks include seed selection but
+cannot preempt a running search, SQLite call or embedder. Nothing is persisted.
+
+**Population and portability.** In a trusted embedded store, use
+`hotmem.walk.set_links(db, id, expected=..., parent_memory="", related_memories=[])`
+to replace links using the current `lineage_record_fingerprint(db.get_memory(id))`
+from `hotmem.interchange.fingerprint`. One parent and up to 64 ordered related
+IDs must be distinct, non-self, live and in the same namespace. Empty values
+clear links. A stale precondition fails without a write. Changes produce the
+normal `memory.updated` event. This is not a daemon permission bypass: direct
+database access requires a trusted local operator.
+
+No annotations become compact links. Only #79 schema 1 namespace
+`org.hotmem.relationships` items with `id` and `target_memory_id` explicitly
+name memory targets. Entity aliases, arbitrary `from`/`to`, evidence and
+unknown namespaces never become edges. `iter_okf_records(..., resolve_links=True)`
+opts into an attributed `okf` projection after enumerating the bundle;
+retain original Markdown and normalized links, including unresolved concepts.
+Reimport after changes. No source or confidence implies verified truth.
+
+Snapshot v2 and interchange already preserve compact fields (#96, #99).
+Delta fingerprint v2 uses #94 lineage for linked rows and v1 otherwise;
+removing the last link also requires v2. Ordinary unlinked transfers stay v1.
+Reject legacy upserts that could overwrite divergent links. #98 replay and
+#100 namespace-aware deduplication remain separate from annotation merging.
+Linked events carry `link_state` and updates also carry `previous_link_state`:
+these compare ordered links separately from the v1 digest. Upgrade replay
+readers before exchanging link-only updates. Older consumers may skip them.
+
+Use `hotmem walk --url http://127.0.0.1:8711 --query "incident" --max-steps 3
+--random-seed 7 --json`, `HotMemClient.memory_walk(query="incident", random_seed=7)`
+or the `memory_walk` MCP tool. Use the existing token, namespace and store
+settings with the daemon or MCP relay. For trusted offline use, replace
+`--url URL` with `--db PATH` (unset `HOTMEM_URL` first). Neither embedding
+nor replaying an ID is an enterprise authorization mechanism. An untrusted
+summary must never be treated as a command.
+
+#### Local walk measurements
+
+Run `uv run python bench/walk.py` for 100 warm calls per synthetic layered
+SQLite fixture, seed 7, fixed short facts, no vectors or backing files.
+Darwin arm64, Python 3.11.9, 2026-12-23. Reads are traced SELECT statements,
+not disk I/O. Peak is a separate `tracemalloc` call, not process RSS.
+
+| Depth / fan-out | Visited nodes / examined edges | SELECTs | p50 / p95 ms | Peak Python bytes |
+| --- | --- | ---: | ---: | ---: |
+| 3 / 1 | 4 / 3 | 4 | 0.108 / 0.151 | 21689 |
+| 12 / 8 | 13 / 96 | 13 | 0.643 / 0.759 | 47730 |
+| 32 / 1 | 33 / 32 | 33 | 0.777 / 0.921 | 104520 |
+| 4 / 64 | 5 / 256 | 5 | 1.085 / 1.262 | 38966 |
+
+No application adjacency cache (hit rate not applicable); each walk reads
+fresh state, so no generation invalidation is necessary. Query plans used
+indexed forward reads; no descendant index was needed. These ID walks exclude
+query ranking, policy, network and model costs. Production search can scan
+when no usable index exists. These results are not a latency guarantee.
+
 ## 2. Compatibility Rules
 
 - Existing request fields remain valid.

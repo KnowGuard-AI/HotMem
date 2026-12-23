@@ -61,6 +61,7 @@ Extension: add new event types here and document their payload shape above.
 from __future__ import annotations
 
 import base64
+import contextlib
 import datetime as _dt
 import hashlib
 import json
@@ -781,6 +782,8 @@ _ENVELOPE_ONLY_KEYS: frozenset[str] = frozenset(
         "record_fingerprint",
         "previous_content_hash",
         "previous_record_fingerprint",
+        "previous_link_state",
+        "link_state",
         "origin",
         "occurred_at",
         "deleted_at",
@@ -792,6 +795,18 @@ _ENVELOPE_ONLY_KEYS: frozenset[str] = frozenset(
 def _strip_envelope_keys(record: Mapping[str, Any]) -> dict[str, Any]:
     """Return a copy of ``record`` without reconstructing-envelope-only metadata keys."""
     return {k: v for k, v in record.items() if k not in _ENVELOPE_ONLY_KEYS}
+
+
+def _link_state(record: Mapping[str, Any]) -> str:
+    """Compare ordered links separately from the shipped v1 event digest."""
+    related = record.get("related_memories") or []
+    if isinstance(related, str):
+        with contextlib.suppress(ValueError):
+            related = json.loads(related)
+    parent = record.get("parent_memory") or ""
+    if not parent and not related:
+        return ""
+    return hashlib.sha256(json.dumps([parent, related], sort_keys=True).encode()).hexdigest()
 
 
 def _safe_record_fingerprint(record: Mapping[str, Any]) -> str:
@@ -878,6 +893,8 @@ def _build_memory_created_payload(
     if ttl is not None:
         payload["ttl_seconds"] = ttl
     payload["record_fingerprint"] = _safe_record_fingerprint(payload)
+    if links := _link_state(payload):
+        payload["link_state"] = links
     if origin is not None:
         payload["origin"] = dict(origin)
     if occurred_at is not None:
@@ -903,6 +920,10 @@ def _build_memory_updated_payload(
     if before_record is not None:
         payload["previous_content_hash"] = str(before_record.get("content_hash") or "")
         payload["previous_record_fingerprint"] = _safe_record_fingerprint(before_record)
+        previous_links = _link_state(before_record)
+        if payload.get("link_state") or previous_links:
+            payload["previous_link_state"] = previous_links
+            payload.setdefault("link_state", "")
     if reason:
         payload["reason"] = str(reason)
     return payload
@@ -1507,6 +1528,7 @@ def _load_target_replay_candidates(
                 "namespace": ns,
                 "content_hash": chash,
                 "record_fingerprint": _safe_record_fingerprint(row),
+                "link_state": _link_state(row),
             }
             if chash:
                 live_id_by_ns_hash[(ns, chash)] = mid
@@ -1528,6 +1550,7 @@ def _load_target_replay_candidates(
                     "namespace": ns,
                     "content_hash": chash,
                     "record_fingerprint": _safe_record_fingerprint(row),
+                    "link_state": _link_state(row),
                 }
 
     tombstone_ids = sorted(mid for mid in ids if mid not in loaded_tombstones)
@@ -1949,6 +1972,15 @@ def _validate_and_plan_event_step(
         else:
             after_fp = record_fingerprint(clean_record, normalized=normalized)
 
+        links = _link_state(payload)
+        if payload.get("link_state", links) != links:
+            raise ReplayExecutionError(
+                "identity_mismatch",
+                "Relationship state mismatch",
+                event_seq=seq,
+                event_id=evt_id,
+                memory_id=mid,
+            )
         if etype == EventType.MEMORY_CREATED:
             if mid in tombstones_by_id:
                 tomb = tombstones_by_id[mid]
@@ -1990,7 +2022,11 @@ def _validate_and_plan_event_step(
                     # hash for the same id is the strongest available
                     # idempotency signal.
                     return ("skip_idempotent", seq, ns, chash, after_fp)
-                if live["record_fingerprint"] == after_fp and live["content_hash"] == chash:
+                if (
+                    live["record_fingerprint"] == after_fp
+                    and live["content_hash"] == chash
+                    and live["link_state"] == links
+                ):
                     return ("skip_idempotent", seq, ns, chash, after_fp)
                 wm = watermarks_by_id.get(mid)
                 if (
@@ -2042,6 +2078,7 @@ def _validate_and_plan_event_step(
                 "namespace": ns,
                 "content_hash": chash,
                 "record_fingerprint": after_fp,
+                "link_state": links,
             }
             live_id_by_ns_hash[(ns, chash)] = mid
             mutated_in_this_run.add(mid)
@@ -2132,6 +2169,7 @@ def _validate_and_plan_event_step(
             )
         if (
             live["record_fingerprint"] == after_fp
+            and live["link_state"] == links
             and live["content_hash"] == chash
             and (
                 prev_chash in (None, "")
@@ -2156,6 +2194,14 @@ def _validate_and_plan_event_step(
         ):
             return ("skip_idempotent", seq, ns, chash, after_fp)
 
+        if payload.get("previous_link_state", live["link_state"]) != live["link_state"]:
+            raise ReplayExecutionError(
+                "base_state_mismatch",
+                "Relationship precondition mismatch",
+                event_seq=seq,
+                event_id=evt_id,
+                memory_id=mid,
+            )
         if (
             prev_chash is not None
             and str(prev_chash) != ""
@@ -2212,6 +2258,7 @@ def _validate_and_plan_event_step(
             "namespace": ns,
             "content_hash": chash,
             "record_fingerprint": after_fp,
+            "link_state": links,
         }
         live_id_by_ns_hash[(ns, chash)] = mid
         mutated_in_this_run.add(mid)

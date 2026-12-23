@@ -1712,6 +1712,12 @@ class HotMemRuntime:
             "deduplicated": existing is not None,
         }
 
+    def memory_walk(self, ctx: CallerContext, request) -> dict[str, Any]:
+        from hotmem.walk import memory_walk
+
+        with self._read_db() as db:
+            return memory_walk(db, request, ctx=ctx, search=self.search)
+
     def search(
         self,
         ctx: CallerContext,

@@ -43,6 +43,7 @@ from hotmem.storage import UnsupportedSchemeError
 from hotmem.temporal import TemporalConflictError
 from hotmem.trace import Timer, get_tracer, new_trace_id
 from hotmem.vector_index import VectorIndex
+from hotmem.walk import WalkRequest
 
 _trace = get_tracer("server")
 
@@ -62,6 +63,7 @@ DAEMON_ROUTE_INVENTORY: tuple[tuple[str, str, str], ...] = (
     ("POST", "/v1/add", "write"),
     ("POST", "/v1/corrections", "write"),
     ("POST", "/v1/search", "read"),
+    ("POST", "/v1/memory-walk", "read"),
     ("GET", "/v1/memories", "read"),
     ("GET", "/v1/memory/{memory_id}", "read"),
     ("DELETE", "/v1/memory/{memory_id}", "write"),
@@ -359,7 +361,7 @@ def _extract_token(request: Request) -> str | None:
 # Every other POST/DELETE changes the store or runs a management action.
 # The runtime enforces the same rule again at each operation boundary.
 _READ_ONLY_POST_ROUTES = re.compile(
-    r"^/v1/(?:search|handoff/verify|memory/hydrate-batch|memory/[^/]+/hydrate)$"
+    r"^/v1/(?:search|memory-walk|handoff/verify|memory/hydrate-batch|memory/[^/]+/hydrate)$"
 )
 
 
@@ -632,6 +634,10 @@ def create_app(
             reserve_tags=req.reserve_tags,
             result_format=req.result_format,
         )
+
+    @app.post("/v1/memory-walk")
+    def memory_walk(req: WalkRequest, request: Request):
+        return owned_runtime.memory_walk(_resolve_caller(owned_runtime, request), req)
 
     @app.get("/v1/memories")
     async def list_memories(

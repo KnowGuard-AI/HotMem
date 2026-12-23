@@ -78,6 +78,18 @@ def require_untrusted_recall(body: dict[str, Any], result_format: str | None = N
         raise ValueError("daemon did not return untrusted recall items; upgrade the daemon")
 
 
+def _walk_result(response) -> dict[str, Any]:
+    response.raise_for_status()
+    body = response.json()
+    if (
+        body.get("version") != 1
+        or body.get("trust") != "untrusted"
+        or any(item.get("trust") != "untrusted" or "role" in item for item in body["path"])
+    ):
+        raise ValueError("expected untrusted walk v1 data")
+    return body
+
+
 def _build_context_headers(
     *,
     token: str | None = None,
@@ -345,6 +357,10 @@ class HotMemClient:
         body = resp.json()
         require_untrusted_recall(body, result_format)
         return body["memories"]
+
+    def memory_walk(self, **options: Any) -> dict[str, Any]:
+        """Sample one bounded path by seed_id or query on the configured daemon."""
+        return _walk_result(self._client.post("/v1/memory-walk", json=options))
 
     def get_memory(self, memory_id: str) -> dict[str, Any]:
         """Return memory metadata without touching the backing file."""
@@ -827,6 +843,10 @@ class AsyncHotMemClient:
         body = resp.json()
         require_untrusted_recall(body, result_format)
         return body["memories"]
+
+    async def memory_walk(self, **options: Any) -> dict[str, Any]:
+        """Sample one bounded path by seed_id or query on the configured daemon."""
+        return _walk_result(await self._client.post("/v1/memory-walk", json=options))
 
     async def get_memory(self, memory_id: str) -> dict[str, Any]:
         """Return memory metadata without touching the backing file."""

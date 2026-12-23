@@ -114,9 +114,14 @@ Excluded from fingerprints (versioned contract, `fingerprint_version`):
 `embedding` blob/dim/model (derived and rebuildable — interchange §5; model
 or dimension changes are caught by the manifest compatibility block),
 `updated_at` (runtime bookkeeping), `snapshot_id` (export provenance),
-`id` (carried alongside). `parent_memory` / `related_memories` are excluded
-pending contract review; adding them bumps
-`fingerprint_version`.
+`id` (carried alongside). Version 1 excludes `parent_memory` and
+`related_memories`. If either base or source contains a structural link,
+the producer emits `fingerprint_version: 2` (same delta layout). Linked rows
+use the mount lineage digest over the v1 digest and canonical parent and
+ordered related IDs. Unlinked rows retain their v1 digest. Thus removing
+the last link still checks a linked pre-image. Older receivers reject v2;
+upgrade before transferring linked state. A v1 operation cannot replace an
+existing row with different links, even on an otherwise identical retry.
 
 `schema_version` in the fingerprint is the **row** Memory Record version:
 when a record carries the additive `record_schema_version` (v2 / interchange

@@ -52,6 +52,7 @@ from hotmem.fsutil import atomic_publish, fsync_dir
 from hotmem.interchange.canonical import canonical_line, sha256_bytes, sha256_file
 from hotmem.interchange.fingerprint import (
     FINGERPRINT_VERSION,
+    lineage_record_fingerprint,
     record_fingerprint,
     state_fingerprint_from_list,
 )
@@ -76,6 +77,17 @@ class DeltaResult:
     removed_since_base: int
     total_ops: int
     resulting_state_fingerprint: str
+
+
+def _linked(record: dict) -> bool:
+    return bool(record.get("parent_memory") or record.get("related_memories"))
+
+
+def _delta_fp(record: dict) -> str:
+    # Input is normalized: an empty related list is [], not the truthy SQLite '[]'.
+    if _linked(record):
+        return lineage_record_fingerprint(record, normalized=record)
+    return record_fingerprint(record, normalized=record)
 
 
 def _op_id(record_id: str, resulting_fingerprint: str) -> str:
@@ -105,6 +117,7 @@ def produce_delta(
     # computing pre-images without per-record manifests (delta-v1 §10).
     base_fingerprints: dict[str, str] = {}
     base_ids: set[str] = set()
+    linked = False
     for line in base.stream():
         line = line.strip()
         if not line:
@@ -112,7 +125,8 @@ def produce_delta(
         base_record = normalize_record(json.loads(line))
         record_id = base_record["id"]
         base_ids.add(record_id)
-        base_fingerprints[record_id] = record_fingerprint(base_record)
+        linked |= _linked(base_record)
+        base_fingerprints[record_id] = _delta_fp(base_record)
 
     with Timer() as t:
         final = Path(out_dir).resolve()
@@ -141,7 +155,8 @@ def produce_delta(
                 for row in db.iter_rows():
                     normalized = normalize_record(row)
                     record_id = normalized["id"]
-                    fingerprint = record_fingerprint(normalized)
+                    linked |= _linked(normalized)
+                    fingerprint = _delta_fp(normalized)
                     current_ids.add(record_id)
                     current_fingerprints.append(fingerprint)
 
@@ -192,7 +207,7 @@ def produce_delta(
             manifest = {
                 "format": FORMAT_ID,
                 "schema_version": 1,
-                "fingerprint_version": FINGERPRINT_VERSION,
+                "fingerprint_version": 2 if linked else FINGERPRINT_VERSION,
                 "source": {
                     "kind": "hotmem-dump",
                     "mount_id": ident.mount_id,
@@ -361,11 +376,11 @@ def _load_delta_manifest(pkg: Path) -> dict[str, Any]:
             expected="schema_version<=1",
             actual=str(manifest.get("schema_version")),
         )
-    if int(manifest.get("fingerprint_version") or 0) != FINGERPRINT_VERSION:
+    if manifest.get("fingerprint_version") not in (FINGERPRINT_VERSION, 2):
         raise PackageError(
             "unsupported_fingerprint",
             file=MANIFEST_NAME,
-            expected=str(FINGERPRINT_VERSION),
+            expected="1 or 2",
             actual=str(manifest.get("fingerprint_version")),
         )
     from hotmem.events import ReplayCursorError, decode_cursor
@@ -611,7 +626,24 @@ def apply_delta(
                 resulting_fp = op["resulting_fingerprint"]
 
                 current = db.get_memory(record_id)
-                current_fp = record_fingerprint(current) if current is not None else None
+                rec = normalize_record(op["record"], default_source="delta")
+                old = normalize_record(current) if current is not None else None
+                legacy = manifest["fingerprint_version"] == 1
+                if (
+                    legacy
+                    and old
+                    and any(
+                        old[field] != rec[field] for field in ("parent_memory", "related_memories")
+                    )
+                ):
+                    conflicts.append(
+                        Conflict(
+                            reason="state_divergence", record_id=record_id, op_id=op.get("op_id")
+                        )
+                    )
+                    continue
+                fingerprint = record_fingerprint if legacy else _delta_fp
+                current_fp = fingerprint(old) if old is not None else None
 
                 if current is None:
                     if expected is not None:
@@ -653,7 +685,6 @@ def apply_delta(
                     )
                     continue
 
-                rec = normalize_record(op["record"], default_source="delta")
                 issues = validate_record(rec)
                 if rec["id"] != record_id:
                     issues.append("record ID does not match operation")
@@ -697,7 +728,7 @@ def apply_delta(
                 else:
                     db.replace_memory_record(memory, exact_temporal=True, _commit=False)
                 stored = db.get_memory(record_id)
-                stored_fp = record_fingerprint(stored) if stored is not None else None
+                stored_fp = fingerprint(normalize_record(stored)) if stored is not None else None
                 if stored_fp != resulting_fp:
                     conflicts.append(
                         Conflict(

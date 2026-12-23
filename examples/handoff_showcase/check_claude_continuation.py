@@ -49,6 +49,7 @@ async def probe(path, package):
         tools = {tool.name for tool in (await session.list_tools()).tools}
         allowed = {
             "search_memories",
+            "memory_walk",
             "list_memories",
             "get_memory",
             "memory_health",

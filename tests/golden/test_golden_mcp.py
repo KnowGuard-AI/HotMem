@@ -28,6 +28,7 @@ from .conftest import mask  # noqa: E402
 LOCKED_TOOLS = {
     "add_memory",
     "search_memories",
+    "memory_walk",
     "get_memory",
     "list_memories",
     "memory_health",
@@ -43,6 +44,7 @@ LOCKED_TOOLS = {
 LOCKED_REQUIRED = {
     "add_memory": ["identifier", "fact"],
     "search_memories": ["query"],
+    "memory_walk": [],  # Exactly one of seed_id and query, validated at dispatch.
     "get_memory": ["memory_id"],
     "list_memories": ["identifier"],
     "memory_health": [],
